@@ -25,7 +25,7 @@ use crate::{
         BlockRef, DParameter, DustRegistrationEvent, TermsAndConditions,
         extrinsic::{Applied, EventIndex, ExtrinsicIndex, Phase, divergence},
     },
-    infra::subxt_node::{ConsensusEngine, ContentSource, OnlineClientAtBlock, SubxtNodeError},
+    infra::subxt_node::{ContentSource, OnlineClientAtBlock, SubxtNodeError},
 };
 use futures::future::try_join;
 use indexer_common::domain::{ByteVec, NodeVersion, TransactionHash, bridge::BridgeEvent};
@@ -39,6 +39,9 @@ pub type AtBlock<C> = subxt::client::ClientAtBlock<SubstrateConfig, C>;
 /// Runtime specific block details.
 pub struct BlockDetails {
     pub timestamp: Option<u64>,
+    /// True when this block emitted a `NewSession` event, i.e. the authority set used to
+    /// resolve block authors must be refetched for the next block.
+    pub new_session: bool,
     /// Transactions in execution order, each with its phase and how it was applied or why it
     /// failed.
     pub transactions: Vec<(Phase, Transaction, Result<Applied, String>)>,
@@ -69,7 +72,6 @@ impl Transaction {
 /// Make block details depending on the given protocol version: fetch the block's raw extrinsics
 /// and events, and decode them.
 pub async fn make_block_details(
-    authorities: &mut Option<(ConsensusEngine, Vec<[u8; 32]>)>,
     node_version: NodeVersion,
     block: &OnlineClientAtBlock,
     content: Option<ContentSource>,
@@ -117,20 +119,11 @@ pub async fn make_block_details(
     let ((client, extrinsics), events) = try_join(fetch_extrinsics, fetch_events).await?;
     let client = client.as_ref().unwrap_or(block);
 
-    decode_block_details(
-        authorities,
-        node_version,
-        client,
-        block_ref,
-        extrinsics,
-        events,
-    )
-    .await
+    decode_block_details(node_version, client, block_ref, extrinsics, events).await
 }
 
 /// Decode block details from raw extrinsics and events depending on the given protocol version.
 pub async fn decode_block_details(
-    authorities: &mut Option<(ConsensusEngine, Vec<[u8; 32]>)>,
     node_version: NodeVersion,
     client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
     block: BlockRef,
@@ -140,11 +133,11 @@ pub async fn decode_block_details(
     // TODO Replace this often repeated pattern with a macro?
     use NodeVersion::*;
     match node_version {
-        V0_22 => v0_22_0::make_block_details(authorities, client, block, extrinsics, events).await,
-        V1_0 => v1_0_300::make_block_details(authorities, client, block, extrinsics, events).await,
-        V2_0 => v2_0_0::make_block_details(authorities, client, block, extrinsics, events).await,
-        V2_1 => v2_1_100::make_block_details(authorities, client, block, extrinsics, events).await,
-        V3_0 => v3_0_0::make_block_details(authorities, client, block, extrinsics, events).await,
+        V0_22 => v0_22_0::make_block_details(client, block, extrinsics, events).await,
+        V1_0 => v1_0_300::make_block_details(client, block, extrinsics, events).await,
+        V2_0 => v2_0_0::make_block_details(client, block, extrinsics, events).await,
+        V2_1 => v2_1_100::make_block_details(client, block, extrinsics, events).await,
+        V3_0 => v3_0_0::make_block_details(client, block, extrinsics, events).await,
     }
 }
 
@@ -453,15 +446,13 @@ mod tests {
         const_hex::decode(hex).unwrap()
     }
 
-    /// Decode a block offline with the committed metadata in the given directory, updating the
-    /// given cached authorities.
+    /// Decode a block offline with the committed metadata in the given directory.
     async fn decode_raw(
         block: BlockRef,
         spec_version: u32,
         metadata_dir: &str,
         extrinsics: Vec<Vec<u8>>,
         events: Vec<u8>,
-        authorities: &mut Option<(ConsensusEngine, Vec<[u8; 32]>)>,
     ) -> Result<BlockDetails, SubxtNodeError> {
         let config = SubstrateConfig::builder()
             .set_metadata_for_spec_versions([(spec_version, metadata(metadata_dir).into())])
@@ -478,15 +469,7 @@ mod tests {
             .unwrap()
             .node_version();
 
-        decode_block_details(
-            authorities,
-            node_version,
-            &client,
-            block,
-            extrinsics,
-            events,
-        )
-        .await
+        decode_block_details(node_version, &client, block, extrinsics, events).await
     }
 
     fn metadata(metadata_dir: &str) -> Metadata {
@@ -497,13 +480,8 @@ mod tests {
         Metadata::decode_from(&fs::read(path).unwrap()).unwrap()
     }
 
-    /// Decode a recorded block offline with the committed metadata in the given directory, updating
-    /// the given cached authorities.
-    async fn decode(
-        name: &str,
-        metadata_dir: &str,
-        authorities: &mut Option<(ConsensusEngine, Vec<[u8; 32]>)>,
-    ) -> Result<BlockDetails, SubxtNodeError> {
+    /// Decode a recorded block offline with the committed metadata in the given directory.
+    async fn decode(name: &str, metadata_dir: &str) -> Result<BlockDetails, SubxtNodeError> {
         let fixture = fixture(name);
         let block = BlockRef {
             hash: const_hex::decode_to_array(&fixture.hash).unwrap().into(),
@@ -518,7 +496,6 @@ mod tests {
             metadata_dir,
             extrinsics,
             events,
-            authorities,
         )
         .await
     }
@@ -575,7 +552,7 @@ mod tests {
     // indexer serves for its block 0.
     #[tokio::test]
     async fn genesis_block_of_devnet_runtime_1_0_300() {
-        let details = decode("devnet-0", "1.0.400", &mut None).await.unwrap();
+        let details = decode("devnet-0", "1.0.400").await.unwrap();
         assert_eq!(
             summary(&details),
             [
@@ -614,7 +591,7 @@ mod tests {
 
     #[tokio::test]
     async fn registrations_block_of_devnet_runtime_1_0_300() {
-        let details = decode("devnet-2", "1.0.400", &mut None).await.unwrap();
+        let details = decode("devnet-2", "1.0.400").await.unwrap();
         assert_eq!(
             summary(&details),
             [
@@ -630,7 +607,7 @@ mod tests {
 
     #[tokio::test]
     async fn midnight_transaction_block_of_devnet_runtime_1_0_300() {
-        let details = decode("devnet-8464", "1.0.400", &mut None).await.unwrap();
+        let details = decode("devnet-8464", "1.0.400").await.unwrap();
         assert_eq!(
             summary(&details),
             [
@@ -644,9 +621,7 @@ mod tests {
 
     #[tokio::test]
     async fn inherents_only_block_of_devnet_runtime_2_1_0() {
-        let details = decode("devnet-270248", "2.1.0-rc.4", &mut None)
-            .await
-            .unwrap();
+        let details = decode("devnet-270248", "2.1.0-rc.4").await.unwrap();
         assert_eq!(
             summary(&details),
             [
@@ -659,9 +634,7 @@ mod tests {
 
     #[tokio::test]
     async fn midnight_transaction_block_of_undeployed_runtime_3_0_0() {
-        let details = decode("undeployed-5", "3.0.0-c3a556864675", &mut None)
-            .await
-            .unwrap();
+        let details = decode("undeployed-5", "3.0.0-c3a556864675").await.unwrap();
         assert_eq!(
             summary(&details),
             [
@@ -677,10 +650,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_rotation_block_of_undeployed_runtime_3_0_0() {
-        let mut authorities = Some((ConsensusEngine::Aura, vec![[1; 32]]));
-        let details = decode("undeployed-32", "3.0.0-c3a556864675", &mut authorities)
-            .await
-            .unwrap();
+        let details = decode("undeployed-32", "3.0.0-c3a556864675").await.unwrap();
         assert_eq!(
             summary(&details),
             [
@@ -691,8 +661,8 @@ mod tests {
                 "bridge events: 0",
             ]
         );
-        // `NewSession` from `pallet_session` drops the cached authorities.
-        assert_eq!(authorities, None);
+        // `NewSession` from `pallet_session` asks for the authorities to be refetched.
+        assert!(details.new_session);
     }
 
     /// The hash recorded on chain for a transaction, and the one computed from the bytes at
@@ -710,7 +680,7 @@ mod tests {
             ("undeployed-5", "3.0.0-c3a556864675", V9),
         ];
         for (name, metadata_dir, ledger_version) in blocks {
-            let details = decode(name, metadata_dir, &mut None).await?;
+            let details = decode(name, metadata_dir).await?;
             for (_, transaction, outcome) in details.transactions {
                 use Transaction::*;
 
@@ -1095,7 +1065,7 @@ mod tests {
             let extrinsics = vec![synthetic.timestamp(), synthetic.midnight(&[7; 8])];
             let events = Synthetic::events(vec![synthetic.success(0), synthetic.call_filtered(1)]);
 
-            let details = decode_raw(block(), spec_version, dir, extrinsics, events, &mut None)
+            let details = decode_raw(block(), spec_version, dir, extrinsics, events)
                 .await
                 .unwrap();
 
@@ -1130,7 +1100,7 @@ mod tests {
                 synthetic.success(3),
             ]);
 
-            let details = decode_raw(block(), spec_version, dir, extrinsics, events, &mut None)
+            let details = decode_raw(block(), spec_version, dir, extrinsics, events)
                 .await
                 .unwrap();
 
@@ -1168,7 +1138,7 @@ mod tests {
             ]);
             let extrinsics = vec![synthetic.timestamp(), synthetic.midnight(&[3; 8])];
 
-            let details = decode_raw(block(), spec_version, dir, extrinsics, events, &mut None)
+            let details = decode_raw(block(), spec_version, dir, extrinsics, events)
                 .await
                 .unwrap();
 
@@ -1203,7 +1173,7 @@ mod tests {
                 synthetic.success(1),
             ]);
 
-            let details = decode_raw(block(), spec_version, dir, extrinsics, events, &mut None)
+            let details = decode_raw(block(), spec_version, dir, extrinsics, events)
                 .await
                 .unwrap();
 
@@ -1230,7 +1200,7 @@ mod tests {
             let extrinsics = vec![synthetic.timestamp(), synthetic.midnight(&[7; 8])];
             let events = Synthetic::events(vec![synthetic.success(0), synthetic.success(1)]);
 
-            let details = decode_raw(block(), spec_version, dir, extrinsics, events, &mut None)
+            let details = decode_raw(block(), spec_version, dir, extrinsics, events)
                 .await
                 .unwrap();
 
@@ -1253,7 +1223,7 @@ mod tests {
             let extrinsics = vec![synthetic.timestamp(), synthetic.midnight_system(&[9; 8])];
             let events = Synthetic::events(vec![synthetic.success(0), synthetic.call_filtered(1)]);
 
-            let details = decode_raw(block(), spec_version, dir, extrinsics, events, &mut None)
+            let details = decode_raw(block(), spec_version, dir, extrinsics, events)
                 .await
                 .unwrap();
 

@@ -18,7 +18,7 @@ use crate::{
         extrinsic::{Applied, EventIndex, Phase},
     },
     infra::subxt_node::{
-        ConsensusEngine, OnlineClientAtBlock, SubxtNodeError,
+        OnlineClientAtBlock, SubxtNodeError,
         runtimes::{
             AtBlock, BlockDetails, CallExt, EventExt, SystemTransaction, Transaction, transactions,
         },
@@ -44,7 +44,6 @@ use runtime::runtime_types::{
 use subxt::{SubstrateConfig, client::OfflineClientAtBlockT};
 
 pub async fn make_block_details(
-    authorities: &mut Option<(ConsensusEngine, Vec<[u8; 32]>)>,
     client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
     block: BlockRef,
     extrinsics: Vec<Vec<u8>>,
@@ -90,6 +89,7 @@ pub async fn make_block_details(
     let timestamp = calls.iter().find_map(CallExt::timestamp);
     let transactions = transactions(block, calls, &events);
 
+    let mut new_session = false;
     let mut dust_registration_events = vec![];
     let mut bridge_events = vec![];
 
@@ -100,7 +100,7 @@ pub async fn make_block_details(
 
         match event {
             Event::Session(NewSession { .. }) => {
-                *authorities = None;
+                new_session = true;
             }
 
             // DUST registration events from NativeTokenObservation pallet.
@@ -220,6 +220,7 @@ pub async fn make_block_details(
 
     Ok(BlockDetails {
         timestamp,
+        new_session,
         transactions,
         dust_registration_events,
         bridge_events,
