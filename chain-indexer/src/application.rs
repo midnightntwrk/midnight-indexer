@@ -621,6 +621,11 @@ where
 
     // `block.into()` drops the state key, so move it out rather than copy it.
     let node_state_key = mem::take(&mut block.state_key);
+
+    // System parameters ride on the node block; capture them before the conversion consumes it.
+    let d_parameter = block.d_parameter.take();
+    let terms_and_conditions = block.terms_and_conditions.take();
+
     let block_conversion_started = Instant::now();
     let (mut block, transactions) = block.into();
     if let Some(metrics) = metrics {
@@ -860,10 +865,12 @@ where
 
     // Determine system parameters change if any.
     let system_parameters_started = Instant::now();
-    let system_parameters_change =
-        determine_system_parameters_change(&block, stored_system_parameters, node)
-            .await
-            .context("determine system parameters change")?;
+    let system_parameters_change = determine_system_parameters_change(
+        &block,
+        d_parameter,
+        terms_and_conditions,
+        stored_system_parameters,
+    );
     if let Some(metrics) = metrics {
         metrics.record_system_parameters(system_parameters_started.elapsed());
     }
@@ -1004,41 +1011,28 @@ impl SystemParameters {
     }
 }
 
-/// Fetch system parameters from the node and determine if they changed.
+/// Determine whether the system parameters carried on the block differ from the stored ones.
 #[trace]
-async fn determine_system_parameters_change<N>(
+fn determine_system_parameters_change(
     block: &Block,
+    d_parameter: Option<DParameter>,
+    terms_and_conditions: Option<TermsAndConditions>,
     stored: &SystemParameters,
-    node: &N,
-) -> anyhow::Result<Option<SystemParametersChange>>
-where
-    N: Node,
-{
-    // Fetch current system parameters from the node.
-    let current = node
-        .fetch_system_parameters(
-            block.hash,
-            block.height,
-            block.timestamp,
-            block.protocol_version.node_version(),
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!("fetch system parameters: {error}"))?;
-
+) -> Option<SystemParametersChange> {
     let SystemParameters {
         d_parameter: stored_d_param,
         terms_and_conditions: stored_tc,
     } = stored;
 
     // Determine what has changed.
-    let d_param_changed = current.d_parameter.as_ref().is_some_and(|current_d| {
+    let d_param_changed = d_parameter.as_ref().is_some_and(|current_d| {
         stored_d_param.as_ref().is_none_or(|stored_d| {
             current_d.num_permissioned_candidates != stored_d.num_permissioned_candidates
                 || current_d.num_registered_candidates != stored_d.num_registered_candidates
         })
     });
 
-    let tc_changed = match (&current.terms_and_conditions, &stored_tc) {
+    let tc_changed = match (&terms_and_conditions, &stored_tc) {
         (Some(current_tc), Some(stored_tc)) => {
             current_tc.hash != stored_tc.hash || current_tc.url != stored_tc.url
         }
@@ -1052,13 +1046,9 @@ where
             block_height: block.height,
             block_hash: block.hash,
             timestamp: block.timestamp,
-            d_parameter: if d_param_changed {
-                current.d_parameter
-            } else {
-                None
-            },
+            d_parameter: if d_param_changed { d_parameter } else { None },
             terms_and_conditions: if tc_changed {
-                current.terms_and_conditions
+                terms_and_conditions
             } else {
                 None
             },
@@ -1071,9 +1061,9 @@ where
             "system parameters changed"
         );
 
-        Ok(Some(change))
+        Some(change)
     } else {
-        Ok(None)
+        None
     }
 }
 
@@ -1095,8 +1085,8 @@ mod tests {
     use futures::{Stream, StreamExt, TryStreamExt, stream};
     use indexer_common::{
         domain::{
-            BlockHash, ByteArray, ByteVec, LedgerVersion, Message, NetworkId, NodeVersion,
-            ProtocolVersion, Publisher, SerializedContractStateKey, SerializedLedgerStateKey,
+            BlockHash, ByteArray, ByteVec, LedgerVersion, Message, NetworkId, ProtocolVersion,
+            Publisher, SerializedContractStateKey, SerializedLedgerStateKey,
             SerializedZswapStateKey,
         },
         error::BoxError,
@@ -1156,8 +1146,8 @@ mod tests {
 
     // A change is recorded once: it is compared with the stored parameters, which follow each
     // change saved, and only what changed is recorded.
-    #[tokio::test]
-    async fn system_parameters_change_is_recorded_once() -> anyhow::Result<()> {
+    #[test]
+    fn system_parameters_change_is_recorded_once() {
         let (block, _) = <(Block, Vec<_>)>::from(BLOCK_1.to_owned());
         let d_parameter = |n| DParameter {
             num_permissioned_candidates: n,
@@ -1172,13 +1162,14 @@ mod tests {
             terms_and_conditions: None,
         };
 
-        // What each block records, given what the node reports, saving and applying any change.
-        let mut record = async |d_parameter, terms_and_conditions| {
-            let node = SystemParameters {
+        // What each block records, given what it carries, saving and applying any change.
+        let mut record = |d_parameter, terms_and_conditions| {
+            let change = determine_system_parameters_change(
+                &block,
                 d_parameter,
                 terms_and_conditions,
-            };
-            let change = determine_system_parameters_change(&block, &stored, &node).await?;
+                &stored,
+            );
             let recorded = change.as_ref().map(|change| {
                 (
                     change.d_parameter.clone(),
@@ -1188,34 +1179,28 @@ mod tests {
             if let Some(change) = change {
                 stored.apply(change);
             }
-            anyhow::Ok(recorded)
+            recorded
         };
 
         let (d1, d2) = (d_parameter(1), d_parameter(2));
         let (tc1, tc2) = (terms_and_conditions("a"), terms_and_conditions("b"));
         assert_eq!(
-            record(Some(d1.clone()), Some(tc1.clone())).await?,
+            record(Some(d1.clone()), Some(tc1.clone())),
             Some((Some(d1.clone()), Some(tc1.clone()))),
             "first values"
         );
+        assert_eq!(record(Some(d1), Some(tc1.clone())), None, "unchanged");
         assert_eq!(
-            record(Some(d1), Some(tc1.clone())).await?,
-            None,
-            "unchanged"
-        );
-        assert_eq!(
-            record(Some(d2.clone()), Some(tc1)).await?,
+            record(Some(d2.clone()), Some(tc1)),
             Some((Some(d2.clone()), None)),
             "only the D-parameter changed"
         );
-        assert_eq!(record(Some(d2), None).await?, None, "T&C removed");
+        assert_eq!(record(Some(d2), None), None, "T&C removed");
         assert_eq!(
-            record(None, Some(tc2.clone())).await?,
+            record(None, Some(tc2.clone())),
             Some((None, Some(tc2))),
             "only the T&C changed"
         );
-
-        Ok(())
     }
 
     // After a restart the latest saved system parameters are read back from the database, so the
@@ -1266,20 +1251,21 @@ mod tests {
         );
 
         let (block, _) = <(Block, Vec<_>)>::from(BLOCK_1.to_owned());
-        let unchanged = SystemParameters {
-            d_parameter: Some(d_parameter(2)),
-            terms_and_conditions: Some(terms_and_conditions.clone()),
-        };
-        let change = determine_system_parameters_change(&block, &stored, &unchanged).await?;
+        let change = determine_system_parameters_change(
+            &block,
+            Some(d_parameter(2)),
+            Some(terms_and_conditions.clone()),
+            &stored,
+        );
         assert!(change.is_none(), "the node's unchanged parameters");
 
-        let changed = SystemParameters {
-            d_parameter: Some(d_parameter(3)),
-            terms_and_conditions: Some(terms_and_conditions),
-        };
-        let change = determine_system_parameters_change(&block, &stored, &changed)
-            .await?
-            .expect("the node changed the D-parameter");
+        let change = determine_system_parameters_change(
+            &block,
+            Some(d_parameter(3)),
+            Some(terms_and_conditions),
+            &stored,
+        )
+        .expect("the node changed the D-parameter");
         assert_eq!(change.d_parameter, Some(d_parameter(3)));
         assert_eq!(change.terms_and_conditions, None);
 
@@ -1324,11 +1310,12 @@ mod tests {
                 height,
                 ..block
             };
-            let node = SystemParameters {
-                d_parameter: Some(d_parameter(reported)),
-                terms_and_conditions: None,
-            };
-            let change = determine_system_parameters_change(&block, &stored, &node).await?;
+            let change = determine_system_parameters_change(
+                &block,
+                Some(d_parameter(reported)),
+                None,
+                &stored,
+            );
             storage
                 .save_block(&block, &[], &[], &Default::default(), change.as_ref(), &[])
                 .await?;
@@ -1348,44 +1335,6 @@ mod tests {
         assert_eq!(saved, [(0, 1), (3, 2), (6, 1)]);
 
         Ok(())
-    }
-
-    /// A node reporting these system parameters for every block.
-    impl Node for SystemParameters {
-        type Error = Infallible;
-
-        async fn highest_blocks(
-            &self,
-        ) -> Result<impl Stream<Item = Result<BlockRef, Self::Error>>, Self::Error> {
-            Ok(stream::empty())
-        }
-
-        fn finalized_blocks(
-            &mut self,
-            _highest_block: Option<BlockRef>,
-        ) -> impl Stream<Item = Result<node::Block, Self::Error>> {
-            stream::empty()
-        }
-
-        async fn fetch_system_parameters(
-            &self,
-            block_hash: BlockHash,
-            block_height: u64,
-            timestamp: u64,
-            _node_version: NodeVersion,
-        ) -> Result<SystemParametersChange, Self::Error> {
-            Ok(SystemParametersChange {
-                block_height,
-                block_hash,
-                timestamp,
-                d_parameter: self.d_parameter.clone(),
-                terms_and_conditions: self.terms_and_conditions.clone(),
-            })
-        }
-
-        async fn fetch_genesis_ledger_state(&self) -> Result<ByteVec, Self::Error> {
-            Ok(Default::default())
-        }
     }
 
     #[test]
@@ -1576,15 +1525,10 @@ mod tests {
             num_permissioned_candidates: 1,
             num_registered_candidates: 1,
         };
-        let node = GenesisNode {
-            system_parameters: SystemParameters {
-                d_parameter: Some(d_parameter.clone()),
-                terms_and_conditions: None,
-            },
-            ..GenesisNode::undeployed()?
-        };
+        let node = GenesisNode::undeployed()?;
         let block_0 = node::Block {
             state_key: LedgerState::from_genesis(&node.genesis, LedgerVersion::V8)?.state_key()?,
+            d_parameter: Some(d_parameter.clone()),
             ..BLOCK_0.to_owned()
         };
         let mut stored_system_parameters = SystemParameters {
@@ -1637,15 +1581,14 @@ mod tests {
         Ok(())
     }
 
-    /// A node serving the given genesis ledger state and system parameters, and no blocks.
+    /// A node serving the given genesis ledger state and no blocks.
     #[derive(Clone)]
     struct GenesisNode {
         genesis: ByteVec,
-        system_parameters: SystemParameters,
     }
 
     impl GenesisNode {
-        /// Serves the undeployed network's genesis ledger state and no system parameters.
+        /// Serves the undeployed network's genesis ledger state.
         fn undeployed() -> Result<Self, BoxError> {
             let genesis = fs::read(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1654,10 +1597,6 @@ mod tests {
 
             Ok(Self {
                 genesis: genesis.into(),
-                system_parameters: SystemParameters {
-                    d_parameter: None,
-                    terms_and_conditions: None,
-                },
             })
         }
     }
@@ -1676,18 +1615,6 @@ mod tests {
             _highest_block: Option<BlockRef>,
         ) -> impl Stream<Item = Result<node::Block, Self::Error>> {
             stream::empty()
-        }
-
-        async fn fetch_system_parameters(
-            &self,
-            block_hash: BlockHash,
-            block_height: u64,
-            timestamp: u64,
-            node_version: NodeVersion,
-        ) -> Result<SystemParametersChange, Self::Error> {
-            self.system_parameters
-                .fetch_system_parameters(block_hash, block_height, timestamp, node_version)
-                .await
         }
 
         async fn fetch_genesis_ledger_state(&self) -> Result<ByteVec, Self::Error> {
@@ -1830,22 +1757,6 @@ mod tests {
                 .map(|block| Ok(block.to_owned()))
         }
 
-        async fn fetch_system_parameters(
-            &self,
-            block_hash: BlockHash,
-            block_height: u64,
-            timestamp: u64,
-            _node_version: NodeVersion,
-        ) -> Result<SystemParametersChange, Self::Error> {
-            Ok(SystemParametersChange {
-                block_height,
-                block_hash,
-                timestamp,
-                d_parameter: None,
-                terms_and_conditions: None,
-            })
-        }
-
         async fn fetch_genesis_ledger_state(&self) -> Result<ByteVec, Self::Error> {
             Ok(Default::default())
         }
@@ -1862,6 +1773,8 @@ mod tests {
         transactions: Default::default(),
         dust_registration_events: Default::default(),
         bridge_events: Default::default(),
+        d_parameter: None,
+        terms_and_conditions: None,
     });
 
     static BLOCK_1: LazyLock<node::Block> = LazyLock::new(|| node::Block {
@@ -1875,6 +1788,8 @@ mod tests {
         transactions: Default::default(),
         dust_registration_events: Default::default(),
         bridge_events: Default::default(),
+        d_parameter: None,
+        terms_and_conditions: None,
     });
 
     static BLOCK_2: LazyLock<node::Block> = LazyLock::new(|| node::Block {
@@ -1888,6 +1803,8 @@ mod tests {
         transactions: Default::default(),
         dust_registration_events: Default::default(),
         bridge_events: Default::default(),
+        d_parameter: None,
+        terms_and_conditions: None,
     });
 
     static BLOCK_3: LazyLock<node::Block> = LazyLock::new(|| node::Block {
@@ -1901,6 +1818,8 @@ mod tests {
         transactions: Default::default(),
         dust_registration_events: Default::default(),
         bridge_events: Default::default(),
+        d_parameter: None,
+        terms_and_conditions: None,
     });
 
     const ZERO_HASH: BlockHash = ByteArray([0; 32]);
@@ -1950,22 +1869,6 @@ mod tests {
             };
 
             stream::iter(blocks)
-        }
-
-        async fn fetch_system_parameters(
-            &self,
-            block_hash: BlockHash,
-            block_height: u64,
-            timestamp: u64,
-            _node_version: NodeVersion,
-        ) -> Result<SystemParametersChange, Self::Error> {
-            Ok(SystemParametersChange {
-                block_height,
-                block_hash,
-                timestamp,
-                d_parameter: None,
-                terms_and_conditions: None,
-            })
         }
 
         async fn fetch_genesis_ledger_state(&self) -> Result<ByteVec, Self::Error> {
