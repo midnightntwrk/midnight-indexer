@@ -823,6 +823,9 @@ pub enum SubxtNodeError {
     #[error("cannot hex decode genesis ledger state")]
     HexDecodeGenesisLedgerState(#[source] FromHexError),
 
+    #[error("cannot decode storage")]
+    DecodeStorage(#[source] BoxError),
+
     #[error("cannot fetch system properties")]
     FetchSystemProperties(#[source] subxt::rpcs::Error),
 

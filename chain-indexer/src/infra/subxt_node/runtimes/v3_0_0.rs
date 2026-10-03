@@ -20,7 +20,8 @@ use crate::{
     infra::subxt_node::{
         OnlineClientAtBlock, SubxtNodeError,
         runtimes::{
-            AtBlock, BlockDetails, CallExt, EventExt, SystemTransaction, Transaction, transactions,
+            AtBlock, BlockDetails, CallExt, EventExt, SystemTransaction, Transaction,
+            decode_call_result, decode_storage_key, decode_storage_value, transactions,
         },
     },
 };
@@ -439,4 +440,72 @@ pub async fn get_terms_and_conditions(
         let url = String::from_utf8_lossy(&response.url).to_string();
         TermsAndConditions { hash, url }
     }))
+}
+
+pub fn decode_d_parameter(
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    result: &[u8],
+) -> Result<DParameter, SubxtNodeError> {
+    let get_d_param = runtime::runtime_apis()
+        .system_parameters_api()
+        .get_d_parameter();
+
+    let d_parameter =
+        decode_call_result(client, &get_d_param, result).map_err(SubxtNodeError::GetDParameter)?;
+
+    Ok(DParameter {
+        num_permissioned_candidates: d_parameter.num_permissioned_candidates,
+        num_registered_candidates: d_parameter.num_registered_candidates,
+    })
+}
+
+pub fn decode_terms_and_conditions(
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    result: &[u8],
+) -> Result<Option<TermsAndConditions>, SubxtNodeError> {
+    let get_tc = runtime::runtime_apis()
+        .system_parameters_api()
+        .get_terms_and_conditions();
+
+    let tc = decode_call_result(client, &get_tc, result)
+        .map_err(SubxtNodeError::GetTermsAndConditions)?;
+
+    Ok(tc.map(|response| {
+        let hash = TermsAndConditionsHash::from(response.hash.0);
+        let url = String::from_utf8_lossy(&response.url).to_string();
+        TermsAndConditions { hash, url }
+    }))
+}
+
+pub fn decode_genesis_cnight_registrations(
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    mappings: &[(Vec<u8>, Vec<u8>)],
+) -> Result<Vec<DustRegistrationEvent>, SubxtNodeError> {
+    let address = runtime::storage().c_night_observation().mapping();
+    mappings
+        .iter()
+        .try_fold(vec![], |mut events, (key, value)| {
+            let (cardano_reward_address, utxo_id) =
+                decode_storage_key(client, &address, key).map_err(SubxtNodeError::DecodeStorage)?;
+            let dust_public_key = decode_storage_value(client, &address, value)
+                .map_err(SubxtNodeError::DecodeStorage)?;
+
+            let cardano_stake_key = cardano_reward_address.0.into();
+            let dust_address = DustPublicKey::from(dust_public_key.0.0);
+            let utxo_index = utxo_id.index.0.into();
+            let utxo_id = utxo_id.tx_hash.0.as_ref().into();
+
+            events.push(DustRegistrationEvent::Registration {
+                cardano_stake_key,
+                dust_address: dust_address.clone(),
+            });
+            events.push(DustRegistrationEvent::MappingAdded {
+                cardano_stake_key,
+                dust_address,
+                utxo_id,
+                utxo_index,
+            });
+
+            Ok(events)
+        })
 }

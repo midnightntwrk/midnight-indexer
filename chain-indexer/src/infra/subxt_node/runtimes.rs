@@ -28,10 +28,20 @@ use crate::{
     infra::subxt_node::{ContentSource, OnlineClientAtBlock, SubxtNodeError},
 };
 use futures::future::try_join;
-use indexer_common::domain::{ByteVec, NodeVersion, TransactionHash, bridge::BridgeEvent};
+use indexer_common::{
+    domain::{ByteVec, NodeVersion, TransactionHash, bridge::BridgeEvent},
+    error::BoxError,
+};
+use parity_scale_codec::Decode;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use subxt::{SubstrateConfig, client::OfflineClientAtBlockT};
+use subxt::{
+    SubstrateConfig,
+    client::OfflineClientAtBlockT,
+    ext::{frame_decode, scale_decode::IntoVisitor},
+    runtime_apis::Payload,
+    storage::Address,
+};
 
 /// A client at a block, online or offline.
 pub type AtBlock<C> = subxt::client::ClientAtBlock<SubstrateConfig, C>;
@@ -408,6 +418,140 @@ fn unaccounted(block: BlockRef, extrinsics: BTreeMap<ExtrinsicIndex, Transaction
                 format_args!("Midnight extrinsic {index} has no outcome"),
             )
         });
+}
+
+/// Decode an Aura authority set, a SCALE-encoded sequence of 32-byte public keys. The encoding is
+/// fixed by `sp_consensus_aura`, so it is the same in every runtime.
+#[expect(dead_code)]
+pub fn decode_authorities(mut authorities: &[u8]) -> Result<Vec<[u8; 32]>, SubxtNodeError> {
+    Ok(Vec::<[u8; 32]>::decode(&mut authorities)?)
+}
+
+/// Decode the serialized result of the `get_d_parameter` runtime API call.
+#[expect(dead_code)]
+pub fn decode_d_parameter(
+    node_version: NodeVersion,
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    result: &[u8],
+) -> Result<DParameter, SubxtNodeError> {
+    use NodeVersion::*;
+    match node_version {
+        V0_22 => v0_22_0::decode_d_parameter(client, result),
+        V1_0 => v1_0_300::decode_d_parameter(client, result),
+        V2_0 => v2_0_0::decode_d_parameter(client, result),
+        V2_1 => v2_1_100::decode_d_parameter(client, result),
+        V3_0 => v3_0_0::decode_d_parameter(client, result),
+    }
+}
+
+/// Decode the serialized result of the `get_terms_and_conditions` runtime API call.
+#[expect(dead_code)]
+pub fn decode_terms_and_conditions(
+    node_version: NodeVersion,
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    result: &[u8],
+) -> Result<Option<TermsAndConditions>, SubxtNodeError> {
+    use NodeVersion::*;
+    match node_version {
+        V0_22 => v0_22_0::decode_terms_and_conditions(client, result),
+        V1_0 => v1_0_300::decode_terms_and_conditions(client, result),
+        V2_0 => v2_0_0::decode_terms_and_conditions(client, result),
+        V2_1 => v2_1_100::decode_terms_and_conditions(client, result),
+        V3_0 => v3_0_0::decode_terms_and_conditions(client, result),
+    }
+}
+
+/// Decode genesis cNight registrations from the serialized key-value pairs of the cNight
+/// observation pallet's mapping storage.
+#[expect(dead_code)]
+pub fn decode_genesis_cnight_registrations(
+    node_version: NodeVersion,
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    mappings: &[(Vec<u8>, Vec<u8>)],
+) -> Result<Vec<DustRegistrationEvent>, SubxtNodeError> {
+    use NodeVersion::*;
+    match node_version {
+        V0_22 => v0_22_0::decode_genesis_cnight_registrations(client, mappings),
+        V1_0 => v1_0_300::decode_genesis_cnight_registrations(client, mappings),
+        V2_0 => v2_0_0::decode_genesis_cnight_registrations(client, mappings),
+        V2_1 => v2_1_100::decode_genesis_cnight_registrations(client, mappings),
+        V3_0 => v3_0_0::decode_genesis_cnight_registrations(client, mappings),
+    }
+}
+
+/// Decode a runtime API call's serialized result against the client's metadata.
+fn decode_call_result<P, C>(
+    client: &AtBlock<C>,
+    payload: &P,
+    mut result: &[u8],
+) -> Result<P::ReturnType, BoxError>
+where
+    P: Payload,
+    C: OfflineClientAtBlockT<SubstrateConfig>,
+{
+    let metadata = client.metadata_ref();
+    let value = frame_decode::runtime_apis::decode_runtime_api_response(
+        payload.trait_name(),
+        payload.method_name(),
+        &mut result,
+        metadata,
+        metadata.types(),
+        P::ReturnType::into_visitor(),
+    )
+    .map_err(|error| format!("{error:?}"))?;
+
+    Ok(value)
+}
+
+/// Decode a serialized storage value of the given storage entry against the client's metadata.
+fn decode_storage_value<A, C>(
+    client: &AtBlock<C>,
+    address: &A,
+    mut value: &[u8],
+) -> Result<A::Value, BoxError>
+where
+    A: Address,
+    C: OfflineClientAtBlockT<SubstrateConfig>,
+{
+    let metadata = client.metadata_ref();
+    let value = frame_decode::storage::decode_storage_value(
+        address.pallet_name(),
+        address.entry_name(),
+        &mut value,
+        metadata,
+        metadata.types(),
+        A::Value::into_visitor(),
+    )
+    .map_err(|error| format!("{error:?}"))?;
+
+    Ok(value)
+}
+
+/// Decode the key parts of a serialized storage key of the given storage entry against the
+/// client's metadata.
+fn decode_storage_key<A, C>(
+    client: &AtBlock<C>,
+    address: &A,
+    key: &[u8],
+) -> Result<A::KeyParts, BoxError>
+where
+    A: Address,
+    C: OfflineClientAtBlockT<SubstrateConfig>,
+{
+    let metadata = client.metadata_ref();
+    let decoded_key = frame_decode::storage::decode_storage_key(
+        address.pallet_name(),
+        address.entry_name(),
+        &mut &*key,
+        metadata,
+        metadata.types(),
+    )
+    .map_err(|error| format!("{error:?}"))?;
+    let key_parts =
+        frame_decode::storage::decode_storage_key_values(key, &decoded_key, metadata.types())
+            .map_err(|error| format!("{error:?}"))?;
+
+    Ok(key_parts)
 }
 
 #[cfg(test)]
