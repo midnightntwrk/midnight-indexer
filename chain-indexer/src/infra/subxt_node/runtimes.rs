@@ -73,6 +73,16 @@ impl Transaction {
         let (Self::Regular(bytes) | Self::System(bytes)) = self;
         <[u8; 32]>::from(Sha256::digest(bytes)).into()
     }
+
+    /// The serialized transaction.
+    pub fn bytes(&self) -> &ByteVec {
+        let (Self::Regular(bytes) | Self::System(bytes)) = self;
+        bytes
+    }
+
+    pub fn is_system(&self) -> bool {
+        matches!(self, Self::System(_))
+    }
 }
 
 /// Decode block details from raw extrinsics and events depending on the given protocol version.

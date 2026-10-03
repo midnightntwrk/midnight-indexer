@@ -31,7 +31,6 @@ use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use indexer_common::domain::{BlockHash, BlockNumber, ByteArray, ByteVec, ProtocolVersion};
 use parity_scale_codec::{Decode, Encode};
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use std::{
     env, fs,
     num::NonZeroUsize,
@@ -417,22 +416,22 @@ fn protocol_versions() -> (ProtocolVersion, ProtocolVersion) {
     )
 }
 
-/// A [node::Block], every byte field in full, except transactions: their SHA-256 hashes.
+/// A [node::Block], every byte field in full, except transactions: their hashes.
 fn render(block: &node::Block) -> Value {
     use runtimes::Transaction::*;
     let transactions = block
         .transactions
         .iter()
-        .map(|(_, transaction, _)| match transaction {
-            Regular(bytes) => json!({ "regular": hex(Sha256::digest(bytes)) }),
-            System(bytes) => json!({ "system": hex(Sha256::digest(bytes)) }),
+        .map(|(_, hash, transaction, _)| match transaction {
+            Regular(_) => json!({ "regular": hex(hash) }),
+            System(_) => json!({ "system": hex(hash) }),
         })
         .collect::<Vec<_>>();
 
     let outcomes = block
         .transactions
         .iter()
-        .map(|(phase, _, outcome)| json!([format!("{phase:?}"), format!("{outcome:?}")]))
+        .map(|(phase, _, _, outcome)| json!([format!("{phase:?}"), format!("{outcome:?}")]))
         .collect::<Vec<_>>();
 
     use DustRegistrationEvent::*;

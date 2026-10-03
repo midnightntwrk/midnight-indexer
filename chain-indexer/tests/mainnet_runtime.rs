@@ -249,8 +249,8 @@ async fn test_mainnet_runtime_upgrade_boundary() -> anyhow::Result<()> {
     assert_eq!(block.height, 1_774_491);
     assert_eq!(u32::from(block.protocol_version), 22_000);
     let transactions = stream::iter(block.transactions)
-        .then(|(phase, transaction, outcome)| async move {
-            make_transaction(transaction, block.protocol_version)
+        .then(|(phase, hash, transaction, outcome)| async move {
+            make_transaction(transaction, hash, block.protocol_version)
                 .await
                 .map(|transaction| (phase, transaction, outcome))
         })

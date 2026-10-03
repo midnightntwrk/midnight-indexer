@@ -35,9 +35,14 @@ pub struct Block {
     pub timestamp: u64,
     /// The node's end-of-block `pallet_midnight::StateKey`: the tagged arena key of its ledger.
     pub state_key: ByteVec,
-    /// Serialized Midnight transactions in execution order, each with its phase and how it was
-    /// applied or why it failed.
-    pub transactions: Vec<(Phase, runtimes::Transaction, Result<Applied, String>)>,
+    /// Serialized Midnight transactions in execution order, each with its phase, its hash and how
+    /// it was applied or why it failed.
+    pub transactions: Vec<(
+        Phase,
+        TransactionHash,
+        runtimes::Transaction,
+        Result<Applied, String>,
+    )>,
     /// DUST registration events in execution order, each with its phase and event index.
     pub dust_registration_events: Vec<(Phase, EventIndex, DustRegistrationEvent)>,
     /// c2m-bridge events in execution order, each with its phase and event index.
@@ -54,7 +59,12 @@ pub struct Block {
 impl From<Block>
     for (
         domain::Block,
-        Vec<(Phase, runtimes::Transaction, Result<Applied, String>)>,
+        Vec<(
+            Phase,
+            TransactionHash,
+            runtimes::Transaction,
+            Result<Applied, String>,
+        )>,
     )
 {
     fn from(block: Block) -> Self {
