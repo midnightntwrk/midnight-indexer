@@ -19,7 +19,7 @@ use crate::{
     pipeline::{
         decode::{
             AuthoritySetError, CpuPool, block_authorities, chunks_in_decode, decode,
-            decode_d_parameter, decode_terms_and_conditions,
+            decode_d_parameter, decode_terms_and_conditions, deserialize::deserialize,
         },
         sourcing::{
             self, Runtime, metadata_spec_version,
@@ -28,8 +28,11 @@ use crate::{
     },
 };
 use futures::{FutureExt, StreamExt, TryStreamExt, stream};
-use indexer_common::domain::{BlockHash, BlockNumber, ByteArray, ByteVec, ProtocolVersion};
+use indexer_common::domain::{
+    BlockHash, BlockNumber, ByteArray, ByteVec, ContractAttributes, LedgerVersion, ProtocolVersion,
+};
 use parity_scale_codec::{Decode, Encode};
+use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -282,6 +285,52 @@ async fn pool_job_panic_is_raised_in_the_caller() {
     assert_eq!(pool.run(|| 1).await, 1, "the pool runs the next job");
 }
 
+#[test]
+fn deserialization_on_threads() {
+    let transactions = regular_transactions();
+    let on = |threads| {
+        CpuPool::new(NonZeroUsize::new(threads).unwrap())
+            .expect("pool builds")
+            .0
+            .install(|| {
+                // Many times over, so that every thread deserializes every transaction.
+                (0..16)
+                    .into_par_iter()
+                    .flat_map_iter(|_| transactions.iter())
+                    .map(|(bytes, ledger_version)| deserialize(bytes, *ledger_version))
+                    .collect::<Result<Vec<_>, _>>()
+                    .expect("transactions deserialize")
+            })
+    };
+
+    let one = on(1);
+    let four = on(4);
+    assert_eq!(four, one);
+    assert!(
+        one.iter()
+            .any(|deserialized| !deserialized.contract_actions.is_empty())
+    );
+}
+
+#[test]
+fn deploy_deserializes_in_the_threads_storage() {
+    let transactions = regular_transactions();
+    for ledger_version in LedgerVersion::ALL {
+        let deploys = transactions
+            .iter()
+            .filter(|(_, version)| *version == ledger_version)
+            .map(|(bytes, ledger_version)| deserialize(bytes, *ledger_version))
+            .collect::<Result<Vec<_>, _>>()
+            .expect("transactions deserialize")
+            .into_iter()
+            .flat_map(|deserialized| deserialized.contract_actions)
+            .filter(|action| matches!(action.attributes, ContractAttributes::Deploy))
+            .count();
+
+        assert!(deploys > 0, "a {ledger_version} fixture deploys a contract");
+    }
+}
+
 fn aura_pre_digest() -> DigestItem {
     DigestItem::PreRuntime(AURA_ENGINE_ID, 4u64.encode())
 }
@@ -414,6 +463,28 @@ fn protocol_versions() -> (ProtocolVersion, ProtocolVersion) {
         ProtocolVersion::try_from(2_001_000_u32).unwrap(),
         ProtocolVersion::try_from(3_000_000_u32).unwrap(),
     )
+}
+
+/// Regular transaction fixtures in indexer-common, with their ledger versions.
+fn regular_transactions() -> Vec<(Vec<u8>, LedgerVersion)> {
+    [
+        ("block_128537_tx.raw", LedgerVersion::V8),
+        ("block_164460_tx.raw", LedgerVersion::V8),
+        ("block_1788980_tx.raw", LedgerVersion::V8),
+        ("v8_regular_tx_deploy_undeployed.raw", LedgerVersion::V8),
+        ("tx_1_2_2.raw", LedgerVersion::V9),
+        ("tx_1_2_3.raw", LedgerVersion::V9),
+        ("v9_regular_tx_devnet_182048.raw", LedgerVersion::V9),
+        ("v9_regular_tx_devnet_210505.raw", LedgerVersion::V9),
+    ]
+    .into_iter()
+    .map(|(file, ledger_version)| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../indexer-common/tests")
+            .join(file);
+        (fs::read(path).expect("fixture can be read"), ledger_version)
+    })
+    .collect()
 }
 
 /// A [node::Block], every byte field in full, except transactions: their hashes.
