@@ -48,7 +48,8 @@ fn run() -> anyhow::Result<()> {
     use anyhow::Context;
     use chain_indexer::{
         application as chain_app,
-        infra::{storage as chain_storage, subxt_node::SubxtNode},
+        infra::storage as chain_storage,
+        pipeline::{self, decode::CpuPool, sourcing::Source},
     };
     use indexer_api::{
         application as api_app,
@@ -74,7 +75,7 @@ fn run() -> anyhow::Result<()> {
         application as spo_app,
         infra::{spo_client::SPOClient, storage as spo_storage},
     };
-    use std::{num::NonZeroUsize, panic, time::Duration};
+    use std::{num::NonZeroUsize, panic, sync::Arc, time::Duration};
     use tokio::{
         runtime::Builder,
         select,
@@ -213,14 +214,21 @@ fn run() -> anyhow::Result<()> {
             let mut sigterm =
                 signal(SignalKind::terminate()).expect("SIGTERM handler can be registered");
             task::spawn(async move {
-                let node = select! {
-                    node = SubxtNode::new(node_config) => node.context("create SubxtNode")?,
+                let source = select! {
+                    source = Source::connect(&node_config.url, (&node_config).into()) => {
+                        source.context("connect block source")?
+                    }
                     _ = sigterm.recv() => return Ok(()),
                 };
+                let decode_pool = Arc::new(
+                    CpuPool::new(application_config.decode_cpu_threads)
+                        .context("create decode pool")?,
+                );
+                let blocks = |start| pipeline::finalized_blocks(&source, decode_pool, start, None);
                 chain_app::run(
                     application_config.into(),
                     metrics,
-                    node,
+                    blocks,
                     storage,
                     publisher,
                     sigterm,
