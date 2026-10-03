@@ -30,10 +30,11 @@ use crate::{
         },
     },
 };
+use deserialize::{Deserialized, deserialize};
 use futures::{Stream, StreamExt, TryStreamExt, executor::block_on, stream};
 use indexer_common::domain::{
     BlockAuthor, BlockHash, BlockNumber, ByteArray, ByteVec, NodeVersion, ProtocolVersion,
-    TransactionHash,
+    TransactionHash, ledger,
 };
 use parity_scale_codec::{Decode, DecodeAll};
 use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder, prelude::*};
@@ -53,6 +54,10 @@ use tokio::sync::oneshot;
 pub mod deserialize;
 #[cfg(test)]
 mod tests;
+
+/// A block's transactions in execution order, each with its phase and how it was applied or why it
+/// failed.
+type Transactions<T> = Vec<(Phase, T, Result<Applied, String>)>;
 
 /// Error of the decode stage.
 #[derive(Debug, Error)]
@@ -77,15 +82,30 @@ pub enum Error {
         pallet: &'static str,
         entry: &'static str,
     },
+    #[error("cannot deserialize the transaction in {phase:?} of block {hash} at height {height}")]
+    Transaction {
+        hash: BlockHash,
+        height: BlockNumber,
+        phase: Phase,
+        #[source]
+        source: ledger::Error,
+    },
 }
+
+/// The `thread_stack_size` of config.yaml, for a pool built without the configuration.
+#[doc(hidden)]
+pub const TEST_STACK_SIZE: usize = 24 * 1024 * 1024;
 
 /// A dedicated pool of threads for CPU-bound pipeline work.
 pub struct CpuPool(ThreadPool);
 
 impl CpuPool {
-    pub fn new(threads: NonZeroUsize) -> Result<Self, ThreadPoolBuildError> {
+    /// A pool of `threads` threads, each with a stack of `stack_size` bytes: ledger deserialization
+    /// recurses deeply, so as much as the async runtime's threads have.
+    pub fn new(threads: NonZeroUsize, stack_size: usize) -> Result<Self, ThreadPoolBuildError> {
         ThreadPoolBuilder::new()
             .num_threads(threads.get())
+            .stack_size(stack_size)
             .thread_name(|n| format!("decode-{n}"))
             .build()
             .map(Self)
@@ -149,25 +169,8 @@ pub fn decode<S: Stream<Item = Result<sourcing::Chunk, sourcing::Error>>>(
         .try_flatten()
 }
 
-/// Each transaction with its hash: SHA-256 of its bytes, which are its tagged serialization, as
-/// `transaction_hash` hashes it.
-fn with_hashes(
-    transactions: Vec<(Phase, runtimes::Transaction, Result<Applied, String>)>,
-) -> Vec<(
-    Phase,
-    TransactionHash,
-    runtimes::Transaction,
-    Result<Applied, String>,
-)> {
-    transactions
-        .into_iter()
-        .map(|(phase, transaction, outcome)| {
-            (phase, transaction_hash(&transaction), transaction, outcome)
-        })
-        .collect()
-}
-
-/// SHA-256 of a transaction's bytes.
+/// SHA-256 of a transaction's bytes, which are its tagged serialization, as `transaction_hash`
+/// hashes it.
 pub fn transaction_hash(transaction: &runtimes::Transaction) -> TransactionHash {
     ByteArray(Sha256::digest(transaction.bytes().as_ref()).into())
 }
@@ -223,7 +226,7 @@ impl TryFrom<sourcing::Block> for node::Block {
                     author: None,
                     timestamp: details.timestamp.unwrap_or(0),
                     state_key: decoder.state_key(&state_key)?,
-                    transactions: with_hashes(details.transactions),
+                    transactions: decoder.transactions(details.transactions)?,
                     dust_registration_events,
                     bridge_events: details.bridge_events,
                     d_parameter,
@@ -260,7 +263,7 @@ impl TryFrom<sourcing::Block> for node::Block {
                     author: decoder.author(&authority_set)?,
                     timestamp: details.timestamp.unwrap_or(0),
                     state_key: decoder.state_key(&state_key)?,
-                    transactions: with_hashes(details.transactions),
+                    transactions: decoder.transactions(details.transactions)?,
                     dust_registration_events: details.dust_registration_events,
                     bridge_events: details.bridge_events,
                     d_parameter,
@@ -285,6 +288,51 @@ struct Decoder {
 }
 
 impl Decoder {
+    /// The block's transactions with their hashes, and for regular transactions their identifiers
+    /// and contract actions, deserialized on the calling thread.
+    fn transactions(
+        &self,
+        transactions: Transactions<runtimes::Transaction>,
+    ) -> Result<Transactions<node::Transaction>, Error> {
+        let protocol_version = self.protocol_version;
+        transactions
+            .into_iter()
+            .map(|(phase, transaction, outcome)| {
+                let hash = transaction_hash(&transaction);
+                let transaction = match transaction {
+                    runtimes::Transaction::Regular(raw) => {
+                        let Deserialized {
+                            identifiers,
+                            contract_actions,
+                        } = deserialize(&raw, protocol_version.ledger_version()).map_err(
+                            |source| Error::Transaction {
+                                hash: self.hash,
+                                height: self.height,
+                                phase,
+                                source,
+                            },
+                        )?;
+                        node::Transaction::Regular(node::RegularTransaction {
+                            hash,
+                            protocol_version,
+                            raw,
+                            identifiers,
+                            contract_actions,
+                        })
+                    }
+                    runtimes::Transaction::System(raw) => {
+                        node::Transaction::System(node::SystemTransaction {
+                            hash,
+                            protocol_version,
+                            raw,
+                        })
+                    }
+                };
+                Ok((phase, transaction, outcome))
+            })
+            .collect()
+    }
+
     fn new(
         hash: BlockHash,
         height: BlockNumber,

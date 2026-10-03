@@ -14,12 +14,12 @@
 use crate::{
     domain::{DParameter, DustRegistrationEvent, TermsAndConditions, node},
     infra::subxt_node::{
-        AURA_ENGINE_ID, BABE_ENGINE_ID, ConsensusEngine::*, header::SubstrateHeaderExt, runtimes,
+        AURA_ENGINE_ID, BABE_ENGINE_ID, ConsensusEngine::*, header::SubstrateHeaderExt,
     },
     pipeline::{
         decode::{
-            AuthoritySetError, CpuPool, block_authorities, chunks_in_decode, decode,
-            decode_d_parameter, decode_terms_and_conditions, deserialize::deserialize,
+            AuthoritySetError, CpuPool, TEST_STACK_SIZE, block_authorities, chunks_in_decode,
+            decode, decode_d_parameter, decode_terms_and_conditions, deserialize::deserialize,
         },
         sourcing::{
             self, Runtime, metadata_spec_version,
@@ -36,6 +36,7 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::{
     env, fs,
+    hint::black_box,
     num::NonZeroUsize,
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
@@ -222,7 +223,8 @@ async fn cpu_pool_bounds_chunks_in_decode() {
             pulled.fetch_add(1, Ordering::SeqCst);
         }
     });
-    let pool = Arc::new(CpuPool::new(NonZeroUsize::new(threads).unwrap()).unwrap());
+    let pool =
+        Arc::new(CpuPool::new(NonZeroUsize::new(threads).unwrap(), TEST_STACK_SIZE).unwrap());
     let most = decode(in_decode, pool, NonZeroUsize::new(chunk_size).unwrap())
         .try_fold((0, 0), |(yielded, most), _| {
             let pulled = pulled.load(Ordering::SeqCst);
@@ -251,7 +253,7 @@ async fn cpu_pool_decode_in_height_order() {
         .map(|fixture| Ok(vec![sourced_of(&fixture["sourced"])]))
         .collect::<Vec<_>>();
 
-    let pool = Arc::new(CpuPool::new(NonZeroUsize::new(2).unwrap()).unwrap());
+    let pool = Arc::new(CpuPool::new(NonZeroUsize::new(2).unwrap(), TEST_STACK_SIZE).unwrap());
     let decoded = decode(stream::iter(chunks), pool, NonZeroUsize::new(1).unwrap())
         .map_ok(|block| hex(block.hash))
         .try_collect::<Vec<_>>()
@@ -263,7 +265,7 @@ async fn cpu_pool_decode_in_height_order() {
 
 #[tokio::test]
 async fn pool_runs_a_job_on_its_threads() {
-    let pool = CpuPool::new(NonZeroUsize::MIN).unwrap();
+    let pool = CpuPool::new(NonZeroUsize::MIN, TEST_STACK_SIZE).unwrap();
 
     let thread = pool
         .run(|| thread::current().name().map(str::to_owned))
@@ -274,7 +276,7 @@ async fn pool_runs_a_job_on_its_threads() {
 
 #[tokio::test]
 async fn pool_job_panic_is_raised_in_the_caller() {
-    let pool = CpuPool::new(NonZeroUsize::MIN).unwrap();
+    let pool = CpuPool::new(NonZeroUsize::MIN, TEST_STACK_SIZE).unwrap();
 
     let panic = AssertUnwindSafe(pool.run::<()>(|| panic!("job panicked")))
         .catch_unwind()
@@ -285,11 +287,35 @@ async fn pool_job_panic_is_raised_in_the_caller() {
     assert_eq!(pool.run(|| 1).await, 1, "the pool runs the next job");
 }
 
+/// A pool thread gets the stack size it is built with: a job holding 4 MiB on its stack overflows a
+/// thread with Rust's default 2 MiB stack, which aborts the test process.
+#[test]
+fn pool_threads_get_the_stack_size() {
+    const ON_STACK: usize = 4 * 1024 * 1024;
+
+    // A default stack as large as the job's would let it pass without the pool's stack size.
+    let default_stack = env::var("RUST_MIN_STACK")
+        .ok()
+        .and_then(|size| size.parse::<usize>().ok());
+    assert!(
+        default_stack.is_none_or(|size| size < ON_STACK),
+        "RUST_MIN_STACK is at least {ON_STACK} bytes"
+    );
+
+    let pool = CpuPool::new(NonZeroUsize::MIN, TEST_STACK_SIZE).expect("pool builds");
+    let sum = pool.0.install(|| {
+        let on_stack = black_box([1u8; ON_STACK]);
+        on_stack.iter().map(|byte| *byte as usize).sum::<usize>()
+    });
+
+    assert_eq!(sum, ON_STACK);
+}
+
 #[test]
 fn deserialization_on_threads() {
     let transactions = regular_transactions();
     let on = |threads| {
-        CpuPool::new(NonZeroUsize::new(threads).unwrap())
+        CpuPool::new(NonZeroUsize::new(threads).unwrap(), TEST_STACK_SIZE)
             .expect("pool builds")
             .0
             .install(|| {
@@ -489,20 +515,20 @@ fn regular_transactions() -> Vec<(Vec<u8>, LedgerVersion)> {
 
 /// A [node::Block], every byte field in full, except transactions: their hashes.
 fn render(block: &node::Block) -> Value {
-    use runtimes::Transaction::*;
+    use node::Transaction::*;
     let transactions = block
         .transactions
         .iter()
-        .map(|(_, hash, transaction, _)| match transaction {
-            Regular(_) => json!({ "regular": hex(hash) }),
-            System(_) => json!({ "system": hex(hash) }),
+        .map(|(_, transaction, _)| match transaction {
+            Regular(transaction) => json!({ "regular": hex(transaction.hash) }),
+            System(transaction) => json!({ "system": hex(transaction.hash) }),
         })
         .collect::<Vec<_>>();
 
     let outcomes = block
         .transactions
         .iter()
-        .map(|(phase, _, _, outcome)| json!([format!("{phase:?}"), format!("{outcome:?}")]))
+        .map(|(phase, _, outcome)| json!([format!("{phase:?}"), format!("{outcome:?}")]))
         .collect::<Vec<_>>();
 
     use DustRegistrationEvent::*;

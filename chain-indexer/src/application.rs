@@ -23,16 +23,14 @@ use crate::{
         Block, BlockRef, DParameter, LedgerState, SystemParametersChange, TermsAndConditions,
         Transaction, node, should_bump_first_regular_tblock, storage::Storage,
     },
-    infra::subxt_node::runtimes,
 };
 use anyhow::{Context, bail};
 use fastrace::{Span, future::FutureExt, prelude::SpanContext, trace};
-use futures::{Stream, StreamExt, TryStreamExt, future, stream};
+use futures::{Stream, TryStreamExt, future};
 use indexer_common::{
     domain::{
-        BlockIndexed, BlockNumber, BridgeEventIndexed, ByteVec, LedgerVersion, NetworkId,
-        ProtocolVersion, Publisher, SerializedLedgerStateKey, TransactionHash,
-        UnshieldedUtxoIndexed, ledger,
+        BlockIndexed, BlockNumber, BridgeEventIndexed, LedgerVersion, NetworkId, Publisher,
+        SerializedLedgerStateKey, UnshieldedUtxoIndexed,
     },
     infra::ledger_db,
     startup::{CancellationToken, sequential, task},
@@ -539,16 +537,6 @@ async fn index_block(
 
     let index_convert_started = Instant::now();
     let (mut block, transactions) = block.into();
-    let protocol_version = block.protocol_version;
-    let transactions = stream::iter(transactions)
-        .then(|(phase, hash, transaction, outcome)| async move {
-            make_transaction(transaction, hash, protocol_version)
-                .await
-                .map(|transaction| (phase, transaction, outcome))
-        })
-        .try_collect::<Vec<_>>()
-        .await
-        .context("make transactions")?;
     if let Some(metrics) = metrics {
         metrics.record_index_convert(index_convert_started.elapsed());
     }
@@ -984,55 +972,6 @@ fn determine_system_parameters_change(
     } else {
         None
     }
-}
-
-/// Make a [node::Transaction] from a serialized transaction and its hash. Deserializing a regular
-/// transaction allocates in the ledger arena; a system transaction needs no deserializing.
-pub async fn make_transaction(
-    transaction: runtimes::Transaction,
-    hash: TransactionHash,
-    protocol_version: ProtocolVersion,
-) -> Result<node::Transaction, ledger::Error> {
-    match transaction {
-        runtimes::Transaction::Regular(transaction) => {
-            make_regular_transaction(transaction, hash, protocol_version).await
-        }
-
-        runtimes::Transaction::System(transaction) => {
-            Ok(node::Transaction::System(node::SystemTransaction {
-                hash,
-                protocol_version,
-                raw: transaction,
-            }))
-        }
-    }
-}
-
-async fn make_regular_transaction(
-    transaction: ByteVec,
-    hash: TransactionHash,
-    protocol_version: ProtocolVersion,
-) -> Result<node::Transaction, ledger::Error> {
-    let ledger_transaction =
-        ledger::Transaction::deserialize(&transaction, protocol_version.ledger_version())?;
-
-    let identifiers = ledger_transaction.identifiers()?;
-
-    let contract_actions = ledger_transaction
-        .contract_actions()?
-        .into_iter()
-        .map(Into::into)
-        .collect();
-
-    let transaction = node::RegularTransaction {
-        hash,
-        protocol_version,
-        identifiers,
-        contract_actions,
-        raw: transaction,
-    };
-
-    Ok(node::Transaction::Regular(transaction))
 }
 
 #[cfg(test)]

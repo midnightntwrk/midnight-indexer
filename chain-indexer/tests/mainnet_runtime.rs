@@ -20,13 +20,16 @@
 
 use anyhow::Context;
 use chain_indexer::{
-    application::make_transaction,
     domain::{BlockRef, node::Transaction},
     infra::subxt_node::Config,
-    pipeline::{self, decode::CpuPool, sourcing::Source},
+    pipeline::{
+        self,
+        decode::{CpuPool, TEST_STACK_SIZE},
+        sourcing::Source,
+    },
 };
 use fs_extra::dir::{CopyOptions, copy};
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::TryStreamExt;
 #[cfg(feature = "cloud")]
 use indexer_common::testing::POSTGRES_IMAGE_TAG;
 use std::{fs, num::NonZeroUsize, path::Path, pin::pin, sync::Arc, time::Duration};
@@ -53,7 +56,8 @@ async fn test_source_node_1_0() -> anyhow::Result<()> {
     let source = Source::connect(&node.url, (&config(&node.url)).into())
         .await
         .context("connect block source")?;
-    let pool = Arc::new(CpuPool::new(NonZeroUsize::MIN).context("create decode pool")?);
+    let pool =
+        Arc::new(CpuPool::new(NonZeroUsize::MIN, TEST_STACK_SIZE).context("create decode pool")?);
 
     let (blocks, _) = pipeline::finalized_blocks(&source, pool, None, Some(2));
     let mut blocks = pin!(blocks);
@@ -228,7 +232,8 @@ async fn test_mainnet_runtime_upgrade_boundary() -> anyhow::Result<()> {
     let source = Source::connect(&config.url, (&config).into())
         .await
         .context("connect block source")?;
-    let pool = Arc::new(CpuPool::new(NonZeroUsize::MIN).context("create decode pool")?);
+    let pool =
+        Arc::new(CpuPool::new(NonZeroUsize::MIN, TEST_STACK_SIZE).context("create decode pool")?);
 
     let after = BlockRef {
         hash: const_hex::decode_to_array::<_, 32>(
@@ -248,16 +253,8 @@ async fn test_mainnet_runtime_upgrade_boundary() -> anyhow::Result<()> {
         .context("block stream must not end")?;
     assert_eq!(block.height, 1_774_491);
     assert_eq!(u32::from(block.protocol_version), 22_000);
-    let transactions = stream::iter(block.transactions)
-        .then(|(phase, hash, transaction, outcome)| async move {
-            make_transaction(transaction, hash, block.protocol_version)
-                .await
-                .map(|transaction| (phase, transaction, outcome))
-        })
-        .try_collect::<Vec<_>>()
-        .await
-        .context("make transactions of mainnet block 1_774_491")?;
-    let contract_action = transactions
+    let contract_action = block
+        .transactions
         .iter()
         .filter_map(|(_, transaction, _)| match transaction {
             Transaction::Regular(transaction) => Some(&transaction.contract_actions),

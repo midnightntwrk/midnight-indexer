@@ -30,7 +30,7 @@ use chain_indexer::{
     domain::BlockRef,
     infra::subxt_node::rpc::{Call, ReconnectPolicy, WsTransport, method},
     pipeline::{
-        decode::{self, CpuPool},
+        decode::{self, CpuPool, TEST_STACK_SIZE},
         sourcing::{self, Source, resolve},
     },
 };
@@ -204,7 +204,7 @@ async fn source_throughput() {
     let mut consumer = Consumer::new(consumer_sleep, started);
     match decode_cpu_threads {
         Some(threads) => {
-            let pool = Arc::new(CpuPool::new(threads).expect("pool builds"));
+            let pool = Arc::new(CpuPool::new(threads, TEST_STACK_SIZE).expect("pool builds"));
             decode::decode(chunks, pool, config.chunk_size)
                 .for_each(|block| {
                     consumer.receive(block.map(|block| {

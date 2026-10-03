@@ -79,10 +79,6 @@ impl Transaction {
         let (Self::Regular(bytes) | Self::System(bytes)) = self;
         bytes
     }
-
-    pub fn is_system(&self) -> bool {
-        matches!(self, Self::System(_))
-    }
 }
 
 /// Decode block details from raw extrinsics and events depending on the given protocol version.
