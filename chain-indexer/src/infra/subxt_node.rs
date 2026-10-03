@@ -160,8 +160,8 @@ async fn finish_block(
     Ok(block)
 }
 
-const AURA_ENGINE_ID: ConsensusEngineId = *b"aura";
-const BABE_ENGINE_ID: ConsensusEngineId = *b"BABE";
+pub(crate) const AURA_ENGINE_ID: ConsensusEngineId = *b"aura";
+pub(crate) const BABE_ENGINE_ID: ConsensusEngineId = *b"BABE";
 
 /// Variant index of `NextEpochData` in BABE's `ConsensusLog`, fixed by BABE's digest encoding
 /// ([`sp_consensus_babe::ConsensusLog`]).
@@ -854,7 +854,7 @@ async fn receive_block(
 
 /// A block-production consensus engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ConsensusEngine {
+pub(crate) enum ConsensusEngine {
     Aura,
     Babe,
 }
@@ -866,7 +866,7 @@ enum ConsensusEngine {
 /// Before [CONSENSUS_ENGINE_ACTIVATION_SPEC_VERSION] nothing enforced the digest layout, so BABE
 /// digests are skipped and the block is Aura's. `protocol_version` comes from the block's MNSV
 /// digest, which the executing runtime writes and an author cannot forge.
-fn authoring_digest(
+pub(crate) fn authoring_digest(
     logs: &[DigestItem],
     protocol_version: ProtocolVersion,
 ) -> Option<(ConsensusEngine, &[u8])> {
@@ -893,7 +893,7 @@ fn starts_epoch(logs: &[DigestItem]) -> bool {
 
 /// Determine the block author from the authoring digest of a block executed by the runtime of
 /// `protocol_version` (see [authoring_digest]).
-fn author_from_digest_logs(
+pub(crate) fn author_from_digest_logs(
     logs: &[DigestItem],
     authorities: &[[u8; 32]],
     protocol_version: ProtocolVersion,

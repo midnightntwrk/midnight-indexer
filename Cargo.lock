@@ -1388,6 +1388,7 @@ dependencies = [
  "midnight-zswap 9.0.1",
  "parity-scale-codec",
  "parking_lot",
+ "rayon",
  "reqwest 0.13.5",
  "serde",
  "serde_json",

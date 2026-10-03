@@ -422,13 +422,11 @@ fn unaccounted(block: BlockRef, extrinsics: BTreeMap<ExtrinsicIndex, Transaction
 
 /// Decode an Aura authority set, a SCALE-encoded sequence of 32-byte public keys. The encoding is
 /// fixed by `sp_consensus_aura`, so it is the same in every runtime.
-#[expect(dead_code)]
 pub fn decode_authorities(mut authorities: &[u8]) -> Result<Vec<[u8; 32]>, SubxtNodeError> {
     Ok(Vec::<[u8; 32]>::decode(&mut authorities)?)
 }
 
 /// Decode the serialized result of the `get_d_parameter` runtime API call.
-#[expect(dead_code)]
 pub fn decode_d_parameter(
     node_version: NodeVersion,
     client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
@@ -445,7 +443,6 @@ pub fn decode_d_parameter(
 }
 
 /// Decode the serialized result of the `get_terms_and_conditions` runtime API call.
-#[expect(dead_code)]
 pub fn decode_terms_and_conditions(
     node_version: NodeVersion,
     client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
@@ -463,7 +460,6 @@ pub fn decode_terms_and_conditions(
 
 /// Decode genesis cNight registrations from the serialized key-value pairs of the cNight
 /// observation pallet's mapping storage.
-#[expect(dead_code)]
 pub fn decode_genesis_cnight_registrations(
     node_version: NodeVersion,
     client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
