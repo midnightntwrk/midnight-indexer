@@ -24,15 +24,14 @@ use crate::{
         Transaction, node, should_bump_first_regular_tblock, storage::Storage,
     },
     infra::subxt_node::runtimes,
-    pipeline::sourcing::Finalized,
 };
 use anyhow::{Context, bail};
 use fastrace::{Span, future::FutureExt, prelude::SpanContext, trace};
 use futures::{Stream, StreamExt, TryStreamExt, future, stream};
 use indexer_common::{
     domain::{
-        BlockIndexed, BridgeEventIndexed, ByteVec, LedgerVersion, NetworkId, ProtocolVersion,
-        Publisher, SerializedLedgerStateKey, UnshieldedUtxoIndexed, ledger,
+        BlockIndexed, BlockNumber, BridgeEventIndexed, ByteVec, LedgerVersion, NetworkId,
+        ProtocolVersion, Publisher, SerializedLedgerStateKey, UnshieldedUtxoIndexed, ledger,
     },
     infra::ledger_db,
     startup::{CancellationToken, sequential, task},
@@ -125,7 +124,7 @@ pub fn default_decode_cpu_threads() -> NonZeroUsize {
 pub async fn run<S, E>(
     config: Config,
     metrics: bool,
-    blocks: impl FnOnce(Option<BlockRef>) -> (S, watch::Receiver<Option<Finalized>>),
+    blocks: impl FnOnce(Option<BlockRef>) -> (S, watch::Receiver<Option<BlockRef<BlockNumber>>>),
     mut storage: impl Storage,
     publisher: impl Publisher,
     mut sigterm: Signal,
@@ -289,10 +288,7 @@ where
 
         async move {
             while finalized.changed().await.is_ok() {
-                let tip = finalized
-                    .borrow_and_update()
-                    .as_ref()
-                    .map(|finalized| BlockRef::from(finalized.tip));
+                let tip = (*finalized.borrow_and_update()).map(BlockRef::from);
                 if let Some(tip) = tip {
                     info!(hash:% = tip.hash, height = tip.height; "highest finalized block on node");
                     *highest_block_on_node.write() = Some(tip);

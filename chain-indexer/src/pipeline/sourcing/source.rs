@@ -92,7 +92,7 @@ impl<T: Transport> Producer<T> {
 /// One round fetches every block's header, body and storage, its StateKey and D-Parameter included;
 /// a second fetches changed terms and conditions where set, changed authority sets and the metadata
 /// of runtimes not seen before.
-pub(crate) async fn source<T: Transport>(
+pub(super) async fn source<T: Transport>(
     rpc: &NodeRpc<T>,
     metadata: &MetadataCache,
     start: BlockNumber,
