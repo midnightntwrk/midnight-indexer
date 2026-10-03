@@ -55,6 +55,7 @@ pub struct BlockDetails {
 
 /// Runtime specific (serialized) transaction.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub enum Transaction {
     Regular(ByteVec),
     System(ByteVec),

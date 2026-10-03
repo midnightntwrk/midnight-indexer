@@ -11,9 +11,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::domain::{
-    self, BlockRef, ContractAction, DParameter, DustRegistrationEvent, TermsAndConditions,
-    extrinsic::{Applied, EventIndex, Phase},
+use crate::{
+    domain::{
+        self, BlockRef, ContractAction, DParameter, DustRegistrationEvent, TermsAndConditions,
+        extrinsic::{Applied, EventIndex, Phase},
+    },
+    infra::subxt_node::runtimes,
 };
 use futures::Stream;
 use indexer_common::domain::{
@@ -48,7 +51,8 @@ where
     async fn fetch_genesis_ledger_state(&self) -> Result<ByteVec, Self::Error>;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Block {
     pub hash: BlockHash,
     pub height: u64,
@@ -58,9 +62,9 @@ pub struct Block {
     pub timestamp: u64,
     /// The node's end-of-block `pallet_midnight::StateKey`: the tagged arena key of its ledger.
     pub state_key: ByteVec,
-    /// Transactions in execution order, each with its phase and how it was applied or why it
-    /// failed.
-    pub transactions: Vec<(Phase, Transaction, Result<Applied, String>)>,
+    /// Serialized Midnight transactions in execution order, each with its phase and how it was
+    /// applied or why it failed.
+    pub transactions: Vec<(Phase, runtimes::Transaction, Result<Applied, String>)>,
     /// DUST registration events in execution order, each with its phase and event index.
     pub dust_registration_events: Vec<(Phase, EventIndex, DustRegistrationEvent)>,
     /// c2m-bridge events in execution order, each with its phase and event index.
@@ -69,12 +73,14 @@ pub struct Block {
     pub d_parameter: Option<DParameter>,
     /// Terms and conditions in this block's state, if set.
     pub terms_and_conditions: Option<TermsAndConditions>,
+    /// Serialized genesis ledger state; present at height 0.
+    pub genesis_ledger_state: Option<ByteVec>,
 }
 
 impl From<Block>
     for (
         domain::Block,
-        Vec<(Phase, Transaction, Result<Applied, String>)>,
+        Vec<(Phase, runtimes::Transaction, Result<Applied, String>)>,
     )
 {
     fn from(block: Block) -> Self {

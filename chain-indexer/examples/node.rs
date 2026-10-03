@@ -1,5 +1,6 @@
 use anyhow::Context;
 use chain_indexer::{
+    application::make_transaction,
     domain::node::{self, Node},
     infra::subxt_node::{Config, SubxtNode},
 };
@@ -56,6 +57,9 @@ impl Cli {
             println!("## BLOCK: height={}, hash={}", block.height, block.hash);
             for (phase, transaction, outcome) in block.transactions {
                 println!("\t# {phase:?}: {outcome:?}");
+                let transaction = make_transaction(transaction, block.protocol_version)
+                    .await
+                    .context("make transaction")?;
                 match transaction {
                     node::Transaction::Regular(transaction) => {
                         println!(
