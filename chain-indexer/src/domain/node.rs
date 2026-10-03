@@ -69,9 +69,10 @@ pub struct Block {
     pub dust_registration_events: Vec<(Phase, EventIndex, DustRegistrationEvent)>,
     /// c2m-bridge events in execution order, each with its phase and event index.
     pub bridge_events: Vec<(Phase, EventIndex, BridgeEvent)>,
-    /// D-parameter in this block's state, fetched alongside the block.
+    /// D-parameter in this block's state, if fetched: at genesis, at a run's first block and where
+    /// the system parameters' storage changed; `None` otherwise.
     pub d_parameter: Option<DParameter>,
-    /// Terms and conditions in this block's state, if set.
+    /// Terms and conditions in this block's state, if fetched (as the D-parameter) and set.
     pub terms_and_conditions: Option<TermsAndConditions>,
     /// Serialized genesis ledger state; present at height 0.
     pub genesis_ledger_state: Option<ByteVec>,
