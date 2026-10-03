@@ -476,15 +476,11 @@ pub fn decode_genesis_cnight_registrations(
 }
 
 /// Decode a runtime API call's serialized result against the client's metadata.
-fn decode_call_result<P, C>(
+fn decode_call_result<P: Payload, C: OfflineClientAtBlockT<SubstrateConfig>>(
     client: &AtBlock<C>,
     payload: &P,
     mut result: &[u8],
-) -> Result<P::ReturnType, BoxError>
-where
-    P: Payload,
-    C: OfflineClientAtBlockT<SubstrateConfig>,
-{
+) -> Result<P::ReturnType, BoxError> {
     let metadata = client.metadata_ref();
     let value = frame_decode::runtime_apis::decode_runtime_api_response(
         payload.trait_name(),
@@ -500,15 +496,11 @@ where
 }
 
 /// Decode a serialized storage value of the given storage entry against the client's metadata.
-fn decode_storage_value<A, C>(
+fn decode_storage_value<A: Address, C: OfflineClientAtBlockT<SubstrateConfig>>(
     client: &AtBlock<C>,
     address: &A,
     mut value: &[u8],
-) -> Result<A::Value, BoxError>
-where
-    A: Address,
-    C: OfflineClientAtBlockT<SubstrateConfig>,
-{
+) -> Result<A::Value, BoxError> {
     let metadata = client.metadata_ref();
     let value = frame_decode::storage::decode_storage_value(
         address.pallet_name(),
@@ -525,15 +517,11 @@ where
 
 /// Decode the key parts of a serialized storage key of the given storage entry against the
 /// client's metadata.
-fn decode_storage_key<A, C>(
+fn decode_storage_key<A: Address, C: OfflineClientAtBlockT<SubstrateConfig>>(
     client: &AtBlock<C>,
     address: &A,
     key: &[u8],
-) -> Result<A::KeyParts, BoxError>
-where
-    A: Address,
-    C: OfflineClientAtBlockT<SubstrateConfig>,
-{
+) -> Result<A::KeyParts, BoxError> {
     let metadata = client.metadata_ref();
     let decoded_key = frame_decode::storage::decode_storage_key(
         address.pallet_name(),
