@@ -107,14 +107,6 @@ fn gc_catch_up_interval_default() -> NonZeroU32 {
     NonZeroU32::new(500).expect("500 is not zero")
 }
 
-/// One less than the available cores, at least one.
-pub fn default_decode_cpu_threads() -> NonZeroUsize {
-    std::thread::available_parallelism()
-        .ok()
-        .and_then(|threads| NonZeroUsize::new(threads.get() - 1))
-        .unwrap_or(NonZeroUsize::MIN)
-}
-
 /// Run the chain-indexer: index the blocks after the stored one into `storage`, keeping the ledger
 /// state in the ledger DB, gc'ing it and publishing what was indexed via `publisher`, until SIGTERM
 /// is received or a task fails. `blocks` gives the blocks after a block, or from genesis, in height
@@ -448,6 +440,14 @@ fn gc_budget(
 ) -> Option<Duration> {
     (!gc_bound.is_zero() && blocks_since_gc >= gc_interval.get())
         .then(|| gc_bound.saturating_mul(gc_interval.get()))
+}
+
+/// One less than the available cores, at least one.
+pub fn default_decode_cpu_threads() -> NonZeroUsize {
+    std::thread::available_parallelism()
+        .ok()
+        .and_then(|threads| NonZeroUsize::new(threads.get() - 1))
+        .unwrap_or(NonZeroUsize::MIN)
 }
 
 #[allow(clippy::too_many_arguments)]
