@@ -182,6 +182,8 @@ pub enum Error {
     ProtocolVersion(BlockHash, #[source] ProtocolVersionError),
     #[error("node has no body for block {0}")]
     MissingBody(BlockHash),
+    #[error("node has no block {0}")]
+    MissingBlock(BlockHash),
     #[error("node has no StateKey for block {0}")]
     MissingStateKey(BlockHash),
     #[error("runtime call {function} at block {hash} failed: {error}")]
@@ -583,10 +585,6 @@ fn call_value(
             hash,
             error: error.unwrap_or_default(),
         }),
-        None => Err(Error::RuntimeCall {
-            function,
-            hash,
-            error: "block not found".to_owned(),
-        }),
+        None => Err(Error::MissingBlock(hash)),
     }
 }
