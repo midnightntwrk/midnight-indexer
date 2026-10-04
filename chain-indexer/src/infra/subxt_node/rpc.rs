@@ -423,10 +423,10 @@ impl<T: Transport> NodeRpc<T> {
     }
 
     /// Run `attempt` until it succeeds or fails for good. A lost connection is replaced and the
-    /// attempt run again, and so is a timeout, as a half-open connection only times out; losing a
-    /// freshly made connection again fails, most likely a proxy refusing the request's size. Every
-    /// `reconnect_max_attempts` timeouts in a row of the attempt, which sends `calls` calls, are
-    /// logged as an error.
+    /// attempt run again, and so is a timeout, as a half-open connection only times out; that ends
+    /// every call on the connection, to be retried as well. Losing a freshly made connection again
+    /// fails, most likely a proxy refusing the request's size. Every `reconnect_max_attempts`
+    /// timeouts in a row of the attempt, which sends `calls` calls, are logged as an error.
     async fn recovering<R, F: Future<Output = Result<R, TransportError>>>(
         &self,
         calls: usize,
