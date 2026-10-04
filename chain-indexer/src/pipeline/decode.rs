@@ -432,11 +432,8 @@ impl From<SubxtNodeError> for AuthoritySetError {
     }
 }
 
-/// The authority set that verifies a block's author: that of the consensus engine of its authoring
-/// digest (see [authoring_digest]), an Aura block's from its parent's state and a BABE block's from
-/// its own, which holds the set of the epoch it belongs to. `None` if the block has no authoring
-/// digest. Fails with the engine and storage item if `has_storage` reports that the block's runtime
-/// has no such item.
+/// The authority set verifying a block's author, for the engine of its authoring digest: an Aura
+/// block's from its parent's state, a BABE block's from its own; `None` without a digest.
 fn block_authorities(
     header: &SubstrateHeader<H256>,
     protocol_version: ProtocolVersion,
