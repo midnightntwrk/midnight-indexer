@@ -31,7 +31,7 @@ use futures::{StreamExt, TryStreamExt, stream};
 use indexer_common::testing::POSTGRES_IMAGE_TAG;
 use std::{fs, num::NonZeroUsize, path::Path, pin::pin, sync::Arc, time::Duration};
 use testcontainers::{
-    ContainerAsync, GenericImage, ImageExt,
+    ContainerAsync, ContainerRequest, GenericImage, ImageExt,
     core::{Mount, WaitFor},
     runners::AsyncRunner,
 };
@@ -48,7 +48,7 @@ const NODE_VERSION: &str = "1.0.0";
 #[tokio::test(flavor = "multi_thread")]
 async fn test_source_node_1_0() -> anyhow::Result<()> {
     let _ledger_db = init_ledger_db().await?;
-    let node = start_node(None).await?;
+    let node = start_node().await?;
 
     let source = Source::connect(&node.url, (&config(&node.url)).into())
         .await
@@ -84,8 +84,12 @@ async fn test_source_node_1_0() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_source_requires_archive() -> anyhow::Result<()> {
-    // The dev preset's arguments, pruning state and blocks instead of archiving them.
+    // The dev preset's arguments, pruning state and blocks instead of archiving them. The node
+    // refuses to open the archived snapshot with another pruning mode, so it starts on an empty
+    // base path.
     let args = [
+        "--base-path",
+        "/tmp/node",
         "--dev",
         "--node-key",
         "0000000000000000000000000000000000000000000000000000000000000001",
@@ -96,7 +100,7 @@ async fn test_source_requires_archive() -> anyhow::Result<()> {
         "--blocks-pruning",
         "256",
     ];
-    let node = start_node(Some(&args.join(" "))).await?;
+    let node = start_bare_node(&args.join(" ")).await?;
 
     let Err(error) = Source::connect(&node.url, (&config(&node.url)).into()).await else {
         panic!("connecting to a node without archive pruning must fail");
@@ -108,16 +112,16 @@ async fn test_source_requires_archive() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A running node container of [NODE_VERSION] on its `.node` snapshot.
+/// A running node container of [NODE_VERSION], and the copy of its `.node` snapshot it runs on, if
+/// any.
 struct Node {
     url: String,
     _container: ContainerAsync<GenericImage>,
-    _snapshot: tempfile::TempDir,
+    _snapshot: Option<tempfile::TempDir>,
 }
 
-/// Start a [NODE_VERSION] node on a copy of its snapshot with the dev preset, with its arguments
-/// replaced by `args` if given.
-async fn start_node(args: Option<&str>) -> anyhow::Result<Node> {
+/// Start a [NODE_VERSION] node on a copy of its snapshot with the dev preset.
+async fn start_node() -> anyhow::Result<Node> {
     let node_dir = Path::new(&format!("{}/../.node", env!("CARGO_MANIFEST_DIR")))
         .join(NODE_VERSION)
         .canonicalize()
@@ -145,15 +149,28 @@ async fn start_node(args: Option<&str>) -> anyhow::Result<Node> {
     }
 
     let node_path = snapshot.path().join(NODE_VERSION).display().to_string();
-    let image = GenericImage::new(NODE_IMAGE, NODE_VERSION)
+    let image = node_image().with_mount(Mount::bind_mount(node_path, "/node"));
+    run_node(image, Some(snapshot)).await
+}
+
+/// Start a [NODE_VERSION] node with the dev preset's arguments replaced by `args`, on no snapshot.
+async fn start_bare_node(args: &str) -> anyhow::Result<Node> {
+    run_node(node_image().with_env_var("ARGS", args), None).await
+}
+
+/// The [NODE_VERSION] node image with the dev preset.
+fn node_image() -> ContainerRequest<GenericImage> {
+    GenericImage::new(NODE_IMAGE, NODE_VERSION)
         .with_wait_for(WaitFor::message_on_stderr("9944"))
-        .with_mount(Mount::bind_mount(node_path, "/node"))
         .with_env_var("SHOW_CONFIG", "false")
-        .with_env_var("CFG_PRESET", "dev");
-    let image = match args {
-        Some(args) => image.with_env_var("ARGS", args),
-        None => image,
-    };
+        .with_env_var("CFG_PRESET", "dev")
+}
+
+/// Run a node container from `image`, on `snapshot` if given.
+async fn run_node(
+    image: ContainerRequest<GenericImage>,
+    snapshot: Option<tempfile::TempDir>,
+) -> anyhow::Result<Node> {
     let container = image.start().await.context("start node container")?;
     let port = container
         .get_host_port_ipv4(9944)
