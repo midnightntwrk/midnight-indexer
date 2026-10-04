@@ -557,10 +557,10 @@ where
     E: StdError + Send + Sync + 'static,
     N: Node,
 {
-    let block_fetch_started = Instant::now();
+    let index_wait_started = Instant::now();
     let block = get_next_block(blocks).await?;
     if let Some(metrics) = metrics {
-        metrics.record_block_fetch(block_fetch_started.elapsed());
+        metrics.record_index_wait(index_wait_started.elapsed());
     }
 
     let result = index_block(
@@ -617,7 +617,7 @@ async fn index_block<N>(
 where
     N: Node,
 {
-    let block_processing_started = Instant::now();
+    let index_block_started = Instant::now();
 
     // `block.into()` drops the state key, so move it out rather than copy it.
     let node_state_key = mem::take(&mut block.state_key);
@@ -626,13 +626,13 @@ where
     let d_parameter = block.d_parameter.take();
     let terms_and_conditions = block.terms_and_conditions.take();
 
-    let block_conversion_started = Instant::now();
+    let index_convert_started = Instant::now();
     let (mut block, transactions) = block.into();
     if let Some(metrics) = metrics {
-        metrics.record_block_conversion(block_conversion_started.elapsed());
+        metrics.record_index_convert(index_convert_started.elapsed());
     }
 
-    let ledger_update_started = Instant::now();
+    let index_ledger_update_started = Instant::now();
     let ledger_version = block.protocol_version.ledger_version();
     // Whether this block translates the ledger state, taken before the state is replaced.
     let translated = block.height != 0 && ledger_state.ledger_version() != ledger_version;
@@ -760,7 +760,7 @@ where
         );
     }
     if let Some(metrics) = metrics {
-        metrics.record_ledger_update(ledger_update_started.elapsed());
+        metrics.record_index_ledger_update(index_ledger_update_started.elapsed());
     }
 
     // Capture the ledger-arena key and balances of each contract action's contract state. This
@@ -776,6 +776,7 @@ where
     // these roots are never unpersisted, so the write path needs no dedup logic. Note this is the
     // exact inverse of the ledger-state retention invariant above, where a double persist *would*
     // corrupt the root count balance.
+    let index_contract_states_started = Instant::now();
     let uncaptured = ledger_state
         .capture_contract_state_keys(&mut transactions)
         .context("capture contract state keys")?;
@@ -812,6 +813,9 @@ where
     } else {
         vec![]
     };
+    if let Some(metrics) = metrics {
+        metrics.record_index_contract_states(index_contract_states_started.elapsed());
+    }
 
     // Determine whether caught up, also allowing to fall back a little in that state.
     // Use saturating subtraction to handle the case where streams are temporarily out of order.
@@ -838,7 +842,7 @@ where
     }
 
     // Persist ledger state, then pin the contract states it flushed.
-    let ledger_persist_started = Instant::now();
+    let index_ledger_persist_started = Instant::now();
     let (new_ledger_state, ledger_state_key) =
         ledger_state.persist().context("persist ledger state")?;
     ledger_state = new_ledger_state;
@@ -860,23 +864,19 @@ where
         );
     }
     if let Some(metrics) = metrics {
-        metrics.record_ledger_persist(ledger_persist_started.elapsed());
+        metrics.record_index_ledger_persist(index_ledger_persist_started.elapsed());
     }
 
     // Determine system parameters change if any.
-    let system_parameters_started = Instant::now();
     let system_parameters_change = determine_system_parameters_change(
         &block,
         d_parameter,
         terms_and_conditions,
         stored_system_parameters,
     );
-    if let Some(metrics) = metrics {
-        metrics.record_system_parameters(system_parameters_started.elapsed());
-    }
 
     // Save the block with its related data and system parameters atomically.
-    let block_storage_started = Instant::now();
+    let index_storage_started = Instant::now();
     let max_transaction_id = storage
         .save_block(
             &block,
@@ -889,7 +889,7 @@ where
         .await
         .context("save block")?;
     if let Some(metrics) = metrics {
-        metrics.record_block_storage(block_storage_started.elapsed());
+        metrics.record_index_storage(index_storage_started.elapsed());
     }
 
     // Keep the stored system parameters in step with the change just saved.
@@ -898,7 +898,7 @@ where
     }
 
     // Publish BlockIndexed.
-    let event_publish_started = Instant::now();
+    let index_publish_started = Instant::now();
     publisher
         .publish(&BlockIndexed {
             height: block.height,
@@ -942,7 +942,7 @@ where
             .context("publish BridgeEventIndexed event")?;
     }
     if let Some(metrics) = metrics {
-        metrics.record_event_publish(event_publish_started.elapsed());
+        metrics.record_index_publish(index_publish_started.elapsed());
     }
 
     // Update metrics.
@@ -961,7 +961,7 @@ where
     );
 
     if let Some(metrics) = metrics {
-        metrics.record_block_processing(block_processing_started.elapsed());
+        metrics.record_index_block(index_block_started.elapsed());
     }
 
     Ok((ledger_state, ledger_state_key))
