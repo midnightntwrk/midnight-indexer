@@ -26,7 +26,7 @@ use crate::{
         sourcing::{self, AUTHORITY_SET_ITEMS, MetadataCache, Parent, resolve, storage_key},
     },
 };
-use futures::{TryStreamExt, stream};
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use indexer_common::domain::{BlockHash, BlockNumber, ByteArray, ByteVec, ProtocolVersion};
 use parity_scale_codec::{Decode, Encode};
 use serde_json::{Value, json};
@@ -34,9 +34,14 @@ use sha2::{Digest as _, Sha256};
 use std::{
     env, fs,
     num::NonZeroUsize,
+    panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     pin::pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use subxt::{
@@ -273,6 +278,42 @@ fn cpu_pool_chunks_in_decode() {
 }
 
 #[tokio::test]
+async fn cpu_pool_bounds_chunks_in_decode() {
+    // Chunks of one block, so that the chunks pulled from the input and not yet yielded are the
+    // chunks in decode.
+    let blocks = fixtures()
+        .into_iter()
+        .filter(|(name, _)| name == "devnet-2.1" || name == "devnet-hardfork-first-2.1")
+        .map(|(_, fixture)| fixture)
+        .collect::<Vec<_>>();
+    let chunks = (0..5)
+        .flat_map(|_| &blocks)
+        .map(|fixture| Ok(vec![sourced_of(&fixture["sourced"])]))
+        .collect::<Vec<_>>();
+    let (threads, chunk_size) = (4, 1);
+    let bound = chunks_in_decode(threads, chunk_size);
+
+    let pulled = Arc::new(AtomicUsize::new(0));
+    let in_decode = stream::iter(chunks).inspect({
+        let pulled = pulled.clone();
+        move |_| {
+            pulled.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let pool = Arc::new(CpuPool::new(NonZeroUsize::new(threads).unwrap()).unwrap());
+    let most = decode(in_decode, pool, NonZeroUsize::new(chunk_size).unwrap())
+        .try_fold((0, 0), |(yielded, most), _| {
+            let pulled = pulled.load(Ordering::SeqCst);
+            async move { Ok((yielded + 1, most.max(pulled - yielded))) }
+        })
+        .await
+        .expect("blocks decode")
+        .1;
+
+    assert!(most <= bound, "{most} chunks in decode, at most {bound}");
+}
+
+#[tokio::test]
 async fn cpu_pool_decode_in_height_order() {
     let blocks = fixtures()
         .into_iter()
@@ -296,6 +337,30 @@ async fn cpu_pool_decode_in_height_order() {
         .expect("blocks decode");
 
     assert_eq!(decoded, expected);
+}
+
+#[tokio::test]
+async fn pool_runs_a_job_on_its_threads() {
+    let pool = CpuPool::new(NonZeroUsize::MIN).unwrap();
+
+    let thread = pool
+        .run(|| thread::current().name().map(str::to_owned))
+        .await;
+
+    assert_eq!(thread.as_deref(), Some("decode-0"));
+}
+
+#[tokio::test]
+async fn pool_job_panic_is_raised_in_the_caller() {
+    let pool = CpuPool::new(NonZeroUsize::MIN).unwrap();
+
+    let panic = AssertUnwindSafe(pool.run::<()>(|| panic!("job panicked")))
+        .catch_unwind()
+        .await
+        .expect_err("the job's panic is raised");
+
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"job panicked"));
+    assert_eq!(pool.run(|| 1).await, 1, "the pool runs the next job");
 }
 
 fn aura_pre_digest() -> DigestItem {

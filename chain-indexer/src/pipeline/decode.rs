@@ -35,7 +35,11 @@ use indexer_common::domain::{
 };
 use parity_scale_codec::Decode;
 use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder, prelude::*};
-use std::{num::NonZeroUsize, sync::Arc};
+use std::{
+    num::NonZeroUsize,
+    panic::{self, AssertUnwindSafe},
+    sync::Arc,
+};
 use subxt::{
     ArcMetadata, Metadata, OfflineClient, SubstrateConfig,
     client::OfflineClientAtBlock,
@@ -75,8 +79,6 @@ pub enum Error {
         pallet: &'static str,
         entry: &'static str,
     },
-    #[error("the decode pool is gone")]
-    PoolGone,
 }
 
 /// A dedicated pool of threads for CPU-bound pipeline work.
@@ -93,6 +95,20 @@ impl CpuPool {
 
     pub fn threads(&self) -> usize {
         self.0.current_num_threads()
+    }
+
+    /// Run the job on the pool and return its result; a panic in the job is raised in the caller,
+    /// as if the job had run there, rather than aborting the process as rayon does.
+    pub async fn run<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> T {
+        let (result_tx, result_rx) = oneshot::channel();
+        self.0.spawn(move || {
+            let _ = result_tx.send(panic::catch_unwind(AssertUnwindSafe(job)));
+        });
+
+        match result_rx.await.expect("a job on the pool sends its result") {
+            Ok(result) => result,
+            Err(panic) => panic::resume_unwind(panic),
+        }
     }
 }
 
@@ -116,19 +132,17 @@ pub fn decode<S: Stream<Item = Result<sourcing::Chunk, sourcing::Error>>>(
             let pool = pool.clone();
             async move {
                 let chunk = chunk?;
-                let (blocks_tx, blocks_rx) = oneshot::channel();
-                pool.0.spawn(move || {
+                pool.run(move || {
                     let _timer = Timer::start(metric::DECODE_CHUNK_DURATION);
-                    let blocks = chunk
+                    chunk
                         .into_par_iter()
                         .map(|block| {
                             let _timer = Timer::start(metric::DECODE_BLOCK_DURATION);
                             node::Block::try_from(block)
                         })
-                        .collect::<Result<Vec<_>, _>>();
-                    let _ = blocks_tx.send(blocks);
-                });
-                blocks_rx.await.map_err(|_| Error::PoolGone)?
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .await
             }
         })
         .buffered(in_decode)
