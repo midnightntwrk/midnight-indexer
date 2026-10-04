@@ -26,7 +26,7 @@ use crate::{
     },
 };
 use indexer_common::domain::{
-    ByteVec, DustPublicKey, TransactionHash,
+    ByteVec, DustPublicKey, LedgerVersion, TransactionHash,
     bridge::{BridgeEvent, BridgeRecipient},
 };
 use parity_scale_codec::Decode;
@@ -46,6 +46,7 @@ use subxt::{SubstrateConfig, client::OfflineClientAtBlockT};
 pub async fn make_block_details(
     client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
     block: BlockRef,
+    ledger_version: LedgerVersion,
     extrinsics: Vec<Vec<u8>>,
     events: Vec<u8>,
 ) -> Result<BlockDetails, SubxtNodeError> {
@@ -86,7 +87,7 @@ pub async fn make_block_details(
         .collect::<Result<Vec<_>, SubxtNodeError>>()?;
 
     let timestamp = calls.iter().find_map(CallExt::timestamp);
-    let transactions = transactions(block, calls, &events);
+    let transactions = transactions(block, ledger_version, calls, &events);
 
     let mut dust_registration_events = vec![];
     let mut bridge_events = vec![];

@@ -33,12 +33,10 @@ use crate::{
 use deserialize::{Deserialized, deserialize};
 use futures::{Stream, StreamExt, TryStreamExt, executor::block_on, stream};
 use indexer_common::domain::{
-    BlockAuthor, BlockHash, BlockNumber, ByteArray, ByteVec, NodeVersion, ProtocolVersion,
-    TransactionHash, ledger,
+    BlockAuthor, BlockHash, BlockNumber, ByteArray, ByteVec, NodeVersion, ProtocolVersion, ledger,
 };
 use parity_scale_codec::{Decode, DecodeAll};
 use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder, prelude::*};
-use sha2::{Digest, Sha256};
 use std::{
     num::NonZeroUsize,
     panic::{self, AssertUnwindSafe},
@@ -169,12 +167,6 @@ pub fn decode<S: Stream<Item = Result<sourcing::Chunk, sourcing::Error>>>(
         .try_flatten()
 }
 
-/// SHA-256 of a transaction's bytes, which are its tagged serialization, as `transaction_hash`
-/// hashes it.
-fn transaction_hash(transaction: &runtimes::Transaction) -> TransactionHash {
-    ByteArray(Sha256::digest(transaction.bytes().as_ref()).into())
-}
-
 impl TryFrom<sourcing::Block> for node::Block {
     type Error = Error;
 
@@ -298,7 +290,7 @@ impl Decoder {
         transactions
             .into_iter()
             .map(|(phase, transaction, outcome)| {
-                let hash = transaction_hash(&transaction);
+                let hash = transaction.hash(protocol_version.ledger_version());
                 let transaction = match transaction {
                     runtimes::Transaction::Regular(raw) => {
                         let Deserialized {
@@ -369,7 +361,7 @@ impl Decoder {
             height: self.height.into(),
         };
         self.wrap(block_on(runtimes::decode_block_details(
-            self.node_version,
+            self.protocol_version,
             &self.client,
             block,
             extrinsics,
