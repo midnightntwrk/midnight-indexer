@@ -203,6 +203,12 @@ pub async fn fetch_authorities(
     }
 }
 
+/// Decode an Aura authority set, a SCALE-encoded sequence of 32-byte public keys. The encoding is
+/// fixed by `sp_consensus_aura`, so it is the same in every runtime.
+pub fn decode_authorities(mut authorities: &[u8]) -> Result<Vec<[u8; 32]>, SubxtNodeError> {
+    Ok(Vec::<[u8; 32]>::decode(&mut authorities)?)
+}
+
 /// Fetch the BABE authorities depending on the given node version. Only node 3.0 runs BABE.
 pub async fn fetch_babe_authorities(
     node_version: NodeVersion,
@@ -242,6 +248,22 @@ pub async fn get_d_parameter(
     }
 }
 
+/// Decode the serialized result of the `get_d_parameter` runtime API call.
+pub fn decode_d_parameter(
+    node_version: NodeVersion,
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    result: &[u8],
+) -> Result<DParameter, SubxtNodeError> {
+    use NodeVersion::*;
+    match node_version {
+        V0_22 => v0_22_0::decode_d_parameter(client, result),
+        V1_0 => v1_0_300::decode_d_parameter(client, result),
+        V2_0 => v2_0_0::decode_d_parameter(client, result),
+        V2_1 => v2_1_100::decode_d_parameter(client, result),
+        V3_0 => v3_0_0::decode_d_parameter(client, result),
+    }
+}
+
 /// Fetch genesis cNight registrations from pallet storage.
 /// At genesis, Substrate does not emit events (Parity PR #5463), so we query
 /// the cNightObservation.Mappings storage directly at block 0.
@@ -259,6 +281,23 @@ pub async fn fetch_genesis_cnight_registrations(
     }
 }
 
+/// Decode genesis cNight registrations from the serialized key-value pairs of the cNight
+/// observation pallet's mapping storage.
+pub fn decode_genesis_cnight_registrations(
+    node_version: NodeVersion,
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    mappings: &[(Vec<u8>, Vec<u8>)],
+) -> Result<Vec<DustRegistrationEvent>, SubxtNodeError> {
+    use NodeVersion::*;
+    match node_version {
+        V0_22 => v0_22_0::decode_genesis_cnight_registrations(client, mappings),
+        V1_0 => v1_0_300::decode_genesis_cnight_registrations(client, mappings),
+        V2_0 => v2_0_0::decode_genesis_cnight_registrations(client, mappings),
+        V2_1 => v2_1_100::decode_genesis_cnight_registrations(client, mappings),
+        V3_0 => v3_0_0::decode_genesis_cnight_registrations(client, mappings),
+    }
+}
+
 /// Get Terms and Conditions depending on the given protocol version.
 pub async fn get_terms_and_conditions(
     node_version: NodeVersion,
@@ -271,6 +310,22 @@ pub async fn get_terms_and_conditions(
         V2_0 => v2_0_0::get_terms_and_conditions(block).await,
         V2_1 => v2_1_100::get_terms_and_conditions(block).await,
         V3_0 => v3_0_0::get_terms_and_conditions(block).await,
+    }
+}
+
+/// Decode the serialized result of the `get_terms_and_conditions` runtime API call.
+pub fn decode_terms_and_conditions(
+    node_version: NodeVersion,
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    result: &[u8],
+) -> Result<Option<TermsAndConditions>, SubxtNodeError> {
+    use NodeVersion::*;
+    match node_version {
+        V0_22 => v0_22_0::decode_terms_and_conditions(client, result),
+        V1_0 => v1_0_300::decode_terms_and_conditions(client, result),
+        V2_0 => v2_0_0::decode_terms_and_conditions(client, result),
+        V2_1 => v2_1_100::decode_terms_and_conditions(client, result),
+        V3_0 => v3_0_0::decode_terms_and_conditions(client, result),
     }
 }
 
@@ -418,61 +473,6 @@ fn unaccounted(block: BlockRef, extrinsics: BTreeMap<ExtrinsicIndex, Transaction
                 format_args!("Midnight extrinsic {index} has no outcome"),
             )
         });
-}
-
-/// Decode an Aura authority set, a SCALE-encoded sequence of 32-byte public keys. The encoding is
-/// fixed by `sp_consensus_aura`, so it is the same in every runtime.
-pub fn decode_authorities(mut authorities: &[u8]) -> Result<Vec<[u8; 32]>, SubxtNodeError> {
-    Ok(Vec::<[u8; 32]>::decode(&mut authorities)?)
-}
-
-/// Decode the serialized result of the `get_d_parameter` runtime API call.
-pub fn decode_d_parameter(
-    node_version: NodeVersion,
-    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
-    result: &[u8],
-) -> Result<DParameter, SubxtNodeError> {
-    use NodeVersion::*;
-    match node_version {
-        V0_22 => v0_22_0::decode_d_parameter(client, result),
-        V1_0 => v1_0_300::decode_d_parameter(client, result),
-        V2_0 => v2_0_0::decode_d_parameter(client, result),
-        V2_1 => v2_1_100::decode_d_parameter(client, result),
-        V3_0 => v3_0_0::decode_d_parameter(client, result),
-    }
-}
-
-/// Decode the serialized result of the `get_terms_and_conditions` runtime API call.
-pub fn decode_terms_and_conditions(
-    node_version: NodeVersion,
-    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
-    result: &[u8],
-) -> Result<Option<TermsAndConditions>, SubxtNodeError> {
-    use NodeVersion::*;
-    match node_version {
-        V0_22 => v0_22_0::decode_terms_and_conditions(client, result),
-        V1_0 => v1_0_300::decode_terms_and_conditions(client, result),
-        V2_0 => v2_0_0::decode_terms_and_conditions(client, result),
-        V2_1 => v2_1_100::decode_terms_and_conditions(client, result),
-        V3_0 => v3_0_0::decode_terms_and_conditions(client, result),
-    }
-}
-
-/// Decode genesis cNight registrations from the serialized key-value pairs of the cNight
-/// observation pallet's mapping storage.
-pub fn decode_genesis_cnight_registrations(
-    node_version: NodeVersion,
-    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
-    mappings: &[(Vec<u8>, Vec<u8>)],
-) -> Result<Vec<DustRegistrationEvent>, SubxtNodeError> {
-    use NodeVersion::*;
-    match node_version {
-        V0_22 => v0_22_0::decode_genesis_cnight_registrations(client, mappings),
-        V1_0 => v1_0_300::decode_genesis_cnight_registrations(client, mappings),
-        V2_0 => v2_0_0::decode_genesis_cnight_registrations(client, mappings),
-        V2_1 => v2_1_100::decode_genesis_cnight_registrations(client, mappings),
-        V3_0 => v3_0_0::decode_genesis_cnight_registrations(client, mappings),
-    }
 }
 
 /// Decode a runtime API call's serialized result against the client's metadata.

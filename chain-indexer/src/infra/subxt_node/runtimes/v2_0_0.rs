@@ -351,6 +351,23 @@ pub async fn get_d_parameter(block: &OnlineClientAtBlock) -> Result<DParameter, 
     })
 }
 
+pub fn decode_d_parameter(
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    result: &[u8],
+) -> Result<DParameter, SubxtNodeError> {
+    let get_d_param = runtime::runtime_apis()
+        .system_parameters_api()
+        .get_d_parameter();
+
+    let d_parameter =
+        decode_call_result(client, &get_d_param, result).map_err(SubxtNodeError::GetDParameter)?;
+
+    Ok(DParameter {
+        num_permissioned_candidates: d_parameter.num_permissioned_candidates,
+        num_registered_candidates: d_parameter.num_registered_candidates,
+    })
+}
+
 pub async fn fetch_genesis_cnight_registrations(
     block: &OnlineClientAtBlock,
 ) -> Result<Vec<DustRegistrationEvent>, SubxtNodeError> {
@@ -401,61 +418,6 @@ pub async fn fetch_genesis_cnight_registrations(
         })
 }
 
-pub async fn get_terms_and_conditions(
-    block: &OnlineClientAtBlock,
-) -> Result<Option<TermsAndConditions>, SubxtNodeError> {
-    let get_tc = runtime::runtime_apis()
-        .system_parameters_api()
-        .get_terms_and_conditions();
-
-    let tc = block
-        .runtime_apis()
-        .call(get_tc)
-        .await
-        .map_err(|error| SubxtNodeError::GetTermsAndConditions(error.into()))?;
-
-    Ok(tc.map(|response| {
-        let hash = TermsAndConditionsHash::from(response.hash.0);
-        let url = String::from_utf8_lossy(&response.url).to_string();
-        TermsAndConditions { hash, url }
-    }))
-}
-
-pub fn decode_d_parameter(
-    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
-    result: &[u8],
-) -> Result<DParameter, SubxtNodeError> {
-    let get_d_param = runtime::runtime_apis()
-        .system_parameters_api()
-        .get_d_parameter();
-
-    let d_parameter =
-        decode_call_result(client, &get_d_param, result).map_err(SubxtNodeError::GetDParameter)?;
-
-    Ok(DParameter {
-        num_permissioned_candidates: d_parameter.num_permissioned_candidates,
-        num_registered_candidates: d_parameter.num_registered_candidates,
-    })
-}
-
-pub fn decode_terms_and_conditions(
-    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
-    result: &[u8],
-) -> Result<Option<TermsAndConditions>, SubxtNodeError> {
-    let get_tc = runtime::runtime_apis()
-        .system_parameters_api()
-        .get_terms_and_conditions();
-
-    let tc = decode_call_result(client, &get_tc, result)
-        .map_err(SubxtNodeError::GetTermsAndConditions)?;
-
-    Ok(tc.map(|response| {
-        let hash = TermsAndConditionsHash::from(response.hash.0);
-        let url = String::from_utf8_lossy(&response.url).to_string();
-        TermsAndConditions { hash, url }
-    }))
-}
-
 pub fn decode_genesis_cnight_registrations(
     client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
     mappings: &[(Vec<u8>, Vec<u8>)],
@@ -487,4 +449,42 @@ pub fn decode_genesis_cnight_registrations(
 
             Ok(events)
         })
+}
+
+pub async fn get_terms_and_conditions(
+    block: &OnlineClientAtBlock,
+) -> Result<Option<TermsAndConditions>, SubxtNodeError> {
+    let get_tc = runtime::runtime_apis()
+        .system_parameters_api()
+        .get_terms_and_conditions();
+
+    let tc = block
+        .runtime_apis()
+        .call(get_tc)
+        .await
+        .map_err(|error| SubxtNodeError::GetTermsAndConditions(error.into()))?;
+
+    Ok(tc.map(|response| {
+        let hash = TermsAndConditionsHash::from(response.hash.0);
+        let url = String::from_utf8_lossy(&response.url).to_string();
+        TermsAndConditions { hash, url }
+    }))
+}
+
+pub fn decode_terms_and_conditions(
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    result: &[u8],
+) -> Result<Option<TermsAndConditions>, SubxtNodeError> {
+    let get_tc = runtime::runtime_apis()
+        .system_parameters_api()
+        .get_terms_and_conditions();
+
+    let tc = decode_call_result(client, &get_tc, result)
+        .map_err(SubxtNodeError::GetTermsAndConditions)?;
+
+    Ok(tc.map(|response| {
+        let hash = TermsAndConditionsHash::from(response.hash.0);
+        let url = String::from_utf8_lossy(&response.url).to_string();
+        TermsAndConditions { hash, url }
+    }))
 }
