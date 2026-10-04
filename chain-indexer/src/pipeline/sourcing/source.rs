@@ -41,6 +41,9 @@ use serde_json::Value;
 use std::{collections::HashMap, future::Future};
 use subxt::ArcMetadata;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) const D_PARAMETER_FUNCTION: &str = "SystemParametersApi_get_d_parameter";
 pub(super) const TERMS_AND_CONDITIONS_FUNCTION: &str =
     "SystemParametersApi_get_terms_and_conditions";
