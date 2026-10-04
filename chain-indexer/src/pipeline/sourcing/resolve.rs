@@ -133,7 +133,7 @@ mod tests {
     };
     use std::sync::Arc;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn one_block_per_height_resolves() {
         let (_, node) = Chain::default().node();
         let rpc = node_rpc(Arc::new(node), 64, 4);
