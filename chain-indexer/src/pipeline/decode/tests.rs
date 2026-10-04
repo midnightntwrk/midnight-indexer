@@ -12,14 +12,19 @@
 // limitations under the License.
 
 use crate::{
-    domain::{DParameter, DustRegistrationEvent, TermsAndConditions, node},
+    domain::{
+        DParameter, DustRegistrationEvent, TermsAndConditions,
+        extrinsic::{Applied, Phase},
+        node,
+    },
     infra::subxt_node::{
-        AURA_ENGINE_ID, BABE_ENGINE_ID, ConsensusEngine::*, header::SubstrateHeaderExt,
+        AURA_ENGINE_ID, BABE_ENGINE_ID, ConsensusEngine::*, header::SubstrateHeaderExt, runtimes,
     },
     pipeline::{
         decode::{
-            AuthoritySetError, CpuPool, TEST_STACK_SIZE, block_authorities, chunks_in_decode,
-            decode, decode_d_parameter, decode_terms_and_conditions, deserialize::deserialize,
+            AuthoritySetError, CpuPool, Decoder, Error, TEST_STACK_SIZE, block_authorities,
+            chunks_in_decode, decode, decode_d_parameter, decode_terms_and_conditions,
+            deserialize::deserialize,
         },
         sourcing::{
             self, Runtime, metadata_spec_version,
@@ -355,6 +360,55 @@ fn deploy_deserializes_in_the_threads_storage() {
 
         assert!(deploys > 0, "a {ledger_version} fixture deploys a contract");
     }
+}
+
+#[test]
+fn corrupt_transaction_fails_its_block() {
+    let sourcing::Block::Block {
+        hash,
+        height,
+        header: (header, protocol_version),
+        runtime,
+        ..
+    } = fixture_block("preview-2.1")
+    else {
+        panic!("preview-2.1 is not genesis");
+    };
+    let decoder =
+        Decoder::new(hash, height, header, protocol_version, runtime).expect("decoder is built");
+    let (valid, _) = regular_transactions()
+        .into_iter()
+        .find(|(_, ledger_version)| *ledger_version == LedgerVersion::V9)
+        .expect("a V9 transaction");
+
+    let applied = Ok(Applied::Fully {
+        tx_hash: ByteArray([0; 32]),
+    });
+    let transactions = vec![
+        (
+            Phase::ApplyExtrinsic(1),
+            runtimes::Transaction::Regular(valid.into()),
+            applied.clone(),
+        ),
+        (
+            Phase::ApplyExtrinsic(2),
+            runtimes::Transaction::Regular(vec![0xff; 8].into()),
+            applied,
+        ),
+    ];
+    let error = decoder
+        .transactions(transactions)
+        .expect_err("a corrupt transaction fails");
+
+    assert!(matches!(
+        error,
+        Error::Transaction {
+            hash: error_hash,
+            height: error_height,
+            phase: Phase::ApplyExtrinsic(2),
+            ..
+        } if error_hash == hash && error_height == height
+    ));
 }
 
 fn aura_pre_digest() -> DigestItem {
