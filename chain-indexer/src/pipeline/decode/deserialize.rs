@@ -29,14 +29,14 @@ thread_local! {
 
 /// What decode takes from a regular transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Deserialized {
-    pub identifiers: Vec<SerializedTransactionIdentifier>,
-    pub contract_actions: Vec<ContractAction>,
+pub(super) struct Deserialized {
+    pub(super) identifiers: Vec<SerializedTransactionIdentifier>,
+    pub(super) contract_actions: Vec<ContractAction>,
 }
 
 /// Read a regular transaction's identifiers and contract actions, deserialized in the calling
 /// thread's storage.
-pub fn deserialize(
+pub(super) fn deserialize(
     transaction: &[u8],
     ledger_version: LedgerVersion,
 ) -> Result<Deserialized, ledger::Error> {
