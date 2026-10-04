@@ -57,6 +57,11 @@ Finalized ─▶ Chunk ─▶ Resolve ─▶ Source ─▶ Verify ─▶ Emit �
   dedicated pool of `decode_cpu_threads` threads, chunks in parallel, blocks in order.
 - Indexing then applies blocks one at a time.
 
+A node outage does not end the indexer: lost connections are replaced, retrying until the node is
+reachable again, and sourcing resumes after the last block emitted. After every
+`reconnect_max_attempts` failed tries the node counts as unreachable and an error is logged;
+`indexer_node_connected` and `indexer_node_unreachable_seconds` show the outage.
+
 The node must run with **`--state-pruning archive`**: the `archive_v1_*` methods exist only on
 archive nodes, and chain-indexer refuses to start without them, naming the missing methods. All
 calls go over one WebSocket connection, batched up to `rpc_batch_size` calls with up to
