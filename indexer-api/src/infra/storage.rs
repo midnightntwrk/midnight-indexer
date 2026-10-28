@@ -105,7 +105,7 @@ fn lookup_prefixes(prefixes: &[Vec<u8>]) -> Vec<Vec<u8>> {
 }
 
 /// Append the condition that `column` starts with `prefix`, as a lexicographic range.
-fn prefix_range<'a>(query: &mut QueryBuilder<'a, Db>, column: &'static str, prefix: &'a [u8]) {
+fn prefix_range(query: &mut QueryBuilder<Db>, column: &'static str, prefix: &[u8]) {
     query.push(format!(" {column} >= ")).push_bind(prefix);
     if let Some(upper_bound) = prefix_upper_bound(prefix) {
         query

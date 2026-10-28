@@ -29,7 +29,11 @@ use midnight_storage_core_v1::{
 };
 #[cfg(test)]
 use midnight_storage_core_v1::{Storage, storable::SMALL_OBJECT_LIMIT};
+#[cfg(feature = "cloud")]
+use sqlx::AssertSqlSafe;
 use sqlx::QueryBuilder;
+#[cfg(feature = "cloud")]
+use std::sync::Arc;
 use std::{
     collections::{HashMap, HashSet},
     future::ready,
@@ -640,10 +644,11 @@ async fn delete_keys(tx: &mut SqlxTransaction, table: &'static str, keys: &[&[u8
 // its number of keys.
 #[cfg(feature = "cloud")]
 async fn delete_keys(tx: &mut SqlxTransaction, table: &'static str, keys: &[&[u8]]) {
-    let query = format!("DELETE FROM {table} WHERE key = ANY($1::bytea[])");
+    // Both callers pass a table name literal.
+    let query = Arc::<str>::from(format!("DELETE FROM {table} WHERE key = ANY($1::bytea[])"));
 
     for chunk in keys.chunks(BATCH_ROWS) {
-        sqlx::query(&query)
+        sqlx::query(AssertSqlSafe(Arc::clone(&query)))
             .bind(chunk)
             .execute(&mut **tx)
             .await
