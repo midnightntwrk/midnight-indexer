@@ -57,11 +57,8 @@ use tokio::{
 
 /// Storage items holding a consensus engine's authority set. An item a runtime lacks is absent from
 /// a block's authority set.
-pub const AUTHORITY_SET_ITEMS: [(&str, &str); 3] = [
-    ("Aura", "Authorities"),
-    ("Babe", "Authorities"),
-    ("Babe", "NextAuthorities"),
-];
+pub const AUTHORITY_SET_ITEMS: [(&str, &str); 2] =
+    [("Aura", "Authorities"), ("Babe", "Authorities")];
 
 /// The storage item holding a block's events.
 pub const SYSTEM_EVENTS_ITEM: (&str, &str) = ("System", "Events");
@@ -123,6 +120,8 @@ pub enum Block {
         /// Metadata of the runtime that executed this block.
         metadata: ArcMetadata,
         parent: Parent,
+        /// The [AUTHORITY_SET_ITEMS] present in this block's state, as storage key and value.
+        authority_set: Vec<(ByteVec, ByteVec)>,
         extrinsics: Vec<ByteVec>,
         /// The serialized `System.Events` value.
         events: ByteVec,
@@ -535,7 +534,8 @@ where
             || previous_system_parameters.as_ref() != Some(&system_parameter_hashes);
         previous_system_parameters = Some(system_parameter_hashes);
 
-        let parent_authority_set = authority_set.replace(authority_set_of(&storage));
+        let own_authority_set = authority_set_of(&storage);
+        let parent_authority_set = authority_set.replace(own_authority_set.clone());
 
         sourced.push(Sourced {
             hash,
@@ -547,6 +547,7 @@ where
             extrinsics,
             events: events_of(&storage),
             parent_authority_set,
+            authority_set: own_authority_set,
             system_parameters_due,
         });
     }
@@ -585,6 +586,7 @@ struct Sourced {
     extrinsics: Vec<ByteVec>,
     events: ByteVec,
     parent_authority_set: Option<Vec<(ByteVec, ByteVec)>>,
+    authority_set: Vec<(ByteVec, ByteVec)>,
     system_parameters_due: bool,
 }
 
@@ -622,6 +624,7 @@ impl Sourced {
                     hash: self.parent_hash,
                     authority_set: self.parent_authority_set.unwrap_or_default(),
                 },
+                authority_set: self.authority_set,
                 extrinsics: self.extrinsics,
                 events: self.events,
             },
@@ -2084,6 +2087,7 @@ mod source_tests {
                 height,
                 state_key,
                 parent,
+                authority_set,
                 extrinsics,
                 events,
                 ..
@@ -2097,6 +2101,9 @@ mod source_tests {
             // The parent's authority set: its own Aura authorities.
             assert_eq!(parent.authority_set.len(), 1);
             assert_eq!(*parent.authority_set[0].1, vec![hash(n - 1).0].encode());
+            // Its own authority set.
+            assert_eq!(authority_set.len(), 1);
+            assert_eq!(*authority_set[0].1, vec![hash(n).0].encode());
             assert_eq!(extrinsics.len(), 1);
             assert_eq!(*extrinsics[0], hash(n).0);
             assert_eq!(**events, hash(n).0);
