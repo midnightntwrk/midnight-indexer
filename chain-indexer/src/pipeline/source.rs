@@ -66,6 +66,9 @@ pub const AUTHORITY_SET_ITEMS: [(&str, &str); 3] = [
 /// The storage item holding a block's events.
 pub const SYSTEM_EVENTS_ITEM: (&str, &str) = ("System", "Events");
 
+/// The storage item holding the key of a block's end-of-block ledger state.
+pub const STATE_KEY_ITEM: (&str, &str) = ("Midnight", "StateKey");
+
 /// Storage items holding the D-Parameter and the terms and conditions.
 pub const SYSTEM_PARAMETERS_ITEMS: [(&str, &str); 2] = [
     ("SystemParameters", "DParameterStorage"),
@@ -79,8 +82,6 @@ pub const CNIGHT_MAPPINGS_ITEMS: [(&str, &str); 2] = [
     ("CNightObservation", "Mapping"),
 ];
 
-const ZSWAP_STATE_ROOT_FUNCTION: &str = "MidnightRuntimeApi_get_zswap_state_root";
-const LEDGER_STATE_ROOT_FUNCTION: &str = "MidnightRuntimeApi_get_ledger_state_root";
 const D_PARAMETER_FUNCTION: &str = "SystemParametersApi_get_d_parameter";
 const TERMS_AND_CONDITIONS_FUNCTION: &str = "SystemParametersApi_get_terms_and_conditions";
 
@@ -99,8 +100,8 @@ pub enum Block {
     Genesis {
         hash: BlockHash,
         header: ByteVec,
-        zswap_state_root: ByteVec,
-        ledger_state_root: ByteVec,
+        /// The serialized `Midnight.StateKey` value.
+        state_key: ByteVec,
         /// SCALE-encoded results of the D-Parameter and terms and conditions runtime calls.
         system_parameters: (ByteVec, ByteVec),
         metadata: ArcMetadata,
@@ -114,8 +115,8 @@ pub enum Block {
         hash: BlockHash,
         height: u64,
         header: ByteVec,
-        zswap_state_root: ByteVec,
-        ledger_state_root: ByteVec,
+        /// The serialized `Midnight.StateKey` value.
+        state_key: ByteVec,
         /// SCALE-encoded results of the D-Parameter and terms and conditions runtime calls; present
         /// for the first block of a run and where their storage changed.
         system_parameters: Option<(ByteVec, ByteVec)>,
@@ -189,6 +190,9 @@ pub enum Error {
 
     #[error("node has no body for block {0}")]
     MissingBody(BlockHash),
+
+    #[error("node has no StateKey for block {0}")]
+    MissingStateKey(BlockHash),
 
     #[error("runtime call {function} at block {hash} failed: {error}")]
     RuntimeCall {
@@ -455,8 +459,8 @@ where
 /// parameters whatever its storage says; any other block carries them only if their storage differs
 /// from its parent's.
 ///
-/// All calls for all blocks go out together: one set of batches with each block's header, body and
-/// state roots, one storage query per block, and one for the parent. Only system parameters, where
+/// All calls for all blocks go out together: one set of batches with each block's header and body,
+/// one storage query per block, and one for the parent. Only system parameters, where
 /// due, and the metadata of a runtime not seen before take a second round.
 pub async fn source<T>(
     rpc: &NodeRpc<T>,
@@ -470,11 +474,7 @@ where
     T: Transport,
 {
     let batch = hashes.iter().fold(Batch::default(), |mut batch, &hash| {
-        batch
-            .header(hash)
-            .body(hash)
-            .call(hash, ZSWAP_STATE_ROOT_FUNCTION, &[])
-            .call(hash, LEDGER_STATE_ROOT_FUNCTION, &[]);
+        batch.header(hash).body(hash);
         batch
     });
 
@@ -504,11 +504,10 @@ where
     let mut sourced = Vec::with_capacity(hashes.len());
 
     for (i, (&hash, storage)) in hashes.iter().zip(storage).enumerate() {
-        let mut next = || results.next().expect("four results per block");
+        let mut next = || results.next().expect("two results per block");
         let header = header_bytes(next(), hash)?;
         let extrinsics = body(next(), hash)?;
-        let zswap_state_root = call_value(next(), ZSWAP_STATE_ROOT_FUNCTION, hash)?;
-        let ledger_state_root = call_value(next(), LEDGER_STATE_ROOT_FUNCTION, hash)?;
+        let state_key = state_key_of(&storage).ok_or(Error::MissingStateKey(hash))?;
 
         let height = start + i as u64;
         let decoded_header = decode_header(&header, hash)?;
@@ -543,8 +542,7 @@ where
             height,
             header,
             parent_hash,
-            zswap_state_root,
-            ledger_state_root,
+            state_key,
             metadata,
             extrinsics,
             events: events_of(&storage),
@@ -582,8 +580,7 @@ struct Sourced {
     height: u64,
     header: ByteVec,
     parent_hash: BlockHash,
-    zswap_state_root: ByteVec,
-    ledger_state_root: ByteVec,
+    state_key: ByteVec,
     metadata: ArcMetadata,
     extrinsics: Vec<ByteVec>,
     events: ByteVec,
@@ -607,8 +604,7 @@ impl Sourced {
             (Some(genesis), Some(system_parameters)) => Block::Genesis {
                 hash: self.hash,
                 header: self.header,
-                zswap_state_root: self.zswap_state_root,
-                ledger_state_root: self.ledger_state_root,
+                state_key: self.state_key,
                 system_parameters,
                 metadata: self.metadata,
                 ledger_state: genesis.ledger_state,
@@ -619,8 +615,7 @@ impl Sourced {
                 hash: self.hash,
                 height: self.height,
                 header: self.header,
-                zswap_state_root: self.zswap_state_root,
-                ledger_state_root: self.ledger_state_root,
+                state_key: self.state_key,
                 system_parameters,
                 metadata: self.metadata,
                 parent: Parent {
@@ -832,7 +827,8 @@ where
 
 /// The item a storage key belongs to, as `Pallet.Entry`.
 fn storage_label(key: &[u8]) -> String {
-    std::iter::once(SYSTEM_EVENTS_ITEM)
+    [SYSTEM_EVENTS_ITEM, STATE_KEY_ITEM]
+        .into_iter()
         .chain(AUTHORITY_SET_ITEMS)
         .chain(SYSTEM_PARAMETERS_ITEMS)
         .chain(CNIGHT_MAPPINGS_ITEMS)
@@ -845,9 +841,12 @@ fn storage_query(item: (&str, &str), query_type: &str) -> Value {
     json!({ "key": hex(storage_key(item)), "type": query_type })
 }
 
-/// A block's storage query: its events and authority set, and the hashes of its system parameters.
+/// A block's storage query: its events, StateKey and authority set, and the hashes of its system
+/// parameters.
 fn block_storage_items() -> Vec<Value> {
-    std::iter::once(storage_query(SYSTEM_EVENTS_ITEM, "value"))
+    [SYSTEM_EVENTS_ITEM, STATE_KEY_ITEM]
+        .into_iter()
+        .map(|item| storage_query(item, "value"))
         .chain(parent_storage_items())
         .collect()
 }
@@ -884,6 +883,11 @@ fn authority_set_of(items: &[StorageItem]) -> Vec<(ByteVec, ByteVec)> {
 
 fn system_parameter_hashes(items: &[StorageItem]) -> [Option<ByteVec>; 2] {
     SYSTEM_PARAMETERS_ITEMS.map(|item| find_item(items, item).and_then(|item| item.hash.to_owned()))
+}
+
+/// The serialized `Midnight.StateKey` value.
+fn state_key_of(items: &[StorageItem]) -> Option<ByteVec> {
+    find_item(items, STATE_KEY_ITEM).and_then(|item| item.value.to_owned())
 }
 
 /// The serialized `System.Events` value; absent storage means no events.
@@ -1762,7 +1766,8 @@ mod source_tests {
         },
         pipeline::source::{
             AUTHORITY_SET_ITEMS, Block, CNIGHT_MAPPINGS_ITEMS, Chunk, Config, Error, MetadataCache,
-            SYSTEM_EVENTS_ITEM, SYSTEM_PARAMETERS_ITEMS, Source, resolve, source, storage_key,
+            STATE_KEY_ITEM, SYSTEM_EVENTS_ITEM, SYSTEM_PARAMETERS_ITEMS, Source, resolve, source,
+            storage_key,
         },
     };
     use futures::{StreamExt, TryStreamExt};
@@ -1901,6 +1906,8 @@ mod source_tests {
 
                     if is(SYSTEM_EVENTS_ITEM) {
                         Some(json!({ "event": "storage", "key": item["key"], "value": hex(&block) }))
+                    } else if is(STATE_KEY_ITEM) {
+                        Some(json!({ "event": "storage", "key": item["key"], "value": hex(block.encode()) }))
                     } else if is(AUTHORITY_SET_ITEMS[0]) {
                         let authorities = vec![<[u8; 32]>::try_from(&block[..]).unwrap()].encode();
                         Some(json!({ "event": "storage", "key": item["key"], "value": hex(authorities) }))
@@ -2058,6 +2065,7 @@ mod source_tests {
         assert_eq!(chunk.len(), 4);
         let Block::Genesis {
             hash: genesis_hash,
+            state_key,
             ledger_state,
             cnight_mappings,
             ..
@@ -2066,6 +2074,7 @@ mod source_tests {
             panic!("block 0 is genesis");
         };
         assert_eq!(*genesis_hash, hash(0));
+        assert_eq!(**state_key, hash(0).0.to_vec().encode());
         assert_eq!(**ledger_state, [0xab, 0xcd]);
         assert_eq!(cnight_mappings.len(), 1);
 
@@ -2073,6 +2082,7 @@ mod source_tests {
             let n = n as u64;
             let Block::Block {
                 height,
+                state_key,
                 parent,
                 extrinsics,
                 events,
@@ -2082,6 +2092,7 @@ mod source_tests {
                 panic!("block {n} is not genesis");
             };
             assert_eq!(*height, n);
+            assert_eq!(**state_key, hash(n).0.to_vec().encode());
             assert_eq!(parent.hash, hash(n - 1));
             // The parent's authority set: its own Aura authorities.
             assert_eq!(parent.authority_set.len(), 1);
@@ -2145,7 +2156,7 @@ mod source_tests {
             .await
             .expect("chunk is sourced");
 
-        // 32 blocks at 4 entries each in batches of 8: 16 batches, 4 at a time, none waiting on
+        // 32 blocks at 2 entries each in batches of 8: 8 batches, 4 at a time, none waiting on
         // another block's result.
         assert_eq!(node.max_in_flight(), 4);
         assert!(node.batch_sizes().iter().all(|&size| size <= 8));
@@ -2306,6 +2317,11 @@ mod source_tests {
             const_hex::encode(storage_key(SYSTEM_EVENTS_ITEM)),
             "26aa394eea5630e07c48ae0c9558cef780d41e5e16056765bc8461851072c9d7"
         );
+        // The key the subxt-based node reads the StateKey from.
+        assert_eq!(
+            const_hex::encode(storage_key(STATE_KEY_ITEM)),
+            "2a760f9a173a6df5cd4373ff49fa999bd3b3812d84b965be98ec477e3575379b"
+        );
 
         let node_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.node");
         let node_versions = fs::read_to_string(node_dir.join("../NODE_VERSIONS"))
@@ -2330,6 +2346,7 @@ mod source_tests {
             };
 
             assert!(has(SYSTEM_EVENTS_ITEM), "{node_version}: System.Events");
+            assert!(has(STATE_KEY_ITEM), "{node_version}: Midnight.StateKey");
             assert!(
                 has(AUTHORITY_SET_ITEMS[0]),
                 "{node_version}: Aura.Authorities"
