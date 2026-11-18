@@ -20,7 +20,14 @@ use indexer_common::domain::{BlockHash, BlockNumber};
 use log::{debug, warn};
 use metrics::counter;
 use serde_json::Value;
-use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{
+    num::NonZeroUsize,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use thiserror::Error;
 use tokio::{
     sync::{Mutex, Semaphore},
@@ -259,8 +266,12 @@ pub struct NodeRpc<T> {
     in_flight: Arc<Semaphore>,
     subscriptions: Arc<Semaphore>,
     reconnect_policy: ReconnectPolicy,
-    /// The generation of the connection, incremented by each reconnect; locked while reconnecting.
-    connection: Arc<Mutex<u64>>,
+    /// The generation of the connection, incremented by each reconnect. Calls read it without a
+    /// lock: a fair lock is handed to the next waiter even if that waiter is never polled again,
+    /// e.g. a call of a stream nobody drives, and would then block every later call.
+    connection: Arc<AtomicU64>,
+    /// Held while reconnecting, so that a lost connection is replaced once.
+    reconnecting: Arc<Mutex<()>>,
     counters: Arc<Counters>,
 }
 
@@ -274,6 +285,7 @@ impl<T> Clone for NodeRpc<T> {
             subscriptions: self.subscriptions.clone(),
             reconnect_policy: self.reconnect_policy,
             connection: self.connection.clone(),
+            reconnecting: self.reconnecting.clone(),
             counters: self.counters.clone(),
         }
     }
@@ -294,6 +306,7 @@ impl<T: Transport> NodeRpc<T> {
             subscriptions: Arc::new(Semaphore::new(MAX_SUBSCRIPTIONS)),
             reconnect_policy,
             connection: Default::default(),
+            reconnecting: Default::default(),
             counters: Default::default(),
         }
     }
@@ -422,7 +435,7 @@ impl<T: Transport> NodeRpc<T> {
         let mut timeouts = 0;
 
         loop {
-            let connection = *self.connection.lock().await;
+            let connection = self.connection.load(Ordering::SeqCst);
             match attempt().await {
                 Ok(value) => return Ok(Ok(value)),
                 Err(error @ TransportError::Disconnected(_)) if !reconnected => {
@@ -448,14 +461,14 @@ impl<T: Transport> NodeRpc<T> {
     /// Replace the connection of the given generation after it was lost, unless another call has
     /// already replaced it.
     async fn reconnect(&self, connection: u64, error: TransportError) -> Result<(), Error> {
-        let mut current = self.connection.lock().await;
-        if *current == connection {
+        let _reconnecting = self.reconnecting.lock().await;
+        if self.connection.load(Ordering::SeqCst) == connection {
             warn!(error:%; "node connection lost, reconnecting");
             counter!(metric::RECONNECT_COUNT).increment(1);
             self.reconnect_policy
                 .retry(error, || self.transport.reconnect())
                 .await?;
-            *current += 1;
+            self.connection.fetch_add(1, Ordering::SeqCst);
         }
 
         Ok(())
