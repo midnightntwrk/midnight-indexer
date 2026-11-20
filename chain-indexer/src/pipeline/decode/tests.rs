@@ -17,13 +17,15 @@ use crate::{
         node::{self, Node},
     },
     infra::subxt_node::{
-        AURA_ENGINE_ID, BABE_ENGINE_ID, Config, SubxtNode,
+        AURA_ENGINE_ID, BABE_ENGINE_ID, Config,
+        ConsensusEngine::*,
+        SubxtNode,
         rpc::{NodeRpc, ReconnectPolicy, WsTransport},
         runtimes,
     },
     pipeline::{
         decode::{AuthoritySetError, CpuPool, block_authorities, chunks_in_decode, decode},
-        sourcing::{self, AUTHORITY_SET_ITEMS, MetadataCache, Parent, resolve, storage_key},
+        sourcing::{self, AURA_AUTHORITIES, BABE_AUTHORITIES, MetadataCache, resolve, storage_key},
     },
 };
 use futures::{FutureExt, StreamExt, TryStreamExt, stream};
@@ -246,26 +248,26 @@ fn authority_set_guard() {
 
     // A runtime without the digest engine's authority set storage fails, naming it.
     let babe = header_with(vec![babe_pre_digest(1)]);
-    let error = block_authorities(
-        &babe,
-        babe_trusted,
-        &parent_authority_set(),
-        &own_authority_set(),
-        |(pallet, _)| pallet != "Babe",
-    )
+    let error = block_authorities(&babe, babe_trusted, &authority_set(), |(pallet, _)| {
+        pallet != "Babe"
+    })
     .expect_err("no BABE storage");
     assert!(matches!(
         error,
         AuthoritySetError::Missing {
-            engine: "BABE",
+            engine: Babe,
             item: ("Babe", "Authorities")
         }
     ));
 
     // A present but empty set gives no author.
     let aura = header_with(vec![aura_pre_digest()]);
+    let empty = vec![(
+        storage_key(AURA_AUTHORITIES).to_vec().into(),
+        Vec::<[u8; 32]>::new().encode().into(),
+    )];
     let authorities =
-        block_authorities(&aura, babe_trusted, &[], &[], |_| true).expect("authority set");
+        block_authorities(&aura, babe_trusted, &empty, |_| true).expect("authority set");
     assert_eq!(authorities, Some(vec![]));
 }
 
@@ -371,23 +373,22 @@ fn authorities(logs: Vec<DigestItem>, protocol_version: ProtocolVersion) -> Opti
     block_authorities(
         &header_with(logs),
         protocol_version,
-        &parent_authority_set(),
-        &own_authority_set(),
+        &authority_set(),
         |_| true,
     )
     .expect("authority set")
 }
 
-fn authority_set(aura: Vec<[u8; 32]>, babe: Vec<[u8; 32]>) -> Vec<(ByteVec, ByteVec)> {
-    let babe = babe.into_iter().map(|key| (key, 1u64)).collect::<Vec<_>>();
+/// Authority-set items: Aura's `[1; 32], [2; 32]` and BABE's `[6; 32], [7; 32]`.
+fn authority_set() -> Vec<(ByteVec, ByteVec)> {
     vec![
         (
-            storage_key(AUTHORITY_SET_ITEMS[0]).to_vec().into(),
-            aura.encode().into(),
+            storage_key(AURA_AUTHORITIES).to_vec().into(),
+            vec![[1u8; 32], [2; 32]].encode().into(),
         ),
         (
-            storage_key(AUTHORITY_SET_ITEMS[1]).to_vec().into(),
-            babe.encode().into(),
+            storage_key(BABE_AUTHORITIES).to_vec().into(),
+            vec![([6u8; 32], 1u64), ([7; 32], 1)].encode().into(),
         ),
     ]
 }
@@ -505,16 +506,6 @@ fn pairs_of(value: &Value) -> Vec<(ByteVec, ByteVec)> {
         .iter()
         .map(|pair| (bytes(&pair[0]), bytes(&pair[1])))
         .collect()
-}
-
-/// A block's own authority set: Aura's `[5; 32]`, BABE's `[6; 32], [7; 32]`.
-fn own_authority_set() -> Vec<(ByteVec, ByteVec)> {
-    authority_set(vec![[5u8; 32]], vec![[6u8; 32], [7; 32]])
-}
-
-/// A parent's authority set: Aura's `[1; 32], [2; 32]`, BABE's `[3; 32], [4; 32]`.
-fn parent_authority_set() -> Vec<(ByteVec, ByteVec)> {
-    authority_set(vec![[1u8; 32], [2; 32]], vec![[3u8; 32], [4; 32]])
 }
 
 /// A protocol version before BABE digests are trusted, and one from then on.
@@ -690,14 +681,26 @@ fn sourced_json(block: &sourcing::Block) -> Value {
                 .as_ref()
                 .map(|(d_parameter, terms)| json!([hex(d_parameter), hex(terms)])),
             "metadata_hash": hex(metadata.hasher().hash()),
-            "parent": {
-                "hash": hex(parent.hash),
-                "authority_set": pairs(&parent.authority_set),
-            },
+            "parent": { "hash": hex(parent) },
             "authority_set": pairs(authority_set),
             "extrinsics": extrinsics.iter().map(hex).collect::<Vec<_>>(),
             "events": hex(events),
         }),
+    }
+}
+
+/// A sourced block's authority-set items. Fixtures recorded when blocks carried their parent's
+/// items hold its Aura entry there.
+fn authority_set_of(sourced: &Value) -> Vec<(ByteVec, ByteVec)> {
+    match &sourced["authority_set"] {
+        Value::Null => {
+            let key = storage_key(AURA_AUTHORITIES);
+            pairs_of(&sourced["parent"]["authority_set"])
+                .into_iter()
+                .filter(|(stored_key, _)| **stored_key == key)
+                .collect()
+        }
+        authority_set => pairs_of(authority_set),
     }
 }
 
@@ -740,15 +743,8 @@ fn sourced_of(sourced: &Value) -> sourcing::Block {
             state_key: state_key(),
             system_parameters: system_parameters(&sourced["system_parameters"]),
             metadata,
-            parent: Parent {
-                hash: block_hash(&sourced["parent"]["hash"]),
-                authority_set: pairs_of(&sourced["parent"]["authority_set"]),
-            },
-            // Fixtures recorded before a block's own authority set was sourced carry none.
-            authority_set: match &sourced["authority_set"] {
-                Value::Null => vec![],
-                authority_set => pairs_of(authority_set),
-            },
+            parent: block_hash(&sourced["parent"]["hash"]),
+            authority_set: authority_set_of(sourced),
             extrinsics: sourced["extrinsics"]
                 .as_array()
                 .expect("extrinsics")

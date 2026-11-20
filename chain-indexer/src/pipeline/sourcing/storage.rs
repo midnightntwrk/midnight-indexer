@@ -233,8 +233,8 @@ mod tests {
     use crate::{
         infra::subxt_node::rpc::{NodeRpc, ReconnectPolicy, testing::FakeNode},
         pipeline::sourcing::{
-            AUTHORITY_SET_ITEMS, CNIGHT_MAPPINGS_ITEMS, Error, STATE_KEY_ITEM, SYSTEM_EVENTS_ITEM,
-            SYSTEM_PARAMETERS_ITEMS, storage::query_storage, storage_key,
+            AURA_AUTHORITIES, BABE_AUTHORITIES, CNIGHT_MAPPINGS_ITEMS, Error, STATE_KEY_ITEM,
+            SYSTEM_EVENTS_ITEM, SYSTEM_PARAMETERS_ITEMS, storage::query_storage, storage_key,
         },
     };
     use indexer_common::domain::ByteArray;
@@ -308,27 +308,37 @@ mod tests {
 
             assert!(has(SYSTEM_EVENTS_ITEM), "{node_version}: System.Events");
             assert!(has(STATE_KEY_ITEM), "{node_version}: Midnight.StateKey");
+            // An authority-set item decodes as its value type, to the last byte.
+            let decodes = |(pallet, entry): (&str, &str), value: Vec<u8>| {
+                let ty = metadata
+                    .pallet_by_name(pallet)
+                    .and_then(|pallet| pallet.storage())
+                    .and_then(|storage| storage.entry_by_name(entry))
+                    .expect("storage item")
+                    .value_ty();
+                let mut input = &value[..];
+                decode_as_type(&mut input, ty, metadata.types())
+                    .unwrap_or_else(|error| panic!("{node_version}: {pallet}.{entry}: {error}"));
+                input.is_empty()
+            };
+
+            // Aura.Authorities holds a sequence of 32-byte keys, as `decode_authorities` reads it.
+            assert!(has(AURA_AUTHORITIES), "{node_version}: Aura.Authorities");
             assert!(
-                has(AUTHORITY_SET_ITEMS[0]),
-                "{node_version}: Aura.Authorities"
-            );
-            // Aura.Authorities holds a sequence of 32-byte keys, as `decode_authorities` reads it:
-            // two keys encoded so decode as its value type, to the last byte.
-            let (pallet, entry) = AUTHORITY_SET_ITEMS[0];
-            let ty = metadata
-                .pallet_by_name(pallet)
-                .and_then(|pallet| pallet.storage())
-                .and_then(|storage| storage.entry_by_name(entry))
-                .expect("Aura.Authorities")
-                .value_ty();
-            let authorities = vec![[7u8; 32], [8; 32]].encode();
-            let mut input = &authorities[..];
-            decode_as_type(&mut input, ty, metadata.types())
-                .unwrap_or_else(|error| panic!("{node_version}: Aura.Authorities: {error}"));
-            assert!(
-                input.is_empty(),
+                decodes(AURA_AUTHORITIES, vec![[7u8; 32], [8; 32]].encode()),
                 "{node_version}: Aura.Authorities is a sequence of 32-byte keys"
             );
+            // Babe.Authorities, from node 3.0, holds a sequence of 32-byte keys with weights, as
+            // `decode_babe_authorities` reads it.
+            if has(BABE_AUTHORITIES) {
+                assert!(
+                    decodes(
+                        BABE_AUTHORITIES,
+                        vec![([7u8; 32], 1u64), ([8; 32], 2)].encode()
+                    ),
+                    "{node_version}: Babe.Authorities is a sequence of weighted 32-byte keys"
+                );
+            }
             for item in SYSTEM_PARAMETERS_ITEMS {
                 assert!(has(item), "{node_version}: {item:?}");
             }

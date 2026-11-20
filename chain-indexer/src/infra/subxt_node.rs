@@ -857,6 +857,16 @@ pub(crate) enum ConsensusEngine {
     Babe,
 }
 
+impl From<ConsensusEngine> for &'static str {
+    fn from(engine: ConsensusEngine) -> Self {
+        use ConsensusEngine::*;
+        match engine {
+            Aura => "Aura",
+            Babe => "BABE",
+        }
+    }
+}
+
 /// The first Aura or BABE pre-runtime digest of a block executed by the runtime of
 /// `protocol_version`, naming the engine that authored the block, by the rule of the node's
 /// `authoring_engine`.

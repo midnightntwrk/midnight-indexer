@@ -25,7 +25,7 @@ use crate::{
     },
     pipeline::{
         metric::{self, Timer},
-        sourcing::{self, AUTHORITY_SET_ITEMS, Parent, storage_key},
+        sourcing::{self, AURA_AUTHORITIES, BABE_AUTHORITIES, storage_key},
     },
 };
 use futures::{Stream, StreamExt, TryStreamExt, executor::block_on, stream};
@@ -233,8 +233,8 @@ impl TryFrom<sourcing::Block> for node::Block {
                     hash,
                     height: height.into(),
                     protocol_version: decoder.protocol_version,
-                    parent_hash: parent.hash,
-                    author: decoder.author(&parent, &authority_set)?,
+                    parent_hash: parent,
+                    author: decoder.author(&authority_set)?,
                     timestamp: details.timestamp.unwrap_or(0),
                     state_key: decoder.state_key(&state_key)?,
                     transactions: details.transactions,
@@ -361,34 +361,27 @@ impl Decoder {
 
     /// The author, resolved from the authoring digest against the authority set of its consensus
     /// engine (see [block_authorities]).
-    fn author(
-        &self,
-        parent: &Parent,
-        authority_set: &[(ByteVec, ByteVec)],
-    ) -> Result<Option<BlockAuthor>, Error> {
-        let authorities = block_authorities(
-            &self.header,
-            self.protocol_version,
-            &parent.authority_set,
-            authority_set,
-            |item| has_storage(&self.metadata, item),
-        )
-        .map_err(|error| {
-            use AuthoritySetError::*;
-            match error {
-                Missing {
-                    engine,
-                    item: (pallet, entry),
-                } => Error::MissingAuthoritySet {
-                    hash: self.hash,
-                    engine,
-                    spec_version: u32::from(self.protocol_version),
-                    pallet,
-                    entry,
-                },
-                Decode(error) => self.error(error),
-            }
-        })?;
+    fn author(&self, authority_set: &[(ByteVec, ByteVec)]) -> Result<Option<BlockAuthor>, Error> {
+        let authorities =
+            block_authorities(&self.header, self.protocol_version, authority_set, |item| {
+                has_storage(&self.metadata, item)
+            })
+            .map_err(|error| {
+                use AuthoritySetError::*;
+                match error {
+                    Missing {
+                        engine,
+                        item: (pallet, entry),
+                    } => Error::MissingAuthoritySet {
+                        hash: self.hash,
+                        engine: engine.into(),
+                        spec_version: u32::from(self.protocol_version),
+                        pallet,
+                        entry,
+                    },
+                    Decode(error) => self.error(error),
+                }
+            })?;
         let Some(authorities) = authorities else {
             return Ok(None);
         };
@@ -420,7 +413,7 @@ type StorageItem = (&'static str, &'static str);
 enum AuthoritySetError {
     /// The block's runtime has no such storage item for its consensus engine.
     Missing {
-        engine: &'static str,
+        engine: ConsensusEngine,
         item: StorageItem,
     },
     Decode(SubxtNodeError),
@@ -432,23 +425,21 @@ impl From<SubxtNodeError> for AuthoritySetError {
     }
 }
 
-/// The authority set verifying a block's author, for the engine of its authoring digest: an Aura
-/// block's from its parent's state, a BABE block's from its own; `None` without a digest.
+/// The authority set verifying a block's author: that of the engine of its authoring digest, from
+/// the block's authority-set items (see [sourcing::Block]); `None` without a digest.
 fn block_authorities(
     header: &SubstrateHeader<H256>,
     protocol_version: ProtocolVersion,
-    parent_authority_set: &[(ByteVec, ByteVec)],
     authority_set: &[(ByteVec, ByteVec)],
     has_storage: impl Fn(StorageItem) -> bool,
 ) -> Result<Option<Vec<[u8; 32]>>, AuthoritySetError> {
     use ConsensusEngine::*;
 
-    let (engine, item, authority_set) =
-        match authoring_digest(&header.digest.logs, protocol_version) {
-            None => return Ok(None),
-            Some((Aura, _)) => ("Aura", AUTHORITY_SET_ITEMS[0], parent_authority_set),
-            Some((Babe, _)) => ("BABE", AUTHORITY_SET_ITEMS[1], authority_set),
-        };
+    let (engine, item) = match authoring_digest(&header.digest.logs, protocol_version) {
+        None => return Ok(None),
+        Some((Aura, _)) => (Aura, AURA_AUTHORITIES),
+        Some((Babe, _)) => (Babe, BABE_AUTHORITIES),
+    };
 
     if !has_storage(item) {
         return Err(AuthoritySetError::Missing { engine, item });
@@ -462,8 +453,8 @@ fn block_authorities(
 
     let authorities = match (engine, value) {
         (_, None) => vec![],
-        ("Aura", Some(value)) => runtimes::decode_authorities(value)?,
-        (_, Some(value)) => decode_babe_authorities(value)?,
+        (Aura, Some(value)) => runtimes::decode_authorities(value)?,
+        (Babe, Some(value)) => decode_babe_authorities(value)?,
     };
 
     Ok(Some(authorities))

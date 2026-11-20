@@ -183,7 +183,7 @@ impl BlockSizes {
                 header,
                 state_key,
                 system_parameters,
-                parent,
+                authority_set,
                 extrinsics,
                 events,
                 ..
@@ -192,7 +192,7 @@ impl BlockSizes {
                 header: header.len(),
                 body: extrinsics.iter().map(|e| e.len()).sum(),
                 events: events.len(),
-                authorities: parent.authority_set.iter().map(|(_, v)| v.len()).sum(),
+                authorities: authority_set.iter().map(|(_, value)| value.len()).sum(),
                 state_key: state_key.len(),
                 system_parameters: system_parameters
                     .as_ref()
@@ -208,7 +208,7 @@ impl BlockSizes {
             ("header", self.header),
             ("body", self.body),
             ("events", self.events),
-            ("authorities (parent state)", self.authorities),
+            ("authority sets", self.authorities),
             ("state key", self.state_key),
             ("system parameters", self.system_parameters),
             ("genesis ledger state, cNight mappings", self.genesis),

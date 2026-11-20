@@ -296,7 +296,7 @@ fn assert_canonical(blocks: &[Block], heights: std::ops::RangeInclusive<BlockNum
     );
     for block in blocks {
         if let Block::Block { height, parent, .. } = block {
-            assert_eq!(parent.hash, hash(height - 1));
+            assert_eq!(*parent, hash(height - 1));
         }
     }
 }

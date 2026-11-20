@@ -171,7 +171,7 @@ fn links(
         use super::Block::*;
         let linked = match block {
             Genesis { hash, .. } => Some(*hash) == genesis_hash,
-            Block { parent, .. } => Some(parent.hash) == previous,
+            Block { parent, .. } => Some(*parent) == previous,
         };
         previous = Some(block.hash());
         linked

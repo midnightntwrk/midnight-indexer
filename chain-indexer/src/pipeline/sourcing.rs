@@ -61,24 +61,27 @@ pub(crate) use self::metadata::MetadataCache;
 pub(crate) use self::source::source;
 pub use self::{metadata::metadata_spec_version, resolve::resolve};
 
+/// The storage item holding Aura's authority set.
+pub const AURA_AUTHORITIES: (&str, &str) = ("Aura", "Authorities");
 /// Storage items holding a consensus engine's authority set. An item a runtime lacks is absent from
 /// a block's authority set.
-pub const AUTHORITY_SET_ITEMS: [(&str, &str); 2] =
-    [("Aura", "Authorities"), ("Babe", "Authorities")];
-/// The storage item holding a block's events.
-pub const SYSTEM_EVENTS_ITEM: (&str, &str) = ("System", "Events");
-/// The storage item holding the key of a block's end-of-block ledger state.
-pub const STATE_KEY_ITEM: (&str, &str) = ("Midnight", "StateKey");
-/// Storage items holding the D-Parameter and the terms and conditions.
-pub const SYSTEM_PARAMETERS_ITEMS: [(&str, &str); 2] = [
-    ("SystemParameters", "DParameterStorage"),
-    ("SystemParameters", "TermsAndConditionsStorage"),
-];
+pub const AUTHORITY_SET_ITEMS: [(&str, &str); 2] = [AURA_AUTHORITIES, BABE_AUTHORITIES];
+/// The storage item holding BABE's authority set.
+pub const BABE_AUTHORITIES: (&str, &str) = ("Babe", "Authorities");
 /// Storage maps holding the genesis cNight registrations: `Mappings` up to node 1.0, `Mapping`
 /// from node 2.0.
 pub const CNIGHT_MAPPINGS_ITEMS: [(&str, &str); 2] = [
     ("CNightObservation", "Mappings"),
     ("CNightObservation", "Mapping"),
+];
+/// The storage item holding the key of a block's end-of-block ledger state.
+pub const STATE_KEY_ITEM: (&str, &str) = ("Midnight", "StateKey");
+/// The storage item holding a block's events.
+pub const SYSTEM_EVENTS_ITEM: (&str, &str) = ("System", "Events");
+/// Storage items holding the D-Parameter and the terms and conditions.
+pub const SYSTEM_PARAMETERS_ITEMS: [(&str, &str); 2] = [
+    ("SystemParameters", "DParameterStorage"),
+    ("SystemParameters", "TermsAndConditionsStorage"),
 ];
 
 /// The storage key of a plain storage item, or the key prefix of a storage map.
@@ -120,8 +123,10 @@ pub enum Block {
         system_parameters: Option<(ByteVec, ByteVec)>,
         /// Metadata of the runtime that executed this block.
         metadata: ArcMetadata,
-        parent: Parent,
-        /// The [AUTHORITY_SET_ITEMS] present in this block's state, as storage key and value.
+        /// The parent's hash.
+        parent: BlockHash,
+        /// The [AUTHORITY_SET_ITEMS] present for this block, as storage key and value, each from
+        /// the state holding the set that verifies its author.
         authority_set: Vec<(ByteVec, ByteVec)>,
         extrinsics: Vec<ByteVec>,
         /// The serialized `System.Events` value.
@@ -142,14 +147,6 @@ impl Block {
             Self::Block { height, .. } => *height,
         }
     }
-}
-
-/// What a block takes from its parent.
-#[derive(Debug)]
-pub struct Parent {
-    pub hash: BlockHash,
-    /// The [AUTHORITY_SET_ITEMS] present in the parent's state, as storage key and value.
-    pub authority_set: Vec<(ByteVec, ByteVec)>,
 }
 
 /// The latest finalized block and the hashes finalized with it, in ascending height order: the

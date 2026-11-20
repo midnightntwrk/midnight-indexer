@@ -19,8 +19,8 @@ use crate::{
         Call, CallError, CallResult, NodeRpc, ReconnectPolicy, method, testing::FakeNode,
     },
     pipeline::sourcing::{
-        AUTHORITY_SET_ITEMS, CNIGHT_MAPPINGS_ITEMS, Config, STATE_KEY_ITEM, SYSTEM_EVENTS_ITEM,
-        SYSTEM_PARAMETERS_ITEMS, storage_key,
+        AURA_AUTHORITIES, BABE_AUTHORITIES, CNIGHT_MAPPINGS_ITEMS, Config, STATE_KEY_ITEM,
+        SYSTEM_EVENTS_ITEM, SYSTEM_PARAMETERS_ITEMS, storage_key,
     },
 };
 use indexer_common::domain::{BlockHash, BlockNumber, ByteArray};
@@ -152,7 +152,7 @@ impl Chain {
                     Some(json!({ "event": "storage", "key": item["key"], "value": hex(&block) }))
                 } else if is(STATE_KEY_ITEM) {
                     Some(json!({ "event": "storage", "key": item["key"], "value": hex(block.encode()) }))
-                } else if is(AUTHORITY_SET_ITEMS[0]) {
+                } else if is(AURA_AUTHORITIES) || is(BABE_AUTHORITIES) {
                     let authority = self.authority_set(n, &block);
                     if item["type"] == "hash" {
                         Some(json!({ "event": "storage", "key": item["key"], "hash": hex(authority) }))

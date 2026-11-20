@@ -12,14 +12,14 @@
 // limitations under the License.
 
 use crate::pipeline::sourcing::{
-    AUTHORITY_SET_ITEMS,
+    AURA_AUTHORITIES, BABE_AUTHORITIES,
     Block::*,
     Error, MetadataCache, metadata_spec_version,
-    source::source,
+    source::{authority_set, source},
     storage_key,
     tests::chain::{Chain, SPEC_VERSION, SPEC_VERSION_1_0, hash, hashes, hex, node_rpc},
 };
-use indexer_common::domain::BlockNumber;
+use indexer_common::domain::{BlockNumber, ByteVec};
 use parity_scale_codec::Encode;
 use std::{sync::Arc, time::Duration};
 
@@ -65,13 +65,9 @@ async fn source_from_genesis() {
         };
         assert_eq!(*height, n);
         assert_eq!(**state_key, hash(n).0.to_vec().encode());
-        assert_eq!(parent.hash, hash(n - 1));
-        // The parent's authority set: its own Aura authorities.
-        assert_eq!(parent.authority_set.len(), 1);
-        assert_eq!(*parent.authority_set[0].1, vec![hash(n - 1).0].encode());
-        // Its own authority set.
-        assert_eq!(authority_set.len(), 1);
-        assert_eq!(*authority_set[0].1, vec![hash(n).0].encode());
+        assert_eq!(*parent, hash(n - 1));
+        // Aura's set from the parent's state, BABE's from its own.
+        assert_eq!(*authority_set, authority_set_of(n - 1, n));
         assert_eq!(extrinsics.len(), 1);
         assert_eq!(*extrinsics[0], hash(n).0);
         assert_eq!(**events, hash(n).0);
@@ -139,35 +135,44 @@ async fn authority_set_change_only() {
         .await
         .expect("second chunk is sourced");
 
-    let (parent_sets, own_sets) = first
+    let authority_sets = first
         .iter()
         .chain(&second)
         .map(|block| match block {
-            Block {
-                parent,
-                authority_set,
-                ..
-            } => (parent.authority_set.clone(), authority_set.clone()),
+            Block { authority_set, .. } => authority_set.clone(),
             Genesis { .. } => panic!("no genesis"),
         })
-        .unzip::<_, _, Vec<_>, Vec<_>>();
-    let sets = |sets: &[u8]| {
-        sets.iter()
-            .map(|&set| {
-                vec![(
-                    storage_key(AUTHORITY_SET_ITEMS[0]).to_vec().into(),
-                    vec![[set; 32]].encode().into(),
-                )]
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(parent_sets, sets(&[1, 1, 1, 2, 3, 3]));
-    assert_eq!(own_sets, sets(&[1, 1, 2, 3, 3, 3]));
+        .collect::<Vec<_>>();
+    // Aura's set is the parent's, BABE's the block's own.
+    let expected = [(1, 1), (1, 1), (1, 2), (2, 3), (3, 3), (3, 3)]
+        .map(|(aura, babe)| authority_set_with([aura; 32], [babe; 32]));
+    assert_eq!(authority_sets, expected);
 
-    // Values are read at each chunk's parent and where the set changed, never elsewhere.
+    // Both items' values are read at each chunk's parent and where the set changed, never
+    // elsewhere.
     let mut reads = chain.authority_set_reads.lock().clone();
     reads.sort();
-    assert_eq!(reads, vec![0, 3, 3, 4]);
+    assert_eq!(reads, vec![0, 0, 3, 3, 3, 3, 4, 4]);
+}
+
+#[test]
+fn block_authority_set() {
+    let item = |item, value: u8| (storage_key(item).to_vec().into(), vec![value].into());
+    let parent: [(ByteVec, ByteVec); 2] = [item(AURA_AUTHORITIES, 1), item(BABE_AUTHORITIES, 2)];
+    let own: [(ByteVec, ByteVec); 2] = [item(AURA_AUTHORITIES, 3), item(BABE_AUTHORITIES, 4)];
+
+    // Aura's set from the parent's state, BABE's from the block's own.
+    assert_eq!(
+        authority_set(Some(&parent), Some(&own)),
+        [item(AURA_AUTHORITIES, 1), item(BABE_AUTHORITIES, 4)]
+    );
+    // An item absent from its state is absent, as BABE's before node 3.0.
+    assert_eq!(
+        authority_set(Some(&parent[..1]), Some(&own[..1])),
+        [item(AURA_AUTHORITIES, 1)]
+    );
+    // Without the parent's state there is no Aura set.
+    assert_eq!(authority_set(None, Some(&own)), [item(BABE_AUTHORITIES, 4)]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -321,4 +326,24 @@ async fn metadata_versions(chain: Chain) -> Result<Vec<Option<u32>>, Error> {
             Block { metadata, .. } | Genesis { metadata, .. } => metadata_spec_version(metadata),
         })
         .collect())
+}
+
+/// A block's authority set in the fake chain: Aura's from the parent at `parent`, BABE's from
+/// the block at `own`, each block's authority being its hash.
+fn authority_set_of(parent: BlockNumber, own: BlockNumber) -> Vec<(ByteVec, ByteVec)> {
+    authority_set_with(hash(parent).0, hash(own).0)
+}
+
+/// Authority set naming one Aura and one BABE authority.
+fn authority_set_with(aura: [u8; 32], babe: [u8; 32]) -> Vec<(ByteVec, ByteVec)> {
+    vec![
+        (
+            storage_key(AURA_AUTHORITIES).to_vec().into(),
+            vec![aura].encode().into(),
+        ),
+        (
+            storage_key(BABE_AUTHORITIES).to_vec().into(),
+            vec![babe].encode().into(),
+        ),
+    ]
 }

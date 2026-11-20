@@ -21,7 +21,8 @@
 use chain_indexer::{
     infra::subxt_node::rpc::{Batch, NodeRpc, ReconnectPolicy, Transport, hex, method},
     pipeline::sourcing::{
-        self, AUTHORITY_SET_ITEMS, STATE_KEY_ITEM, SYSTEM_EVENTS_ITEM, Source, resolve, storage_key,
+        self, AURA_AUTHORITIES, BABE_AUTHORITIES, STATE_KEY_ITEM, SYSTEM_EVENTS_ITEM, Source,
+        resolve, storage_key,
     },
 };
 use futures::{StreamExt, TryStreamExt, stream};
@@ -81,11 +82,19 @@ async fn node_calls() {
         ),
         Kind::Storage(
             "storage Aura.Authorities value",
-            vec![item(AUTHORITY_SET_ITEMS[0], "value")],
+            vec![item(AURA_AUTHORITIES, "value")],
         ),
         Kind::Storage(
             "storage Aura.Authorities hash",
-            vec![item(AUTHORITY_SET_ITEMS[0], "hash")],
+            vec![item(AURA_AUTHORITIES, "hash")],
+        ),
+        Kind::Storage(
+            "storage Babe.Authorities value",
+            vec![item(BABE_AUTHORITIES, "value")],
+        ),
+        Kind::Storage(
+            "storage Babe.Authorities hash",
+            vec![item(BABE_AUTHORITIES, "hash")],
         ),
     ];
 

@@ -21,7 +21,8 @@ use crate::{
     pipeline::{
         metric::{self, Timer},
         sourcing::{
-            self, CNIGHT_MAPPINGS_ITEMS, Chunk, Error, Parent, Producer, block_number, call_value,
+            self, AURA_AUTHORITIES, BABE_AUTHORITIES, CNIGHT_MAPPINGS_ITEMS, Chunk, Error,
+            Producer, block_number, call_value,
             chunk::Planned,
             decode_header, header_bytes,
             metadata::MetadataCache,
@@ -31,6 +32,7 @@ use crate::{
                 events_of, parent_storage_items, query_storage, state_key_of, storage_query,
                 system_parameter_hashes,
             },
+            storage_key,
         },
     },
 };
@@ -205,7 +207,6 @@ pub(crate) async fn source<T: Transport>(
             metadata,
             extrinsics,
             events: events_of(&storage),
-            parent_authority_set: None,
             authority_set: vec![],
             authority_set_changed,
             system_parameters_due,
@@ -217,14 +218,19 @@ pub(crate) async fn source<T: Transport>(
         changed_authority_sets(rpc, &sourced),
     )
     .await?;
-    // A block's own set is read where it changed, else carried on, and is its successor's parent set.
+    // A block's own set is read where it changed, else carried on, and is its successor's parent
+    // set.
     sourced
         .iter_mut()
-        .fold(parent_authority_set, |authority_set, block| {
-            block.parent_authority_set = authority_set.clone();
-            let own_authority_set = authority_sets.remove(&block.hash).or(authority_set);
-            block.authority_set = own_authority_set.clone().unwrap_or_default();
-            own_authority_set
+        .fold(parent_authority_set, |parent_authority_set, block| {
+            // The block's own set, fetched only where it differs from its parent's.
+            let authority_sets = authority_sets.remove(&block.hash);
+            let parent = parent_authority_set.as_deref();
+            // Not fetched, its set is unchanged: its parent's.
+            let current = authority_sets.as_deref().or(parent);
+            block.authority_set = authority_set(parent, current);
+            // This block's set is the next block's parent set.
+            authority_sets.or(parent_authority_set)
         });
     let genesis = match sourced.first() {
         Some(block) if block.height == 0 => Some(genesis(rpc, block.hash).await?),
@@ -259,7 +265,6 @@ struct Block {
     metadata: ArcMetadata,
     extrinsics: Vec<ByteVec>,
     events: ByteVec,
-    parent_authority_set: Option<Vec<(ByteVec, ByteVec)>>,
     authority_set: Vec<(ByteVec, ByteVec)>,
     authority_set_changed: bool,
     system_parameters_due: bool,
@@ -296,10 +301,7 @@ impl Block {
                 state_key: self.state_key,
                 system_parameters,
                 metadata: self.metadata,
-                parent: Parent {
-                    hash: self.parent_hash,
-                    authority_set: self.parent_authority_set.unwrap_or_default(),
-                },
+                parent: self.parent_hash,
                 authority_set: self.authority_set,
                 extrinsics: self.extrinsics,
                 events: self.events,
@@ -436,4 +438,24 @@ fn body(body: CallResult, hash: BlockHash) -> Result<Vec<ByteVec>, Error> {
                 })
         })
         .collect()
+}
+
+/// The authority set that can verify a block's author, as storage key and value, from the
+/// items in its parent's state and in its own: Aura's from the parent's, as an Aura rotation applies
+/// from the next block, and BABE's from the block's own, which holds the set of the epoch it belongs
+/// to. An item absent from its state is absent.
+fn authority_set(
+    parent: Option<&[(ByteVec, ByteVec)]>,
+    own: Option<&[(ByteVec, ByteVec)]>,
+) -> Vec<(ByteVec, ByteVec)> {
+    let entry = |set: &[(ByteVec, ByteVec)], item| {
+        let key = storage_key(item);
+        set.iter()
+            .find(|(stored_key, _)| **stored_key == key)
+            .cloned()
+    };
+
+    let aura = parent.and_then(|set| entry(set, AURA_AUTHORITIES));
+    let babe = own.and_then(|set| entry(set, BABE_AUTHORITIES));
+    aura.into_iter().chain(babe).collect()
 }
