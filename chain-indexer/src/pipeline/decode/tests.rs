@@ -182,10 +182,6 @@ fn decode_round_trip() {
         let made = &fixture["made"];
 
         for (field, expected) in made.as_object().expect("made fields") {
-            // Fixtures recorded before #1724 hold the state roots the StateKey replaced.
-            if field == "zswap_merkle_tree_root" || field == "ledger_state_root" {
-                continue;
-            }
             assert_eq!(decoded[field], *expected, "{name}: {field}");
         }
     }
@@ -194,14 +190,14 @@ fn decode_round_trip() {
 #[test]
 fn unseen_runtime() {
     // A 2.1 spec version without a `.node` entry decodes with the metadata the block carries.
-    let block = restamped(fixture_block("devnet-2.1"), 2_001_001);
+    let block = restamped(fixture_block("preview-2.1"), 2_001_001);
     let decoded = node::Block::try_from(block).expect("in-range spec version decodes");
     assert_eq!(
         decoded.protocol_version,
         ProtocolVersion::try_from(2_001_001_u32).unwrap()
     );
 
-    let block = restamped(fixture_block("devnet-2.1"), 2_002_000);
+    let block = restamped(fixture_block("preview-2.1"), 2_002_000);
     assert!(matches!(
         node::Block::try_from(block),
         Err(super::Error::ProtocolVersion(..))
@@ -285,7 +281,7 @@ async fn cpu_pool_bounds_chunks_in_decode() {
     // chunks in decode.
     let blocks = fixtures()
         .into_iter()
-        .filter(|(name, _)| name == "devnet-2.1" || name == "devnet-hardfork-first-2.1")
+        .filter(|(name, _)| name == "preview-2.1" || name == "preview-upgrade-first-2.1")
         .map(|(_, fixture)| fixture)
         .collect::<Vec<_>>();
     let chunks = (0..5)
@@ -319,7 +315,7 @@ async fn cpu_pool_bounds_chunks_in_decode() {
 async fn cpu_pool_decode_in_height_order() {
     let blocks = fixtures()
         .into_iter()
-        .filter(|(name, _)| name.starts_with("devnet-"))
+        .filter(|(name, _)| name.starts_with("preview-"))
         .map(|(_, fixture)| fixture)
         .collect::<Vec<_>>();
     let expected = blocks
@@ -689,28 +685,8 @@ fn sourced_json(block: &sourcing::Block) -> Value {
     }
 }
 
-/// A sourced block's authority-set items. Fixtures recorded when blocks carried their parent's
-/// items hold its Aura entry there.
-fn authority_set_of(sourced: &Value) -> Vec<(ByteVec, ByteVec)> {
-    match &sourced["authority_set"] {
-        Value::Null => {
-            let key = storage_key(AURA_AUTHORITIES);
-            pairs_of(&sourced["parent"]["authority_set"])
-                .into_iter()
-                .filter(|(stored_key, _)| **stored_key == key)
-                .collect()
-        }
-        authority_set => pairs_of(authority_set),
-    }
-}
-
 fn sourced_of(sourced: &Value) -> sourcing::Block {
     let metadata = Arc::new(metadata_with_hash(&sourced["metadata_hash"]));
-    // Fixtures recorded before the StateKey was sourced carry an empty one.
-    let state_key = || match &sourced["state_key"] {
-        Value::Null => Vec::<u8>::new().encode().into(),
-        state_key => bytes(state_key),
-    };
     let system_parameters = |value: &Value| {
         value
             .as_array()
@@ -721,7 +697,7 @@ fn sourced_of(sourced: &Value) -> sourcing::Block {
         Some("genesis") => sourcing::Block::Genesis {
             hash: block_hash(&sourced["hash"]),
             header: bytes(&sourced["header"]),
-            state_key: state_key(),
+            state_key: bytes(&sourced["state_key"]),
             system_parameters: system_parameters(&sourced["system_parameters"])
                 .expect("genesis system parameters"),
             metadata,
@@ -740,11 +716,11 @@ fn sourced_of(sourced: &Value) -> sourcing::Block {
             height: BlockNumber::try_from(sourced["height"].as_u64().expect("height"))
                 .expect("height is a block number"),
             header: bytes(&sourced["header"]),
-            state_key: state_key(),
+            state_key: bytes(&sourced["state_key"]),
             system_parameters: system_parameters(&sourced["system_parameters"]),
             metadata,
             parent: block_hash(&sourced["parent"]["hash"]),
-            authority_set: authority_set_of(sourced),
+            authority_set: pairs_of(&sourced["authority_set"]),
             extrinsics: sourced["extrinsics"]
                 .as_array()
                 .expect("extrinsics")
