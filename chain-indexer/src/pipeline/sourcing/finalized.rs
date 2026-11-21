@@ -230,7 +230,10 @@ fn block_hashes(hashes: Vec<String>) -> Result<Vec<BlockHash>, Error> {
 mod tests {
     use crate::{
         infra::subxt_node::rpc::{Call, NodeRpc, ReconnectPolicy, method, testing::FakeNode},
-        pipeline::sourcing::{Finalized, finalized::follow_finalized},
+        pipeline::sourcing::{
+            Error, Finalized,
+            finalized::{finalized_window, follow_finalized},
+        },
     };
     use indexer_common::domain::{BlockHash, BlockNumber, ByteArray};
     use parity_scale_codec::Encode;
@@ -435,6 +438,22 @@ mod tests {
         assert_eq!(node.subscribes(), 2);
 
         task.abort();
+    }
+
+    #[test]
+    fn finalized_window_fits_its_heights() {
+        let tip = finalized_window(&[hash(1), hash(2)], 1).expect("two hashes fit heights 0 and 1");
+        assert_eq!((tip.hash, tip.height), (hash(2), 1));
+
+        let error =
+            finalized_window(&[hash(1), hash(2)], 0).expect_err("two hashes above height 0");
+        assert!(matches!(
+            error,
+            Error::FinalizedHashes {
+                height: 0,
+                count: 2
+            }
+        ));
     }
 
     fn hash(n: u8) -> BlockHash {
