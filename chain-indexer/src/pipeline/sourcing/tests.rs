@@ -94,6 +94,56 @@ async fn test_anchoring_deep_fork_falls_back_to_parent_walk() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn chunks_ahead_complete_while_the_producer_waits() {
+    // Nothing consumes the chunks: two fill the channel and the producer waits to emit the third.
+    // The chunk sourced ahead, up to 139, completes regardless, rather than holding RPC permits
+    // and the metadata lock that Verify may need to re-source.
+    let (chain, node) = Chain::default().node();
+    let node = node
+        .with_subscriptions(vec![follow(1_000, 1_000)])
+        .with_delay(Duration::from_millis(10));
+    let source = Source::new(Arc::new(node), config(10, 2));
+    let (_chunks, _finalized) = source.run(start(99), None);
+
+    sleep(Duration::from_secs(10)).await;
+
+    let highest_header = chain
+        .calls
+        .lock()
+        .iter()
+        .filter(|call| call.method == method::ARCHIVE_HEADER)
+        .map(|call| height_of(&bytes_of(&call.params[0])))
+        .filter(|height| *height < 1_000)
+        .max();
+    assert_eq!(highest_header, Some(139));
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "node fails at 105")]
+async fn panic_while_sourcing_is_raised_in_the_stream() {
+    // Rather than end the stream as if the run had finished.
+    let chain = Arc::new(Chain::default());
+    let node = FakeNode::new({
+        let chain = chain.clone();
+        move |call| {
+            if call.method == method::ARCHIVE_HEADER && height_of(&bytes_of(&call.params[0])) == 105
+            {
+                panic!("node fails at 105");
+            }
+            chain.respond(call)
+        }
+    })
+    .with_subscribe({
+        let chain = chain.clone();
+        move |method, params| (method == method::ARCHIVE_STORAGE).then(|| chain.storage(params))
+    })
+    .with_subscriptions(vec![follow(1_000, 1_000)]);
+    let source = Source::new(Arc::new(node), config(10, 2));
+
+    run_to_end(&source, start(99), 130).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_fork_siblings_resolve_by_parent() {
     // The node reports a fork sibling beside the canonical block mid-chunk, at a chunk's last height
     // and at the next chunk's first.
@@ -230,6 +280,28 @@ async fn test_failing_block_is_not_skipped_and_refetched() {
         .filter(|call| call.method == method::ARCHIVE_HEADER && call.params[0] == failing_header)
         .count();
     assert!(tries > 2, "{tries} tries");
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_the_stream_unpolled_stops_the_pipeline() {
+    // Finality keeps advancing, so a pipeline left running would keep sourcing.
+    let (chain, node) = Chain::default().node();
+    let node = node
+        .with_notification_interval(Duration::from_millis(5))
+        .with_subscriptions(vec![follow(1_000, 2_000)]);
+    let source = Source::new(Arc::new(node), config(10, 2));
+
+    let (chunks, _finalized) = source.run(start(99), None);
+    drop(chunks);
+    sleep(Duration::from_secs(1)).await;
+
+    let calls = chain.calls.lock().len();
+    sleep(Duration::from_secs(10)).await;
+    assert_eq!(
+        chain.calls.lock().len(),
+        calls,
+        "no call after the stream is dropped"
+    );
 }
 
 #[tokio::test(start_paused = true)]

@@ -32,7 +32,14 @@ use log::{error, warn};
 use metrics::{counter, gauge};
 use parity_scale_codec::Decode;
 use serde::Deserialize;
-use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{
+    num::NonZeroUsize,
+    panic,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 use subxt::{
     ArcMetadata, config::substrate::SubstrateHeader,
     ext::frame_decode::storage::encode_storage_key_prefix, utils::H256,
@@ -41,7 +48,7 @@ use thiserror::Error;
 use tokio::{
     select,
     sync::{mpsc, watch},
-    task::{self, JoinHandle},
+    task::{self, JoinError, JoinHandle},
     time::sleep,
 };
 
@@ -329,8 +336,9 @@ impl<T: Transport> Source<T> {
     /// finalized block.
     ///
     /// An error that a retry cannot fix, e.g. an unsupported runtime, is the stream's last item; any
-    /// other is retried, resuming after the last block yielded. Dropping the stream stops every
-    /// task of the pipeline.
+    /// other is retried, resuming after the last block yielded. A panic in the pipeline's tasks is
+    /// raised again where the stream is polled. Dropping the stream stops every task of the
+    /// pipeline.
     pub fn run(
         &self,
         start: Option<BlockRef>,
@@ -356,16 +364,23 @@ impl<T: Transport> Source<T> {
             start,
             end,
         };
-        let producer = task::spawn(async move {
+        // Aborted when the stream is dropped, polled or not.
+        let mut producer = AbortOnDrop(task::spawn(async move {
             let _follow = AbortOnDrop(follow);
             producer.produce().await
-        });
+        }));
 
         let chunks = stream! {
-            let _producer = AbortOnDrop(producer);
             while let Some(chunk) = chunk_rx.recv().await {
                 gauge!(metric::BUFFERED_CHUNK_COUNT).set(chunk_rx.len() as f64);
                 yield chunk;
+            }
+
+            // The producer has ended: raise its panic, if any, rather than end like a finished run.
+            if let Err(error) = (&mut producer).await
+                && error.is_panic()
+            {
+                panic::resume_unwind(error.into_panic());
             }
         };
 
@@ -373,8 +388,16 @@ impl<T: Transport> Source<T> {
     }
 }
 
-/// Aborts the task when dropped.
+/// Aborts the task when dropped; as a future, the task's output.
 struct AbortOnDrop<O>(JoinHandle<O>);
+
+impl<O> Future for AbortOnDrop<O> {
+    type Output = Result<O, JoinError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.0).poll(cx)
+    }
+}
 
 impl<O> Drop for AbortOnDrop<O> {
     fn drop(&mut self) {
@@ -513,12 +536,19 @@ impl<T: Transport> Producer<T> {
             {
                 next = planned.spec.heights.end() + 1;
                 gauge!(metric::PLANNED_HEIGHT).set((next - 1) as f64);
-                in_progress.push_back(self.source_planned(planned));
+                // A task of its own, so that it completes and releases its RPC permits and the
+                // metadata lock while the producer awaits Verify, which may need them to re-source.
+                in_progress.push_back(AbortOnDrop(task::spawn(self.source_planned(planned))));
             }
 
             select! {
                 Some(sourced) = in_progress.next() => {
-                    let (planned, chunk) = sourced?;
+                    let (planned, chunk) = match sourced {
+                        Ok(sourced) => sourced?,
+                        Err(error) if error.is_panic() => panic::resume_unwind(error.into_panic()),
+                        // Cancelled: the runtime is shutting down.
+                        Err(_) => return Ok(()),
+                    };
                     let confirmed = self
                         .verify(progress, planned, chunk, genesis_hash, run_start)
                         .await?;
