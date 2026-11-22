@@ -341,6 +341,25 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn descendants_query_results_are_not_capped() {
+        // A descendants query has any number of results, e.g. the genesis cNight mappings.
+        let result = |key| json!({ "event": "storage", "key": key, "value": "0x02" });
+        let node = FakeNode::new(|_| Ok(Value::Null)).with_subscriptions(vec![vec![
+            result("0x0101"),
+            result("0x0102"),
+            result("0x0103"),
+            json!({ "event": "storageDone" }),
+        ]]);
+        let items = vec![json!({ "key": "0x01", "type": "descendantsValues" })];
+
+        let results = query_storage(&node_rpc(node), ByteArray([1; 32]), items)
+            .await
+            .expect("the query succeeds");
+
+        assert_eq!(results.len(), 3);
+    }
+
     #[test]
     fn system_parameters_storage_decodes_as_runtime_api() {
         // In every runtime, a system parameter's storage value decodes to what its runtime API

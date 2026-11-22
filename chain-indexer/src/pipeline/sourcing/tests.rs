@@ -20,7 +20,7 @@ use crate::{
     },
 };
 use futures::{StreamExt, TryStreamExt};
-use indexer_common::domain::{BlockNumber, ByteArray};
+use indexer_common::domain::{BlockNumber, ByteArray, ProtocolVersionError};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::time::{sleep, timeout};
@@ -246,6 +246,61 @@ async fn undecodable_header_ends_the_stream() {
         .collect::<Vec<_>>();
     // 103 waits for its child to confirm it, in the failing chunk.
     assert_eq!(heights, (100..=102).collect::<Vec<_>>());
+}
+
+#[test]
+fn permanent_errors() {
+    use Error::*;
+    // What the chain's data fixes fails again on a retry; what the node may answer differently
+    // next time does not.
+    let block = hash(1);
+    let permanent = [
+        Header(block, "undecodable".into()),
+        MissingProtocolVersion(block),
+        ProtocolVersion(block, ProtocolVersionError::Unsupported(1)),
+        Decode {
+            what: "events",
+            hash: block,
+            source: "undecodable".into(),
+        },
+        MissingGenesisLedgerState,
+        MetadataVersion {
+            hash: block,
+            spec_version: 1,
+            found: vec![],
+        },
+        BlockNumber(u64::MAX),
+        FinalizedEnded,
+    ];
+    let retried = [
+        MissingHeader(block),
+        MissingBody(block),
+        MissingBlock(block),
+        MissingStateKey(block),
+        RuntimeCall {
+            function: "Metadata_metadata",
+            hash: block,
+            error: "unavailable".to_owned(),
+        },
+        Storage {
+            hash: block,
+            error: "unavailable".to_owned(),
+        },
+        HeightMismatch {
+            hash: block,
+            height: 1,
+            header_height: 2,
+        },
+        Unresolved(1),
+        Unlinked(1),
+    ];
+
+    for error in permanent {
+        assert!(error.is_permanent(), "{error:?} is permanent");
+    }
+    for error in retried {
+        assert!(!error.is_permanent(), "{error:?} is retried");
+    }
 }
 
 #[tokio::test(start_paused = true)]
