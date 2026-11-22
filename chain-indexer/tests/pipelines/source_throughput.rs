@@ -18,6 +18,7 @@
 //! - `SOURCE_FROM`, `SOURCE_COUNT`: the heights sourced; from genesis, and up to the finalized
 //!   height at start, if unset or empty;
 //! - `SOURCE_CHUNK_SIZE`, `SOURCE_CHUNKS_AHEAD`, `RPC_BATCH_SIZE`, `RPC_BATCHES_IN_FLIGHT`;
+//! - `NODE_LATENCY_MS`: a round trip added to each batch and subscription;
 //! - `DECODE_CPU_THREADS`: decode on that many threads, no decode if unset;
 //! - `CONSUMER_SLEEP_MS`: the time the consumer sleeps per block.
 //!
@@ -26,7 +27,7 @@
 
 use chain_indexer::{
     domain::BlockRef,
-    infra::subxt_node::rpc::{Call, ReconnectPolicy, method},
+    infra::subxt_node::rpc::{Call, ReconnectPolicy, WsTransport, method},
     pipeline::{
         decode::{self, CpuPool},
         sourcing::{self, Source, resolve},
@@ -47,11 +48,13 @@ use std::{
 use tokio::task;
 
 mod consumer;
+mod latency;
 mod recorder;
 mod report;
 
 use self::{
     consumer::{Consumer, Sourced},
+    latency::Delayed,
     recorder::{HarnessRecorder, RECORDED},
     report::{cpu_seconds, group, print_table, progress, report},
 };
@@ -75,12 +78,14 @@ async fn source_throughput() {
     };
     let decode_cpu_threads = optional_setting::<NonZeroUsize>("DECODE_CPU_THREADS");
     let consumer_sleep = Duration::from_millis(setting("CONSUMER_SLEEP_MS", 0));
+    let latency = Duration::from_millis(setting("NODE_LATENCY_MS", 0));
 
     metrics::set_global_recorder(HarnessRecorder).expect("no other recorder is set");
 
-    let source = Source::connect(&url, config)
+    let transport = WsTransport::new(url.as_str(), Default::default())
         .await
-        .expect("node serves the required methods");
+        .expect("node can be reached");
+    let source = Source::new(Delayed { transport, latency }, config);
     let end = match count {
         Some(count) => from + count.get() - 1,
         None => source
@@ -141,7 +146,8 @@ async fn source_throughput() {
             vec![
                 "settings".to_owned(),
                 format!(
-                    "chunk size {}, chunks ahead {}, batch size {}, batches in flight {}",
+                    "chunk size {}, chunks ahead {}, batch size {}, batches in flight {}, node \
+                     latency {latency:?}",
                     config.chunk_size,
                     config.chunks_ahead,
                     config.rpc_batch_size,
