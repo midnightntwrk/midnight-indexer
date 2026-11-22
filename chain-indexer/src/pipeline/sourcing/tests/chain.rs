@@ -19,8 +19,8 @@ use crate::{
         Call, CallError, CallResult, NodeRpc, ReconnectPolicy, method, testing::FakeNode,
     },
     pipeline::sourcing::{
-        AURA_AUTHORITIES, BABE_AUTHORITIES, CNIGHT_MAPPINGS_ITEMS, Config, STATE_KEY_ITEM,
-        SYSTEM_EVENTS_ITEM, SYSTEM_PARAMETERS_ITEMS, storage_key,
+        AURA_AUTHORITIES, BABE_AUTHORITIES, CNIGHT_MAPPINGS_ITEMS, Config, D_PARAMETER,
+        STATE_KEY_ITEM, SYSTEM_EVENTS_ITEM, TERMS_AND_CONDITIONS, storage_key,
     },
 };
 use indexer_common::domain::{BlockHash, BlockNumber, ByteArray};
@@ -51,8 +51,8 @@ pub(crate) fn bytes_of(param: &Value) -> Vec<u8> {
     const_hex::decode(param.as_str().expect("hex param")).expect("hex")
 }
 
-/// A chain answering archive calls for any height, with system parameters `system_parameters`
-/// by height (1 beyond its end), fork siblings resolved at the `forks` heights, and failing
+/// A chain answering archive calls for any height, with system parameters numbered by height in
+/// `system_parameters` (1 beyond its end), fork siblings resolved at the `forks` heights, and failing
 /// headers at the `failing` heights. Blocks run the 2.1 runtime, except that headers below
 /// `stamped_2_1_from` are stamped 1.0.300 and states below `state_2_1_from` run 1.0.300.
 #[derive(Default)]
@@ -69,6 +69,8 @@ pub(crate) struct Chain {
     pub(crate) calls: Mutex<Vec<Call>>,
     /// The heights at which authority-set values were queried.
     pub(crate) authority_set_reads: Mutex<Vec<BlockNumber>>,
+    /// The heights at which terms-and-conditions values were queried.
+    pub(crate) terms_and_conditions_reads: Mutex<Vec<BlockNumber>>,
 }
 
 impl Chain {
@@ -161,9 +163,18 @@ impl Chain {
                         let authorities = vec![authority].encode();
                         Some(json!({ "event": "storage", "key": item["key"], "value": hex(authorities) }))
                     }
-                } else if SYSTEM_PARAMETERS_ITEMS.into_iter().any(is) {
-                    let value_hash = [system_parameters; 32];
-                    Some(json!({ "event": "storage", "key": item["key"], "hash": hex(value_hash) }))
+                } else if is(D_PARAMETER) {
+                    let d_parameter = (u16::from(system_parameters), u16::from(system_parameters));
+                    Some(json!({ "event": "storage", "key": item["key"], "value": hex(d_parameter.encode()) }))
+                } else if is(TERMS_AND_CONDITIONS) {
+                    if item["type"] == "hash" {
+                        let value_hash = [system_parameters; 32];
+                        Some(json!({ "event": "storage", "key": item["key"], "hash": hex(value_hash) }))
+                    } else {
+                        self.terms_and_conditions_reads.lock().push(n);
+                        let terms = ([system_parameters; 32], b"https://example.com".to_vec());
+                        Some(json!({ "event": "storage", "key": item["key"], "value": hex(terms.encode()) }))
+                    }
                 } else if is(CNIGHT_MAPPINGS_ITEMS[1]) {
                     let mut key = key.clone();
                     key.push(7);

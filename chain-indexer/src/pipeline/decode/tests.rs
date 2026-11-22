@@ -13,7 +13,7 @@
 
 use crate::{
     domain::{
-        BlockRef, DustRegistrationEvent,
+        BlockRef, DParameter, DustRegistrationEvent, TermsAndConditions,
         node::{self, Node},
     },
     infra::subxt_node::{
@@ -24,7 +24,10 @@ use crate::{
         runtimes,
     },
     pipeline::{
-        decode::{AuthoritySetError, CpuPool, block_authorities, chunks_in_decode, decode},
+        decode::{
+            AuthoritySetError, CpuPool, block_authorities, chunks_in_decode, decode,
+            decode_d_parameter, decode_terms_and_conditions,
+        },
         sourcing::{self, AURA_AUTHORITIES, BABE_AUTHORITIES, MetadataCache, resolve, storage_key},
     },
 };
@@ -202,6 +205,35 @@ fn unseen_runtime() {
         node::Block::try_from(block),
         Err(super::Error::ProtocolVersion(..))
     ));
+}
+
+#[test]
+fn d_parameter_from_storage() {
+    assert_eq!(
+        decode_d_parameter(&(3u16, 5u16).encode()).expect("D-Parameter decodes"),
+        DParameter {
+            num_permissioned_candidates: 3,
+            num_registered_candidates: 5,
+        }
+    );
+    assert!(decode_d_parameter(&[3]).is_err(), "too short");
+    let value = [(3u16, 5u16).encode(), vec![0]].concat();
+    assert!(decode_d_parameter(&value).is_err(), "too long");
+}
+
+#[test]
+fn terms_and_conditions_from_storage() {
+    let value = ([9u8; 32], b"https://example.com".to_vec()).encode();
+    assert_eq!(
+        decode_terms_and_conditions(&value).expect("terms and conditions decode"),
+        TermsAndConditions {
+            hash: ByteArray([9; 32]),
+            url: "https://example.com".to_owned(),
+        }
+    );
+    assert!(decode_terms_and_conditions(&value[..32]).is_err(), "no URL");
+    let value = [value, vec![0]].concat();
+    assert!(decode_terms_and_conditions(&value).is_err(), "too long");
 }
 
 #[test]
@@ -598,7 +630,8 @@ fn restamped(block: sourcing::Block, spec_version: u32) -> sourcing::Block {
         height,
         header,
         state_key,
-        system_parameters,
+        d_parameter,
+        terms_and_conditions,
         metadata,
         parent,
         authority_set,
@@ -622,7 +655,8 @@ fn restamped(block: sourcing::Block, spec_version: u32) -> sourcing::Block {
         height,
         header: decoded.encode().into(),
         state_key,
-        system_parameters,
+        d_parameter,
+        terms_and_conditions,
         metadata,
         parent,
         authority_set,
@@ -639,7 +673,8 @@ fn sourced_json(block: &sourcing::Block) -> Value {
             hash,
             header,
             state_key,
-            system_parameters: (d_parameter, terms_and_conditions),
+            d_parameter,
+            terms_and_conditions,
             metadata,
             ledger_state: _,
             cnight_mappings,
@@ -652,7 +687,8 @@ fn sourced_json(block: &sourcing::Block) -> Value {
             "hash": hex(hash),
             "header": hex(header),
             "state_key": hex(state_key),
-            "system_parameters": [hex(d_parameter), hex(terms_and_conditions)],
+            "d_parameter": hex(d_parameter),
+            "terms_and_conditions": terms_and_conditions.as_ref().map(hex),
             "metadata_hash": hex(metadata.hasher().hash()),
             "cnight_mappings": pairs(cnight_mappings),
         }),
@@ -661,7 +697,8 @@ fn sourced_json(block: &sourcing::Block) -> Value {
             height,
             header,
             state_key,
-            system_parameters,
+            d_parameter,
+            terms_and_conditions,
             metadata,
             parent,
             authority_set,
@@ -673,9 +710,8 @@ fn sourced_json(block: &sourcing::Block) -> Value {
             "height": height,
             "header": hex(header),
             "state_key": hex(state_key),
-            "system_parameters": system_parameters
-                .as_ref()
-                .map(|(d_parameter, terms)| json!([hex(d_parameter), hex(terms)])),
+            "d_parameter": hex(d_parameter),
+            "terms_and_conditions": terms_and_conditions.as_ref().map(hex),
             "metadata_hash": hex(metadata.hasher().hash()),
             "parent": { "hash": hex(parent) },
             "authority_set": pairs(authority_set),
@@ -687,10 +723,22 @@ fn sourced_json(block: &sourcing::Block) -> Value {
 
 fn sourced_of(sourced: &Value) -> sourcing::Block {
     let metadata = Arc::new(metadata_with_hash(&sourced["metadata_hash"]));
-    let system_parameters = |value: &Value| {
-        value
-            .as_array()
-            .map(|results| (bytes(&results[0]), bytes(&results[1])))
+    // Fixtures recorded before the system parameters were read from storage hold the results of
+    // their runtime calls instead, which encode as the storage values, the terms and conditions
+    // inside an `Option`.
+    let (d_parameter, terms_and_conditions) = match sourced.get("system_parameters") {
+        Some(results) => {
+            let terms_and_conditions = bytes(&results[1]);
+            (
+                bytes(&results[0]),
+                (terms_and_conditions[0] == 1).then(|| terms_and_conditions[1..].to_vec().into()),
+            )
+        }
+        None => (
+            bytes(&sourced["d_parameter"]),
+            (!sourced["terms_and_conditions"].is_null())
+                .then(|| bytes(&sourced["terms_and_conditions"])),
+        ),
     };
 
     match sourced["kind"].as_str() {
@@ -698,8 +746,8 @@ fn sourced_of(sourced: &Value) -> sourcing::Block {
             hash: block_hash(&sourced["hash"]),
             header: bytes(&sourced["header"]),
             state_key: bytes(&sourced["state_key"]),
-            system_parameters: system_parameters(&sourced["system_parameters"])
-                .expect("genesis system parameters"),
+            d_parameter,
+            terms_and_conditions,
             metadata,
             ledger_state: vec![0xab].into(),
             cnight_mappings: pairs_of(&sourced["cnight_mappings"]),
@@ -717,7 +765,8 @@ fn sourced_of(sourced: &Value) -> sourcing::Block {
                 .expect("height is a block number"),
             header: bytes(&sourced["header"]),
             state_key: bytes(&sourced["state_key"]),
-            system_parameters: system_parameters(&sourced["system_parameters"]),
+            d_parameter,
+            terms_and_conditions,
             metadata,
             parent: block_hash(&sourced["parent"]["hash"]),
             authority_set: pairs_of(&sourced["authority_set"]),

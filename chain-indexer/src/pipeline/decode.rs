@@ -15,7 +15,7 @@
 
 use crate::{
     domain::{
-        BlockRef,
+        BlockRef, DParameter, TermsAndConditions,
         extrinsic::{EventIndex, Phase},
         node,
     },
@@ -33,7 +33,7 @@ use indexer_common::domain::{
     BlockAuthor, BlockHash, BlockNumber, ByteArray, ByteVec, NodeVersion, ProtocolVersion,
     ProtocolVersionError,
 };
-use parity_scale_codec::Decode;
+use parity_scale_codec::{Decode, DecodeAll};
 use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder, prelude::*};
 use std::{
     num::NonZeroUsize,
@@ -162,7 +162,8 @@ impl TryFrom<sourcing::Block> for node::Block {
                 hash,
                 header,
                 state_key,
-                system_parameters,
+                d_parameter,
+                terms_and_conditions,
                 metadata,
                 ledger_state,
                 cnight_mappings,
@@ -191,7 +192,7 @@ impl TryFrom<sourcing::Block> for node::Block {
                     |(position, event)| (Phase::Initialization, position as EventIndex, event),
                 ));
                 let (d_parameter, terms_and_conditions) =
-                    decoder.system_parameters(Some(system_parameters))?;
+                    decoder.system_parameters(&d_parameter, terms_and_conditions.as_ref())?;
 
                 Ok(node::Block {
                     hash,
@@ -214,7 +215,8 @@ impl TryFrom<sourcing::Block> for node::Block {
                 height,
                 header,
                 state_key,
-                system_parameters,
+                d_parameter,
+                terms_and_conditions,
                 metadata,
                 parent,
                 authority_set,
@@ -227,7 +229,7 @@ impl TryFrom<sourcing::Block> for node::Block {
                     events.into(),
                 )?;
                 let (d_parameter, terms_and_conditions) =
-                    decoder.system_parameters(system_parameters)?;
+                    decoder.system_parameters(&d_parameter, terms_and_conditions.as_ref())?;
 
                 Ok(node::Block {
                     hash,
@@ -331,30 +333,18 @@ impl Decoder {
         Ok(state_key.into())
     }
 
+    /// The D-Parameter and the terms and conditions, from their serialized storage values, laid
+    /// out the same in every runtime.
     fn system_parameters(
         &self,
-        results: Option<(ByteVec, ByteVec)>,
-    ) -> Result<
-        (
-            Option<crate::domain::DParameter>,
-            Option<crate::domain::TermsAndConditions>,
-        ),
-        Error,
-    > {
-        let Some((d_parameter, terms_and_conditions)) = results else {
-            return Ok((None, None));
-        };
-
-        let d_parameter = self.wrap(runtimes::decode_d_parameter(
-            self.node_version,
-            &self.client,
-            &d_parameter,
-        ))?;
-        let terms_and_conditions = self.wrap(runtimes::decode_terms_and_conditions(
-            self.node_version,
-            &self.client,
-            &terms_and_conditions,
-        ))?;
+        d_parameter: &[u8],
+        terms_and_conditions: Option<&ByteVec>,
+    ) -> Result<(Option<DParameter>, Option<TermsAndConditions>), Error> {
+        let d_parameter = decode_d_parameter(d_parameter).map_err(|error| self.error(error))?;
+        let terms_and_conditions = terms_and_conditions
+            .map(|value| decode_terms_and_conditions(value))
+            .transpose()
+            .map_err(|error| self.error(error))?;
 
         Ok((Some(d_parameter), terms_and_conditions))
     }
@@ -465,6 +455,27 @@ fn block_authorities(
 fn decode_babe_authorities(mut value: &[u8]) -> Result<Vec<[u8; 32]>, SubxtNodeError> {
     let authorities = Vec::<([u8; 32], u64)>::decode(&mut value)?;
     Ok(authorities.into_iter().map(|(key, _)| key).collect())
+}
+
+/// Decode a D-Parameter storage value: the numbers of permissioned and registered candidates.
+fn decode_d_parameter(mut value: &[u8]) -> Result<DParameter, parity_scale_codec::Error> {
+    let (num_permissioned_candidates, num_registered_candidates) =
+        <(u16, u16)>::decode_all(&mut value)?;
+    Ok(DParameter {
+        num_permissioned_candidates,
+        num_registered_candidates,
+    })
+}
+
+/// Decode a terms-and-conditions storage value: the document's hash and its URL.
+fn decode_terms_and_conditions(
+    mut value: &[u8],
+) -> Result<TermsAndConditions, parity_scale_codec::Error> {
+    let (hash, url) = <([u8; 32], Vec<u8>)>::decode_all(&mut value)?;
+    Ok(TermsAndConditions {
+        hash: ByteArray(hash),
+        url: String::from_utf8_lossy(&url).into_owned(),
+    })
 }
 
 fn has_storage(metadata: &Metadata, (pallet, entry): StorageItem) -> bool {

@@ -159,7 +159,8 @@ impl BlockSizes {
             Block::Genesis {
                 header,
                 state_key,
-                system_parameters: (d_parameter, terms_and_conditions),
+                d_parameter,
+                terms_and_conditions,
                 ledger_state,
                 cnight_mappings,
                 extrinsics,
@@ -171,7 +172,8 @@ impl BlockSizes {
                 body: extrinsics.iter().map(|e| e.len()).sum(),
                 events: events.len(),
                 state_key: state_key.len(),
-                system_parameters: d_parameter.len() + terms_and_conditions.len(),
+                system_parameters: d_parameter.len()
+                    + terms_and_conditions.as_ref().map_or(0, |t| t.len()),
                 genesis: ledger_state.len()
                     + cnight_mappings
                         .iter()
@@ -182,7 +184,8 @@ impl BlockSizes {
             Block::Block {
                 header,
                 state_key,
-                system_parameters,
+                d_parameter,
+                terms_and_conditions,
                 authority_set,
                 extrinsics,
                 events,
@@ -194,10 +197,8 @@ impl BlockSizes {
                 events: events.len(),
                 authorities: authority_set.iter().map(|(_, value)| value.len()).sum(),
                 state_key: state_key.len(),
-                system_parameters: system_parameters
-                    .as_ref()
-                    .map(|(d, t)| d.len() + t.len())
-                    .unwrap_or_default(),
+                system_parameters: d_parameter.len()
+                    + terms_and_conditions.as_ref().map_or(0, |t| t.len()),
                 genesis: 0,
             },
         }

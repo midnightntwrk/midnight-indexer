@@ -22,15 +22,15 @@ use crate::{
         metric::{self, Timer},
         sourcing::{
             self, AURA_AUTHORITIES, BABE_AUTHORITIES, CNIGHT_MAPPINGS_ITEMS, Chunk, Error,
-            Producer, block_number, call_value,
+            Producer, TERMS_AND_CONDITIONS, block_number,
             chunk::Planned,
             decode_header, header_bytes,
             metadata::MetadataCache,
             resolve::canonical,
             storage::{
                 authority_set_hashes, authority_set_items, authority_set_of, block_storage_items,
-                events_of, parent_storage_items, query_storage, state_key_of, storage_query,
-                system_parameter_hashes,
+                d_parameter_of, events_of, parent_storage_items, query_storage, state_key_of,
+                storage_query, terms_and_conditions_hash_of, terms_and_conditions_of,
             },
             storage_key,
         },
@@ -114,9 +114,9 @@ impl<T: Transport> Producer<T> {
 /// The Source stage: the raw data of the blocks with the given consecutive hashes, the first at
 /// height `start` with the parent `parent`, `None` for genesis.
 ///
-/// One round fetches every block's header, body and storage, its StateKey included; a second
-/// fetches the system parameters where due (first of a run, or changed), changed authority sets and
-/// the metadata of runtimes not seen before.
+/// One round fetches every block's header, body and storage, its StateKey and D-Parameter included;
+/// a second fetches changed terms and conditions where set, changed authority sets and the metadata
+/// of runtimes not seen before.
 pub(crate) async fn source<T: Transport>(
     rpc: &NodeRpc<T>,
     metadata: &MetadataCache,
@@ -152,7 +152,11 @@ pub(crate) async fn source<T: Transport>(
 
     let parent_authority_set = parent_storage.as_deref().map(authority_set_of);
     let mut previous_authority_set_hashes = parent_storage.as_deref().map(authority_set_hashes);
-    let mut previous_system_parameters = parent_storage.as_deref().map(system_parameter_hashes);
+    // A run's first block has no previous terms and conditions, so they count as changed.
+    let mut previous_terms_and_conditions = parent_storage
+        .as_deref()
+        .filter(|_| !first_of_run)
+        .map(terms_and_conditions_hash_of);
     let mut results = results.into_iter();
     let mut sourced = Vec::with_capacity(hashes.len());
 
@@ -187,11 +191,10 @@ pub(crate) async fn source<T: Transport>(
             )
             .await?;
 
-        let system_parameter_hashes = system_parameter_hashes(&storage);
-        let system_parameters_due = (i == 0 && first_of_run)
-            || height == 0
-            || previous_system_parameters.as_ref() != Some(&system_parameter_hashes);
-        previous_system_parameters = Some(system_parameter_hashes);
+        let terms_and_conditions = terms_and_conditions_hash_of(&storage);
+        let terms_and_conditions_changed = terms_and_conditions.is_some()
+            && Some(&terms_and_conditions) != previous_terms_and_conditions.as_ref();
+        previous_terms_and_conditions = Some(terms_and_conditions);
 
         let authority_set_hashes = authority_set_hashes(&storage);
         let authority_set_changed =
@@ -204,17 +207,18 @@ pub(crate) async fn source<T: Transport>(
             header,
             parent_hash,
             state_key,
+            d_parameter: d_parameter_of(&storage),
             metadata,
             extrinsics,
             events: events_of(&storage),
             authority_set: vec![],
             authority_set_changed,
-            system_parameters_due,
+            terms_and_conditions_changed,
         });
     }
 
-    let (mut system_parameters, mut authority_sets) = try_join(
-        system_parameters(rpc, &sourced),
+    let (mut terms_and_conditions, mut authority_sets) = try_join(
+        changed_terms_and_conditions(rpc, &sourced),
         changed_authority_sets(rpc, &sourced),
     )
     .await?;
@@ -246,8 +250,8 @@ pub(crate) async fn source<T: Transport>(
                 .chain(std::iter::repeat_with(|| None)),
         )
         .map(|(block, genesis)| {
-            let system_parameters = system_parameters.remove(&block.hash);
-            block.into_block(system_parameters, genesis)
+            let terms_and_conditions = terms_and_conditions.remove(&block.hash);
+            block.into_block(terms_and_conditions, genesis)
         })
         .collect::<Chunk>();
     counter!(metric::SOURCED_BLOCK_COUNT).increment(chunk.len() as u64);
@@ -262,12 +266,13 @@ struct Block {
     header: ByteVec,
     parent_hash: BlockHash,
     state_key: ByteVec,
+    d_parameter: ByteVec,
     metadata: ArcMetadata,
     extrinsics: Vec<ByteVec>,
     events: ByteVec,
     authority_set: Vec<(ByteVec, ByteVec)>,
     authority_set_changed: bool,
-    system_parameters_due: bool,
+    terms_and_conditions_changed: bool,
 }
 
 /// The genesis block's data from the chain spec and from its cNight mapping storage.
@@ -279,7 +284,7 @@ struct Genesis {
 impl Block {
     fn into_block(
         self,
-        system_parameters: Option<(ByteVec, ByteVec)>,
+        terms_and_conditions: Option<ByteVec>,
         genesis: Option<Genesis>,
     ) -> sourcing::Block {
         match genesis {
@@ -287,7 +292,8 @@ impl Block {
                 hash: self.hash,
                 header: self.header,
                 state_key: self.state_key,
-                system_parameters: system_parameters.expect("system parameters are due at genesis"),
+                d_parameter: self.d_parameter,
+                terms_and_conditions,
                 metadata: self.metadata,
                 ledger_state: genesis.ledger_state,
                 cnight_mappings: genesis.cnight_mappings,
@@ -299,7 +305,8 @@ impl Block {
                 height: self.height,
                 header: self.header,
                 state_key: self.state_key,
-                system_parameters,
+                d_parameter: self.d_parameter,
+                terms_and_conditions,
                 metadata: self.metadata,
                 parent: self.parent_hash,
                 authority_set: self.authority_set,
@@ -310,42 +317,28 @@ impl Block {
     }
 }
 
-/// The system parameters of every block they are due for, by block hash.
-async fn system_parameters<T: Transport>(
+/// The terms and conditions of every block whose terms-and-conditions storage differs from its
+/// predecessor's, by block hash.
+async fn changed_terms_and_conditions<T: Transport>(
     rpc: &NodeRpc<T>,
     sourced: &[Block],
-) -> Result<HashMap<BlockHash, (ByteVec, ByteVec)>, Error> {
-    let due = sourced
+) -> Result<HashMap<BlockHash, ByteVec>, Error> {
+    let changed = sourced
         .iter()
-        .filter(|block| block.system_parameters_due)
+        .filter(|block| block.terms_and_conditions_changed)
         .map(|block| block.hash)
         .collect::<Vec<_>>();
-    if due.is_empty() {
-        return Ok(HashMap::new());
-    }
+    let items = vec![storage_query(TERMS_AND_CONDITIONS, "value")];
 
-    let batch = due.iter().fold(Batch::default(), |batch, &hash| {
-        batch
-            .call(hash, D_PARAMETER_FUNCTION, &[])
-            .call(hash, TERMS_AND_CONDITIONS_FUNCTION, &[])
-    });
-    let mut results = rpc.batch(batch).await?.into_iter();
-
-    due.into_iter()
+    stream::iter(changed)
         .map(|hash| {
-            let d_parameter = call_value(
-                results.next().expect("two results per block"),
-                D_PARAMETER_FUNCTION,
-                hash,
-            )?;
-            let terms_and_conditions = call_value(
-                results.next().expect("two results per block"),
-                TERMS_AND_CONDITIONS_FUNCTION,
-                hash,
-            )?;
-            Ok((hash, (d_parameter, terms_and_conditions)))
+            let storage = query_storage(rpc, hash, items.clone());
+            async move { Ok(terms_and_conditions_of(&storage.await?).map(|value| (hash, value))) }
         })
-        .collect()
+        .buffered(rpc.max_calls_in_flight())
+        .try_filter_map(|entry| async move { Ok(entry) })
+        .try_collect()
+        .await
 }
 
 /// The authority set of every block whose authority-set storage differs from its predecessor's, by

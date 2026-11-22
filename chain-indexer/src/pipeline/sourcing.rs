@@ -81,15 +81,14 @@ pub const CNIGHT_MAPPINGS_ITEMS: [(&str, &str); 2] = [
     ("CNightObservation", "Mappings"),
     ("CNightObservation", "Mapping"),
 ];
+/// The storage item holding the D-Parameter.
+pub const D_PARAMETER: (&str, &str) = ("SystemParameters", "DParameterStorage");
 /// The storage item holding the key of a block's end-of-block ledger state.
 pub const STATE_KEY_ITEM: (&str, &str) = ("Midnight", "StateKey");
 /// The storage item holding a block's events.
 pub const SYSTEM_EVENTS_ITEM: (&str, &str) = ("System", "Events");
-/// Storage items holding the D-Parameter and the terms and conditions.
-pub const SYSTEM_PARAMETERS_ITEMS: [(&str, &str); 2] = [
-    ("SystemParameters", "DParameterStorage"),
-    ("SystemParameters", "TermsAndConditionsStorage"),
-];
+/// The storage item holding the terms and conditions.
+pub const TERMS_AND_CONDITIONS: (&str, &str) = ("SystemParameters", "TermsAndConditionsStorage");
 
 /// The storage key of a plain storage item, or the key prefix of a storage map.
 pub fn storage_key((pallet, entry): (&str, &str)) -> [u8; 32] {
@@ -108,8 +107,10 @@ pub enum Block {
         header: ByteVec,
         /// The serialized `Midnight.StateKey` value.
         state_key: ByteVec,
-        /// SCALE-encoded results of the D-Parameter and terms and conditions runtime calls.
-        system_parameters: (ByteVec, ByteVec),
+        /// The serialized [D_PARAMETER] value.
+        d_parameter: ByteVec,
+        /// The serialized [TERMS_AND_CONDITIONS] value, if set.
+        terms_and_conditions: Option<ByteVec>,
         metadata: ArcMetadata,
         /// The chain spec's serialized genesis ledger state.
         ledger_state: ByteVec,
@@ -125,9 +126,11 @@ pub enum Block {
         header: ByteVec,
         /// The serialized `Midnight.StateKey` value.
         state_key: ByteVec,
-        /// SCALE-encoded results of the D-Parameter and terms and conditions runtime calls; present
-        /// for the first block of a run and where their storage changed.
-        system_parameters: Option<(ByteVec, ByteVec)>,
+        /// The serialized [D_PARAMETER] value.
+        d_parameter: ByteVec,
+        /// The serialized [TERMS_AND_CONDITIONS] value, if set and read: at a run's first block
+        /// and where it changed.
+        terms_and_conditions: Option<ByteVec>,
         /// Metadata of the runtime that executed this block.
         metadata: ArcMetadata,
         /// The parent's hash.

@@ -96,24 +96,42 @@ async fn system_parameters_change_only() {
         .await
         .expect("second chunk is sourced");
 
-    let carried = first
+    let (d_parameters, terms_and_conditions) = first
         .iter()
         .chain(&second)
         .map(|block| match block {
             Block {
-                system_parameters, ..
-            } => system_parameters.is_some(),
-            Genesis { .. } => true,
+                d_parameter,
+                terms_and_conditions,
+                ..
+            }
+            | Genesis {
+                d_parameter,
+                terms_and_conditions,
+                ..
+            } => (d_parameter.to_vec(), terms_and_conditions.is_some()),
         })
-        .collect::<Vec<_>>();
-    // First of the run, then the changes at 3 and 6, also across the chunk boundary.
-    assert_eq!(carried, vec![true, false, true, false, false, true]);
-    for function in [
-        "SystemParametersApi_get_d_parameter",
-        "SystemParametersApi_get_terms_and_conditions",
-    ] {
-        assert_eq!(chain.calls_of(function), vec![hash(1), hash(3), hash(6)]);
-    }
+        .unzip::<_, _, Vec<_>, Vec<_>>();
+    // The D-Parameter on every block.
+    let d_parameter = |n: u16| (n, n).encode();
+    assert_eq!(d_parameters, [1, 1, 2, 2, 2, 3].map(d_parameter).to_vec());
+    // The terms and conditions at the first of the run, then at the changes at 3 and 6, also
+    // across the chunk boundary; read from storage, without runtime calls.
+    assert_eq!(
+        terms_and_conditions,
+        vec![true, false, true, false, false, true]
+    );
+    assert_eq!(*chain.terms_and_conditions_reads.lock(), vec![1, 3, 6]);
+    assert!(
+        chain
+            .calls_of("SystemParametersApi_get_d_parameter")
+            .is_empty()
+    );
+    assert!(
+        chain
+            .calls_of("SystemParametersApi_get_terms_and_conditions")
+            .is_empty()
+    );
 }
 
 #[tokio::test(start_paused = true)]
