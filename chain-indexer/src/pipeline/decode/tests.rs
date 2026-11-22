@@ -723,23 +723,9 @@ fn sourced_json(block: &sourcing::Block) -> Value {
 
 fn sourced_of(sourced: &Value) -> sourcing::Block {
     let metadata = Arc::new(metadata_with_hash(&sourced["metadata_hash"]));
-    // Fixtures recorded before the system parameters were read from storage hold the results of
-    // their runtime calls instead, which encode as the storage values, the terms and conditions
-    // inside an `Option`.
-    let (d_parameter, terms_and_conditions) = match sourced.get("system_parameters") {
-        Some(results) => {
-            let terms_and_conditions = bytes(&results[1]);
-            (
-                bytes(&results[0]),
-                (terms_and_conditions[0] == 1).then(|| terms_and_conditions[1..].to_vec().into()),
-            )
-        }
-        None => (
-            bytes(&sourced["d_parameter"]),
-            (!sourced["terms_and_conditions"].is_null())
-                .then(|| bytes(&sourced["terms_and_conditions"])),
-        ),
-    };
+    let d_parameter = bytes(&sourced["d_parameter"]);
+    let terms_and_conditions = (!sourced["terms_and_conditions"].is_null())
+        .then(|| bytes(&sourced["terms_and_conditions"]));
 
     match sourced["kind"].as_str() {
         Some("genesis") => sourcing::Block::Genesis {
