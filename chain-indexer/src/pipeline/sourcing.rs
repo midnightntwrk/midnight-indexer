@@ -261,7 +261,8 @@ impl Error {
 pub struct Config {
     /// The most heights per chunk.
     pub chunk_size: NonZeroUsize,
-    /// The most chunks in progress, and the most chunks sourced but not yet received.
+    /// The most chunks in progress, and the most sourced chunks waiting to be received: with one
+    /// being emitted, at most `2 * chunks_ahead + 1` sourced chunks are held.
     pub chunks_ahead: NonZeroUsize,
     /// The most calls per JSON-RPC batch.
     pub rpc_batch_size: NonZeroUsize,
