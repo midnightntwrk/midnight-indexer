@@ -39,7 +39,6 @@ use subxt::{
     SubstrateConfig,
     client::OfflineClientAtBlockT,
     ext::{frame_decode, scale_decode::IntoVisitor},
-    runtime_apis::Payload,
     storage::Address,
 };
 
@@ -248,22 +247,6 @@ pub async fn get_d_parameter(
     }
 }
 
-/// Decode the serialized result of the `get_d_parameter` runtime API call.
-pub fn decode_d_parameter(
-    node_version: NodeVersion,
-    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
-    result: &[u8],
-) -> Result<DParameter, SubxtNodeError> {
-    use NodeVersion::*;
-    match node_version {
-        V0_22 => v0_22_0::decode_d_parameter(client, result),
-        V1_0 => v1_0_300::decode_d_parameter(client, result),
-        V2_0 => v2_0_0::decode_d_parameter(client, result),
-        V2_1 => v2_1_100::decode_d_parameter(client, result),
-        V3_0 => v3_0_0::decode_d_parameter(client, result),
-    }
-}
-
 /// Fetch genesis cNight registrations from pallet storage.
 /// At genesis, Substrate does not emit events (Parity PR #5463), so we query
 /// the cNightObservation.Mappings storage directly at block 0.
@@ -310,22 +293,6 @@ pub async fn get_terms_and_conditions(
         V2_0 => v2_0_0::get_terms_and_conditions(block).await,
         V2_1 => v2_1_100::get_terms_and_conditions(block).await,
         V3_0 => v3_0_0::get_terms_and_conditions(block).await,
-    }
-}
-
-/// Decode the serialized result of the `get_terms_and_conditions` runtime API call.
-pub fn decode_terms_and_conditions(
-    node_version: NodeVersion,
-    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
-    result: &[u8],
-) -> Result<Option<TermsAndConditions>, SubxtNodeError> {
-    use NodeVersion::*;
-    match node_version {
-        V0_22 => v0_22_0::decode_terms_and_conditions(client, result),
-        V1_0 => v1_0_300::decode_terms_and_conditions(client, result),
-        V2_0 => v2_0_0::decode_terms_and_conditions(client, result),
-        V2_1 => v2_1_100::decode_terms_and_conditions(client, result),
-        V3_0 => v3_0_0::decode_terms_and_conditions(client, result),
     }
 }
 
@@ -473,26 +440,6 @@ fn unaccounted(block: BlockRef, extrinsics: BTreeMap<ExtrinsicIndex, Transaction
                 format_args!("Midnight extrinsic {index} has no outcome"),
             )
         });
-}
-
-/// Decode a runtime API call's serialized result against the client's metadata.
-fn decode_call_result<P: Payload, C: OfflineClientAtBlockT<SubstrateConfig>>(
-    client: &AtBlock<C>,
-    payload: &P,
-    mut result: &[u8],
-) -> Result<P::ReturnType, BoxError> {
-    let metadata = client.metadata_ref();
-    let value = frame_decode::runtime_apis::decode_runtime_api_response(
-        payload.trait_name(),
-        payload.method_name(),
-        &mut result,
-        metadata,
-        metadata.types(),
-        P::ReturnType::into_visitor(),
-    )
-    .map_err(|error| format!("{error:?}"))?;
-
-    Ok(value)
 }
 
 /// Decode a serialized storage value of the given storage entry against the client's metadata.

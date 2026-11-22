@@ -46,12 +46,6 @@ use subxt::ArcMetadata;
 #[cfg(test)]
 mod tests;
 
-/// The runtime API function returning the D-Parameter.
-pub(super) const D_PARAMETER_FUNCTION: &str = "SystemParametersApi_get_d_parameter";
-/// The runtime API function returning the terms and conditions.
-pub(super) const TERMS_AND_CONDITIONS_FUNCTION: &str =
-    "SystemParametersApi_get_terms_and_conditions";
-
 impl<T: Transport> Producer<T> {
     /// Resolve and source a planned chunk.
     pub(super) fn source_planned(
