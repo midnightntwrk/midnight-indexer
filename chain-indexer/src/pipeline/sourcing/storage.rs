@@ -25,6 +25,8 @@ use indexer_common::domain::{BlockHash, ByteVec};
 use parity_scale_codec::Encode;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::time::timeout;
 
 /// One result of an `archive_v1_storage` query.
 #[derive(Debug)]
@@ -49,12 +51,23 @@ enum StorageEvent {
     StorageDone,
 }
 
-/// Run an `archive_v1_storage` query at the given block and collect its results.
+/// The longest wait for a storage query's next event: jsonrpsee's default request timeout, which
+/// bounds every other call to the node.
+const STORAGE_EVENT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Run an `archive_v1_storage` query at the given block and collect its results, failing if the
+/// node stays silent for [STORAGE_EVENT_TIMEOUT] or, without a descendants query, returns more
+/// results than items queried.
 pub(super) async fn query_storage<T: Transport>(
     rpc: &NodeRpc<T>,
     hash: BlockHash,
     items: Vec<Value>,
 ) -> Result<Vec<StorageItem>, Error> {
+    // Each item but a descendants query has at most one result.
+    let most = items
+        .iter()
+        .all(|item| item["type"] != "descendantsValues")
+        .then_some(items.len());
     let Subscription {
         mut notifications, ..
     } = rpc
@@ -67,9 +80,12 @@ pub(super) async fn query_storage<T: Transport>(
 
     let mut items = vec![];
     loop {
-        let event = notifications
-            .next()
+        let event = timeout(STORAGE_EVENT_TIMEOUT, notifications.next())
             .await
+            .map_err(|_| Error::Storage {
+                hash,
+                error: format!("no event within {STORAGE_EVENT_TIMEOUT:?}"),
+            })?
             .ok_or_else(|| Error::Storage {
                 hash,
                 error: "subscription ended before storageDone".to_owned(),
@@ -116,6 +132,12 @@ pub(super) async fn query_storage<T: Transport>(
                     bytes as u64,
                 );
 
+                if most.is_some_and(|most| items.len() == most) {
+                    return Err(Error::Storage {
+                        hash,
+                        error: "more results than items queried".to_owned(),
+                    });
+                }
                 items.push(StorageItem {
                     key,
                     value,
@@ -268,6 +290,34 @@ mod tests {
 
         assert!(
             matches!(error, Error::Storage { ref error, .. } if error.contains("before storageDone"))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_storage_query_fails() {
+        // Neither results nor storageDone, the subscription open.
+        let node = FakeNode::new(|_| Ok(Value::Null)).with_subscriptions(vec![vec![]]);
+
+        let error = query_storage(&node_rpc(node), ByteArray([1; 32]), vec![])
+            .await
+            .expect_err("the query fails");
+
+        assert!(matches!(error, Error::Storage { ref error, .. } if error.starts_with("no event")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn storage_results_beyond_the_items_fail() {
+        let result = || json!({ "event": "storage", "key": "0x01", "value": "0x02" });
+        let node =
+            FakeNode::new(|_| Ok(Value::Null)).with_subscriptions(vec![vec![result(), result()]]);
+        let items = vec![json!({ "key": "0x01", "type": "value" })];
+
+        let error = query_storage(&node_rpc(node), ByteArray([1; 32]), items)
+            .await
+            .expect_err("the query fails");
+
+        assert!(
+            matches!(error, Error::Storage { ref error, .. } if error == "more results than items queried")
         );
     }
 
