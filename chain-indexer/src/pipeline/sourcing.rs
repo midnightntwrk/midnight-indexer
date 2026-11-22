@@ -351,11 +351,11 @@ impl<T: Transport> Source<T> {
         watch::Receiver<Option<Finalized>>,
     ) {
         let (finalized_tx, finalized_rx) = watch::channel(None);
-        let follow = task::spawn({
+        let follow = AbortOnDrop(task::spawn({
             let rpc = self.rpc.clone();
             let recovery_timeout = self.config.recovery_timeout;
             async move { follow_finalized(&rpc, recovery_timeout, &finalized_tx).await }
-        });
+        }));
 
         let (chunk_tx, mut chunk_rx) = mpsc::channel(self.config.chunks_ahead.get());
         let producer = Producer {
@@ -369,7 +369,7 @@ impl<T: Transport> Source<T> {
         };
         // Aborted when the stream is dropped, polled or not.
         let mut producer = AbortOnDrop(task::spawn(async move {
-            let _follow = AbortOnDrop(follow);
+            let _follow = follow;
             producer.produce().await
         }));
 
