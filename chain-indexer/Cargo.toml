@@ -37,7 +37,7 @@ serde              = { workspace = true, features = [ "derive" ] }
 serde_json         = { workspace = true }
 sha2               = { workspace = true }
 sqlx               = { workspace = true, features = [ "time" ] }
-subxt              = { workspace = true }
+subxt              = { workspace = true, features = [ "native" ] }
 thiserror          = { workspace = true }
 tokio              = { workspace = true, features = [ "macros", "rt-multi-thread", "sync", "time", "signal" ] }
 trait-variant      = { workspace = true }
@@ -87,7 +87,7 @@ required-features = [ "standalone" ]
 anyhow             = { workspace = true }
 itertools          = { workspace = true }
 parity-scale-codec = { workspace = true }
-subxt              = { workspace = true }
+subxt              = { workspace = true, features = [ "native" ] }
 
 [features]
 cloud      = [ "indexer-common/cloud" ]
