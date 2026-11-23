@@ -96,12 +96,7 @@ async fn record_decode_fixtures() {
     })
     .await
     .expect("node adapter connects");
-    let genesis_hash = resolve(&rpc, 0..=0)
-        .await
-        .expect("genesis resolves")
-        .pop()
-        .flatten()
-        .expect("genesis hash");
+    let genesis_hash = resolve(&rpc, 0..=0).await.expect("genesis resolves")[0];
 
     fs::create_dir_all(fixtures_dir().join("metadata")).expect("fixtures dir");
 
@@ -112,12 +107,10 @@ async fn record_decode_fixtures() {
         let (parent, hash) = if height == 0 {
             (None, genesis_hash)
         } else {
-            let mut hashes = resolve(&rpc, height - 1..=height)
+            let hashes = resolve(&rpc, height - 1..=height)
                 .await
-                .expect("hashes resolve")
-                .into_iter();
-            let parent = hashes.next().flatten().expect("parent hash");
-            (Some(parent), hashes.next().flatten().expect("hash"))
+                .expect("hashes resolve");
+            (Some(hashes[0]), hashes[1])
         };
 
         let sourced = sourcing::source(&rpc, &metadata, height, &[hash], parent, true)

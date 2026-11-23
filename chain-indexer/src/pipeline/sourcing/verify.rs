@@ -52,8 +52,7 @@ impl<T: Transport> Producer<T> {
             chunk
         } else {
             // Re-source the held blocks and this chunk from hashes walked down parent links: near
-            // the tip from the finalized tip, within the margin; deep from the chunk's last block,
-            // which was resolved from the canonical blocks above it.
+            // the tip from the finalized tip, within the margin; deep from the chunk's last block.
             let held_start = progress.held.first().map(Block::height);
             let heights =
                 held_start.unwrap_or(*planned.spec.heights.start())..=*planned.spec.heights.end();

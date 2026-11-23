@@ -17,109 +17,46 @@ use crate::{
     infra::subxt_node::rpc::{self, Batch, NodeRpc, Transport, method},
     pipeline::{
         metric::{self, Timer},
-        sourcing::{Error, block_hash_of, header},
+        sourcing::{Error, block_hash_of},
     },
 };
 use indexer_common::domain::{BlockHash, BlockNumber};
 use std::ops::RangeInclusive;
 
-/// The Resolve stage: the hash of the block at each height, `None` where the node reports no block
-/// or several.
+/// The Resolve stage: the hash of the finalized block at each height. A height at which the node
+/// reports no block, or several, fails.
 pub async fn resolve<T: Transport>(
     rpc: &NodeRpc<T>,
     heights: RangeInclusive<BlockNumber>,
-) -> Result<Vec<Option<BlockHash>>, Error> {
-    let hashes = resolve_all(rpc, heights).await?;
-
-    Ok(hashes
-        .into_iter()
-        .map(|hashes| match hashes.as_slice() {
-            [hash] => Some(*hash),
-            _ => None,
-        })
-        .collect())
-}
-
-/// The canonical hash at each height. A height with several blocks, such as fork siblings a node
-/// keeps, takes the parent of the canonical block above it, resolved further up past the last
-/// height. A height without a block fails.
-pub(super) async fn canonical<T: Transport>(
-    rpc: &NodeRpc<T>,
-    heights: RangeInclusive<BlockNumber>,
 ) -> Result<Vec<BlockHash>, Error> {
-    let start = *heights.start();
-    let mut hashes = resolve_all(rpc, heights).await?;
-
-    let mut child = None;
-    for (index, candidates) in hashes.iter_mut().enumerate().rev() {
-        let height = start + index as BlockNumber;
-        let hash = match candidates.as_slice() {
-            [] => return Err(Error::Unresolved(height)),
-            [hash] => *hash,
-            _ => {
-                let child = match child {
-                    Some(child) => child,
-                    None => canonical_at(rpc, height + 1).await?,
-                };
-                header(rpc, child).await?.parent_hash.0.into()
-            }
-        };
-        *candidates = vec![hash];
-        child = Some(hash);
-    }
-
-    Ok(hashes.into_iter().flatten().collect())
-}
-
-/// The canonical hash at `height`: its only block, else the parent of the canonical block above,
-/// resolving up to the first height with a single block.
-async fn canonical_at<T: Transport>(
-    rpc: &NodeRpc<T>,
-    height: BlockNumber,
-) -> Result<BlockHash, Error> {
-    let mut above = height;
-    let mut hash = loop {
-        let candidates = resolve_all(rpc, above..=above)
-            .await?
-            .pop()
-            .expect("one result per height");
-        match candidates.as_slice() {
-            [] => return Err(Error::Unresolved(above)),
-            [hash] => break *hash,
-            _ => above += 1,
-        }
-    };
-    for _ in height..above {
-        hash = header(rpc, hash).await?.parent_hash.0.into();
-    }
-
-    Ok(hash)
-}
-
-/// Every block hash the node reports at each height.
-async fn resolve_all<T: Transport>(
-    rpc: &NodeRpc<T>,
-    heights: RangeInclusive<BlockNumber>,
-) -> Result<Vec<Vec<BlockHash>>, Error> {
+    use Error::*;
     let _timer = Timer::start(metric::RESOLVE_DURATION);
+    let start = *heights.start();
     let batch = heights.fold(Batch::default(), Batch::hash_by_height);
 
     rpc.batch(batch)
         .await?
         .into_iter()
-        .map(|hashes| {
+        .zip(start..)
+        .map(|(hashes, height)| {
             let hashes = hashes.map_err(|source| rpc::Error::Call {
                 method: method::ARCHIVE_HASH_BY_HEIGHT,
                 source,
             })?;
-            let hashes = serde_json::from_value::<Vec<String>>(hashes).map_err(|source| {
-                rpc::Error::Decode {
+            let hashes = serde_json::from_value::<Vec<String>>(hashes)
+                .map_err(|source| rpc::Error::Decode {
                     method: method::ARCHIVE_HASH_BY_HEIGHT,
                     source,
-                }
-            })?;
+                })?
+                .into_iter()
+                .map(block_hash_of)
+                .collect::<Result<Vec<_>, _>>()?;
 
-            hashes.into_iter().map(block_hash_of).collect()
+            // Per the archive_v1_hashByHeight spec, a finalized height has exactly one block.
+            match *hashes {
+                [hash] => Ok(hash),
+                _ => Err(Unresolved { hashes, height }),
+            }
         })
         .collect()
 }
@@ -127,8 +64,9 @@ async fn resolve_all<T: Transport>(
 #[cfg(test)]
 mod tests {
     use crate::pipeline::sourcing::{
+        Error::*,
         resolve,
-        tests::chain::{Chain, hash, node_rpc},
+        tests::chain::{Chain, hashes, node_rpc},
     };
     use std::sync::Arc;
 
@@ -137,13 +75,29 @@ mod tests {
         let (_, node) = Chain::default().node();
         let rpc = node_rpc(Arc::new(node), 64, 4);
 
-        let resolved = resolve(&rpc, 999_998..=1_000_001)
+        let resolved = resolve(&rpc, 999_998..=999_999)
             .await
             .expect("hashes resolve");
 
-        assert_eq!(
-            resolved,
-            vec![Some(hash(999_998)), Some(hash(999_999)), None, None]
-        );
+        assert_eq!(resolved, hashes(999_998..=999_999));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn height_without_one_block_is_unresolved() {
+        // The node reports no block at 1_000_000 and two at 1_000_001.
+        let (_, node) = Chain::default().node();
+        let rpc = node_rpc(Arc::new(node), 64, 4);
+
+        for (unresolved, count) in [(1_000_000, 0), (1_000_001, 2)] {
+            let error = resolve(&rpc, unresolved..=unresolved)
+                .await
+                .expect_err("a height without one block fails");
+
+            assert!(
+                matches!(&error, Unresolved { hashes, height }
+                    if hashes.len() == count && *height == unresolved),
+                "{error:?}"
+            );
+        }
     }
 }

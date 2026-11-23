@@ -26,7 +26,7 @@ use crate::{
             chunk::Planned,
             decode_header, header, header_bytes,
             metadata::MetadataCache,
-            resolve::canonical,
+            resolve::resolve,
             storage::{
                 authority_set_hashes, authority_set_items, authority_set_of, block_storage_items,
                 d_parameter_of, events_of, parent_storage_items, query_storage, state_key_of,
@@ -64,12 +64,12 @@ impl<T: Transport> Producer<T> {
                     // Below the finalized window, as when catching up: resolve the heights.
                     None => match planned.parent {
                         // Genesis has no parent.
-                        None if start == 0 => Ok((None, canonical(&rpc, 0..=end).await?)),
+                        None if start == 0 => Ok((None, resolve(&rpc, 0..=end).await?)),
                         // A known parent: resolve the heights only.
-                        Some(parent) => Ok((Some(parent), canonical(&rpc, start..=end).await?)),
+                        Some(parent) => Ok((Some(parent), resolve(&rpc, start..=end).await?)),
                         // Resolve the parent together with the heights.
                         None => {
-                            let mut hashes = canonical(&rpc, start - 1..=end).await?;
+                            let mut hashes = resolve(&rpc, start - 1..=end).await?;
                             let parent = hashes.remove(0);
                             Ok((Some(parent), hashes))
                         }
@@ -109,7 +109,7 @@ impl<T: Transport> Producer<T> {
                 }
                 // A near height without a block yet: leave the chunk empty, so that Verify walks
                 // the parent links from the finalized tip.
-                Err(Error::Unresolved(_)) if planned.spec.near => vec![],
+                Err(Error::Unresolved { .. }) if planned.spec.near => vec![],
                 Err(error) => return Err(error),
             };
 

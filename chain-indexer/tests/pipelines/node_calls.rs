@@ -112,10 +112,7 @@ async fn node_calls() {
     let started = Instant::now();
     let hashes = resolve(rpc, from..=from + count * kinds.len() as BlockNumber - 1)
         .await
-        .expect("hashes resolve")
-        .into_iter()
-        .map(|hash| hash.expect("one block per height"))
-        .collect::<Vec<_>>();
+        .expect("one block per height");
     println!(
         "| archive_v1_hashByHeight | {from}.. | {:.0} |",
         hashes.len() as f64 / started.elapsed().as_secs_f64()

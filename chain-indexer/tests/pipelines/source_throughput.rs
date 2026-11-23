@@ -170,10 +170,7 @@ async fn source_throughput() {
         from => {
             let hash = resolve(source.rpc(), from - 1..=from - 1)
                 .await
-                .expect("hash resolves")
-                .pop()
-                .flatten()
-                .expect("one block at the height before SOURCE_FROM");
+                .expect("one block at the height before SOURCE_FROM")[0];
             Some(BlockRef {
                 hash,
                 height: (from - 1).into(),

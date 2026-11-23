@@ -13,7 +13,7 @@
 
 use crate::{
     domain::BlockRef,
-    infra::subxt_node::rpc::{method, testing::FakeNode},
+    infra::subxt_node::rpc::{Call, CallResult, method, testing::FakeNode},
     pipeline::sourcing::{
         Block, Chunk, Error, Failures, Source, call_value,
         tests::chain::{Chain, bytes_of, config, follow, fork, hash, height_of, start},
@@ -22,7 +22,13 @@ use crate::{
 use futures::{StreamExt, TryStreamExt};
 use indexer_common::domain::{BlockNumber, ByteArray, ProtocolVersionError};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 use tokio::time::{sleep, timeout};
 
 pub(crate) mod chain;
@@ -165,29 +171,6 @@ async fn resumed_run_takes_the_indexed_block_as_parent() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_fork_siblings_resolve_by_parent() {
-    // The node reports a fork sibling beside the canonical block mid-chunk, at a chunk's last height
-    // and at the next chunk's first.
-    let (chain, node) = Chain {
-        siblings: vec![105, 109, 110],
-        ..Default::default()
-    }
-    .node();
-    let node = node.with_subscriptions(vec![follow(1_000, 1_000)]);
-    let source = Source::new(Arc::new(node), config(10, 2));
-
-    let blocks = run_to_end(&source, start(99), 130).await;
-
-    assert_canonical(&blocks, 100..=130);
-    // Each sibling takes one or two parent lookups, and nothing is walked or sourced again.
-    assert!(
-        chain.header_calls() <= 40,
-        "{} headers",
-        chain.header_calls()
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn test_anchoring_near_fork_falls_back_to_parent_walk() {
     // A fork sibling resolves mid-chunk within the margin.
     let (chain, node) = Chain {
@@ -312,7 +295,10 @@ fn permanent_errors() {
             height: 1,
             header_height: 2,
         },
-        Unresolved(1),
+        Unresolved {
+            hashes: vec![],
+            height: 1,
+        },
         Unlinked(1),
     ];
 
@@ -378,6 +364,23 @@ async fn dropping_the_stream_unpolled_stops_the_pipeline() {
         calls,
         "no call after the stream is dropped"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unresolved_height_clears_and_the_run_resumes() {
+    // The node twice answers height 110 with no block, then with its block.
+    let (chain, _) = Chain::default().node();
+    let empty = first(2);
+    let node = node_answering(chain, move |call| {
+        (call.method == method::ARCHIVE_HASH_BY_HEIGHT && call.params[0] == 110 && empty())
+            .then(|| Ok(json!([])))
+    })
+    .with_subscriptions(vec![follow(1_000, 1_000)]);
+    let source = Source::new(Arc::new(node), config(10, 2));
+
+    let blocks = run_to_end(&source, start(99), 130).await;
+
+    assert_canonical(&blocks, 100..=130);
 }
 
 #[tokio::test(start_paused = true)]
@@ -447,6 +450,31 @@ fn assert_canonical(blocks: &[Block], expected: std::ops::RangeInclusive<BlockNu
             assert_eq!(*parent, hash(height - 1));
         }
     }
+}
+
+/// True the first `n` times it is called.
+fn first(n: usize) -> impl Fn() -> bool + Send + Sync + 'static {
+    let left = AtomicUsize::new(n);
+    move || {
+        left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            left.checked_sub(1)
+        })
+        .is_ok()
+    }
+}
+
+/// A node answering from `chain`, except where `answer` gives a result.
+fn node_answering(
+    chain: Arc<Chain>,
+    answer: impl Fn(&Call) -> Option<CallResult> + Send + Sync + 'static,
+) -> FakeNode {
+    FakeNode::new({
+        let chain = chain.clone();
+        move |call| answer(call).unwrap_or_else(|| chain.respond(call))
+    })
+    .with_subscribe(move |method, params| {
+        (method == method::ARCHIVE_STORAGE).then(|| chain.storage(params))
+    })
 }
 
 /// Run the pipeline to `end` and collect its blocks.
