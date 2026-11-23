@@ -71,6 +71,8 @@ pub(crate) struct Chain {
     pub(crate) authority_set_reads: Mutex<Vec<BlockNumber>>,
     /// The heights at which terms-and-conditions values were queried.
     pub(crate) terms_and_conditions_reads: Mutex<Vec<BlockNumber>>,
+    /// The block of every storage query.
+    pub(crate) storage_reads: Mutex<Vec<BlockHash>>,
 }
 
 impl Chain {
@@ -139,6 +141,9 @@ impl Chain {
 
     pub(crate) fn storage(&self, params: &[Value]) -> Vec<Value> {
         let block = bytes_of(&params[0]);
+        self.storage_reads
+            .lock()
+            .push(ByteArray(block.clone().try_into().expect("32-byte hash")));
         let n = height_of(&block);
         let system_parameters = self.system_parameters.get(n as usize).copied().unwrap_or(1);
 
@@ -245,7 +250,7 @@ pub(crate) fn follow(tip: BlockNumber, last: BlockNumber) -> Vec<Value> {
         .collect()
 }
 
-fn fork(n: BlockNumber) -> BlockHash {
+pub(crate) fn fork(n: BlockNumber) -> BlockHash {
     let mut hash = hash(n);
     hash.0[31] = FORK;
     hash

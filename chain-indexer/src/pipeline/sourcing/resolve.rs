@@ -17,7 +17,7 @@ use crate::{
     infra::subxt_node::rpc::{self, Batch, NodeRpc, Transport, method},
     pipeline::{
         metric::{self, Timer},
-        sourcing::{Error, block_hash_of, parent_hash},
+        sourcing::{Error, block_hash_of, header},
     },
 };
 use indexer_common::domain::{BlockHash, BlockNumber};
@@ -41,12 +41,11 @@ pub async fn resolve<T: Transport>(
 }
 
 /// The canonical hash at each height. A height with several blocks, such as fork siblings a node
-/// keeps, takes the parent of the canonical block above it: `above` past the last height if given,
-/// else resolved further up. A height without a block fails.
+/// keeps, takes the parent of the canonical block above it, resolved further up past the last
+/// height. A height without a block fails.
 pub(super) async fn canonical<T: Transport>(
     rpc: &NodeRpc<T>,
     heights: RangeInclusive<BlockNumber>,
-    above: Option<BlockHash>,
 ) -> Result<Vec<BlockHash>, Error> {
     let start = *heights.start();
     let mut hashes = resolve_all(rpc, heights).await?;
@@ -58,11 +57,11 @@ pub(super) async fn canonical<T: Transport>(
             [] => return Err(Error::Unresolved(height)),
             [hash] => *hash,
             _ => {
-                let child = match (child, above) {
-                    (Some(child), _) | (None, Some(child)) => child,
-                    (None, None) => canonical_at(rpc, height + 1).await?,
+                let child = match child {
+                    Some(child) => child,
+                    None => canonical_at(rpc, height + 1).await?,
                 };
-                parent_hash(rpc, child).await?
+                header(rpc, child).await?.parent_hash.0.into()
             }
         };
         *candidates = vec![hash];
@@ -91,7 +90,7 @@ async fn canonical_at<T: Transport>(
         }
     };
     for _ in height..above {
-        hash = parent_hash(rpc, hash).await?;
+        hash = header(rpc, hash).await?.parent_hash.0.into();
     }
 
     Ok(hash)
@@ -127,40 +126,11 @@ async fn resolve_all<T: Transport>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        infra::subxt_node::rpc::method,
-        pipeline::sourcing::{
-            resolve,
-            resolve::canonical,
-            tests::chain::{Chain, hash, node_rpc},
-        },
+    use crate::pipeline::sourcing::{
+        resolve,
+        tests::chain::{Chain, hash, node_rpc},
     };
     use std::sync::Arc;
-
-    #[tokio::test(start_paused = true)]
-    async fn test_canonical_from_above() {
-        // A parent with a fork sibling resolves through the given child, as a near chunk's parent
-        // does through the first hash of the finalized window, without resolving the child's height.
-        let (chain, node) = Chain {
-            siblings: vec![104],
-            ..Default::default()
-        }
-        .node();
-        let rpc = node_rpc(Arc::new(node), 64, 4);
-
-        let parent = canonical(&rpc, 104..=104, Some(hash(105)))
-            .await
-            .expect("parent resolves");
-
-        assert_eq!(parent, vec![hash(104)]);
-        let resolved = chain
-            .calls
-            .lock()
-            .iter()
-            .filter(|call| call.method == method::ARCHIVE_HASH_BY_HEIGHT)
-            .count();
-        assert_eq!(resolved, 1);
-    }
 
     #[tokio::test(start_paused = true)]
     async fn one_block_per_height_resolves() {

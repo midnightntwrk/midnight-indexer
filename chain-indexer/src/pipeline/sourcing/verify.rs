@@ -20,7 +20,8 @@ use crate::{
     pipeline::{
         metric::{self, Timer},
         sourcing::{
-            Block, Chunk, Error, Producer, Progress, chunk::Planned, parent_hash, source::source,
+            Block, Chunk, Error, Producer, Progress, chunk::Planned, header, next_height,
+            source::source,
         },
     },
 };
@@ -37,8 +38,9 @@ impl<T: Transport> Producer<T> {
         planned: Planned,
         chunk: Chunk,
         genesis_hash: Option<BlockHash>,
-        run_start: BlockNumber,
+        start: Option<BlockRef<BlockNumber>>,
     ) -> Result<Chunk, Error> {
+        use Error::*;
         let _timer = Timer::start(metric::VERIFY_DURATION);
         let expected_parent = progress.last_hash();
         let linked = links(&chunk, &planned.spec.heights, expected_parent, genesis_hash);
@@ -53,33 +55,58 @@ impl<T: Transport> Producer<T> {
             // the tip from the finalized tip, within the margin; deep from the chunk's last block,
             // which was resolved from the canonical blocks above it.
             let held_start = progress.held.first().map(Block::height);
-            let start = held_start.unwrap_or(*planned.spec.heights.start());
-            let end = *planned.spec.heights.end();
+            let heights =
+                held_start.unwrap_or(*planned.spec.heights.start())..=*planned.spec.heights.end();
+            // The heights follow the last block emitted, which is their parent.
+            debug_assert_eq!(*heights.start(), next_height(progress.emitted));
             let from = if planned.spec.near {
                 self.finalized
                     .borrow()
                     .as_ref()
                     .map(|finalized| finalized.tip)
-                    .ok_or(Error::FinalizedEnded)?
+                    .ok_or(FinalizedEnded)?
             } else {
-                let last = chunk.last().ok_or(Error::Unlinked(start))?;
+                let last = chunk.last().ok_or(Unlinked(*heights.start()))?;
                 BlockRef {
                     hash: last.hash(),
                     height: last.height(),
                 }
             };
+            // Walking down from below the last height cannot reach the chunk's heights.
+            if from.height < *heights.end() {
+                return Err(Unlinked(*heights.start()));
+            }
             warn!(
-                start,
-                end,
+                start = *heights.start(),
+                end = *heights.end(),
                 from = from.height;
                 "block hashes do not link, walking parent hashes down"
             );
 
             progress.held.clear();
-            let chunk = self.walk_and_source(from, start, end, run_start).await?;
+            let mut hashes = self.walk(from, *heights.start()).await?;
+            // The walk passes the blocks between `from` and the chunk's heights, which are dropped.
+            hashes.truncate((heights.end() - heights.start() + 1) as usize);
             let expected_parent = progress.emitted.map(|emitted| emitted.hash);
-            if !links(&chunk, &(start..=end), expected_parent, genesis_hash) {
-                return Err(Error::Unlinked(start));
+            // The walk links its blocks. Check the lowest links down too, before sourcing them.
+            let linked = match expected_parent {
+                Some(parent) => header(&self.rpc, hashes[0]).await?.parent_hash.0 == parent.0,
+                None => Some(hashes[0]) == genesis_hash,
+            };
+            if !linked {
+                return Err(Unlinked(*heights.start()));
+            }
+            let chunk = source(
+                &self.rpc,
+                &self.metadata,
+                *heights.start(),
+                &hashes,
+                expected_parent,
+                *heights.start() == next_height(start),
+            )
+            .await?;
+            if !links(&chunk, &heights, expected_parent, genesis_hash) {
+                return Err(Unlinked(*heights.start()));
             }
             chunk
         };
@@ -104,51 +131,22 @@ impl<T: Transport> Producer<T> {
         Ok(confirmed)
     }
 
-    /// Source the blocks at heights `start..=end`, with hashes from walking parent hashes down from
-    /// the block `from`, at or above `end`.
-    async fn walk_and_source(
+    /// The hashes of a block and its ancestors down to a given height, lowest first.
+    async fn walk(
         &self,
         from: BlockRef<BlockNumber>,
-        start: BlockNumber,
-        end: BlockNumber,
-        run_start: BlockNumber,
-    ) -> Result<Chunk, Error> {
-        // Walking down from below `end` cannot reach the chunk's heights.
-        if from.height < end {
-            return Err(Error::Unlinked(start));
-        }
-
-        let mut hashes = vec![];
+        to: BlockNumber,
+    ) -> Result<Vec<BlockHash>, Error> {
+        debug_assert!(to <= from.height);
         let mut hash = from.hash;
-        let mut height = from.height;
-        loop {
-            if height <= end {
-                hashes.push(hash);
-            }
-            if height == start || height == 0 {
-                break;
-            }
-
-            hash = parent_hash(&self.rpc, hash).await?;
-            height -= 1;
+        let mut hashes = vec![hash];
+        for _ in 0..from.height - to {
+            hash = header(&self.rpc, hash).await?.parent_hash.0.into();
+            hashes.push(hash);
         }
         hashes.reverse();
 
-        let parent = if start == 0 {
-            None
-        } else {
-            Some(parent_hash(&self.rpc, hashes[0]).await?)
-        };
-
-        source(
-            &self.rpc,
-            &self.metadata,
-            start,
-            &hashes,
-            parent,
-            start == run_start,
-        )
-        .await
+        Ok(hashes)
     }
 }
 

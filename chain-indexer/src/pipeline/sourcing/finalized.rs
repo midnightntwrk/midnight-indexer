@@ -18,7 +18,7 @@ use crate::{
     infra::subxt_node::rpc::{Batch, NodeRpc, Subscription, Transport, method},
     pipeline::{
         metric,
-        sourcing::{Error, Finalized, block_hash_of, block_number, decode_header, header_bytes},
+        sourcing::{Error, Finalized, block_hash_of, block_number, header},
     },
 };
 use futures::StreamExt;
@@ -114,7 +114,9 @@ async fn follow_once<T: Transport>(
                 unpin(rpc, &id, &hashes).await;
 
                 if let Some(&hash) = hashes.last() {
-                    let height = header_height(rpc, hash).await?;
+                    // The event carries hashes only. The tip's height comes from its header, and
+                    // later events count on from it.
+                    let height = block_number(header(rpc, hash).await?.number)?;
                     let finalized_tip = finalized_window(&hashes, height)?;
                     tip = Some(finalized_tip);
                     publish(finalized, hashes, finalized_tip);
@@ -208,18 +210,6 @@ async fn unpin<T: Transport>(rpc: &NodeRpc<T>, subscription: &Value, hashes: &[B
         Ok(None) => {}
         Err(error) => debug!(error:%; "cannot unpin blocks"),
     }
-}
-
-/// The height of the given block, from its header.
-async fn header_height<T: Transport>(
-    rpc: &NodeRpc<T>,
-    hash: BlockHash,
-) -> Result<BlockNumber, Error> {
-    let batch = Batch::default().header(hash);
-    let header = rpc.batch(batch).await?.pop().expect("one result per call");
-    let header = header_bytes(header, hash)?;
-
-    block_number(decode_header(&header, hash)?.number)
 }
 
 fn block_hashes(hashes: Vec<String>) -> Result<Vec<BlockHash>, Error> {

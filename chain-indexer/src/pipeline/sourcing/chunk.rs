@@ -16,7 +16,7 @@
 use crate::{
     domain::BlockRef,
     infra::subxt_node::rpc::Transport,
-    pipeline::sourcing::{Finalized, Producer},
+    pipeline::sourcing::{Finalized, Producer, next_height},
 };
 use indexer_common::domain::{BlockHash, BlockNumber};
 use std::{num::NonZeroUsize, ops::RangeInclusive};
@@ -72,29 +72,38 @@ pub(super) struct Planned {
     pub(super) spec: ChunkSpec,
     pub(super) anchor: Option<BlockRef<BlockNumber>>,
     pub(super) first_of_run: bool,
+    /// The parent of the chunk's first block, if known.
+    pub(super) parent: Option<BlockHash>,
 }
 
 impl<T: Transport> Producer<T> {
-    /// The next chunk from height `next`, if the finalized tip has reached it.
-    pub(super) fn plan(&self, next: BlockNumber, run_start: BlockNumber) -> Option<Planned> {
+    /// The chunk from `height` once finalized. Returns nothing if the chain is not finalized up to
+    /// `height` yet. Without `start`, the run begins at genesis.
+    pub(super) fn plan(
+        &self,
+        height: BlockNumber,
+        start: Option<BlockRef<BlockNumber>>,
+    ) -> Option<Planned> {
         let finalized = self.finalized.borrow();
         let finalized = finalized.as_ref()?;
-        let mut spec = next_chunk(next, finalized, self.config.chunk_size)?;
+        let mut spec = next_chunk(height, finalized, self.config.chunk_size)?;
         if let Some(end) = self.end {
             let chunk_end = (*spec.heights.end()).min(end);
             spec.heights = *spec.heights.start()..=chunk_end;
             if let Some(hashes) = spec.hashes.as_mut() {
-                hashes.truncate((chunk_end - next + 1) as usize);
+                hashes.truncate((chunk_end - height + 1) as usize);
             }
         }
 
         let anchor =
             (spec.near && *spec.heights.end() == finalized.tip.height).then_some(finalized.tip);
+        let first_of_run = height == next_height(start);
 
         Some(Planned {
             spec,
             anchor,
-            first_of_run: next == run_start,
+            first_of_run,
+            parent: start.filter(|_| first_of_run).map(|block| block.hash),
         })
     }
 }

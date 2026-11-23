@@ -16,7 +16,7 @@ use crate::{
     infra::subxt_node::rpc::{method, testing::FakeNode},
     pipeline::sourcing::{
         Block, Chunk, Error, Failures, Source, call_value,
-        tests::chain::{Chain, bytes_of, config, follow, hash, height_of, start},
+        tests::chain::{Chain, bytes_of, config, follow, fork, hash, height_of, start},
     },
 };
 use futures::{StreamExt, TryStreamExt};
@@ -141,6 +141,27 @@ async fn panic_while_sourcing_is_raised_in_the_stream() {
     let source = Source::new(Arc::new(node), config(10, 2));
 
     run_to_end(&source, start(99), 130).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn resumed_run_takes_the_indexed_block_as_parent() {
+    // Block 99 is indexed as finalized. A node's lookup by height answers with a fork block at 99,
+    // which the run must not use: block 100's parent state comes from the indexed block 99.
+    let (chain, node) = Chain {
+        forks: vec![99],
+        ..Default::default()
+    }
+    .node();
+    let node = node.with_subscriptions(vec![follow(1_000, 1_000)]);
+    let source = Source::new(Arc::new(node), config(10, 2));
+
+    let blocks = run_to_end(&source, start(99), 109).await;
+    assert_canonical(&blocks, 100..=109);
+
+    // At height 99, only block 100's parent state is read: from block 99, never from the fork.
+    let storage_reads = chain.storage_reads.lock();
+    assert!(storage_reads.contains(&hash(99)));
+    assert!(!storage_reads.contains(&fork(99)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -412,14 +433,14 @@ fn failures_in_a_row_at_a_height() {
 }
 
 /// The heights and hashes of the blocks, and whether each block's parent is its predecessor.
-fn assert_canonical(blocks: &[Block], heights: std::ops::RangeInclusive<BlockNumber>) {
+fn assert_canonical(blocks: &[Block], expected: std::ops::RangeInclusive<BlockNumber>) {
     assert_eq!(
         blocks.iter().map(Block::height).collect::<Vec<_>>(),
-        heights.clone().collect::<Vec<_>>()
+        expected.clone().collect::<Vec<_>>()
     );
     assert_eq!(
         blocks.iter().map(Block::hash).collect::<Vec<_>>(),
-        heights.map(hash).collect::<Vec<_>>()
+        expected.map(hash).collect::<Vec<_>>()
     );
     for block in blocks {
         if let Block::Block { height, parent, .. } = block {

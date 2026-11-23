@@ -24,7 +24,7 @@ use crate::{
             self, AURA_AUTHORITIES, BABE_AUTHORITIES, CNIGHT_MAPPINGS_ITEMS, Chunk, Error,
             Producer, TERMS_AND_CONDITIONS, block_number,
             chunk::Planned,
-            decode_header, header_bytes,
+            decode_header, header, header_bytes,
             metadata::MetadataCache,
             resolve::canonical,
             storage::{
@@ -61,17 +61,30 @@ impl<T: Transport> Producer<T> {
 
             let resolved = async {
                 match &planned.spec.hashes {
-                    Some(hashes) if start == 0 => Ok((None, hashes.clone())),
+                    // Below the finalized window, as when catching up: resolve the heights.
+                    None => match planned.parent {
+                        // Genesis has no parent.
+                        None if start == 0 => Ok((None, canonical(&rpc, 0..=end).await?)),
+                        // A known parent: resolve the heights only.
+                        Some(parent) => Ok((Some(parent), canonical(&rpc, start..=end).await?)),
+                        // Resolve the parent together with the heights.
+                        None => {
+                            let mut hashes = canonical(&rpc, start - 1..=end).await?;
+                            let parent = hashes.remove(0);
+                            Ok((Some(parent), hashes))
+                        }
+                    },
+                    // Within the finalized window, as when following the tip: the hashes are known.
                     Some(hashes) => {
-                        let parent =
-                            canonical(&rpc, start - 1..=start - 1, hashes.first().copied()).await?;
-                        Ok((parent.first().copied(), hashes.clone()))
-                    }
-                    None if start == 0 => Ok((None, canonical(&rpc, 0..=end, None).await?)),
-                    None => {
-                        let mut hashes = canonical(&rpc, start - 1..=end, None).await?;
-                        let parent = hashes.remove(0);
-                        Ok((Some(parent), hashes))
+                        let parent = match planned.parent {
+                            // Genesis has no parent.
+                            None if start == 0 => None,
+                            // A known parent: nothing to resolve.
+                            Some(parent) => Some(parent),
+                            // The parent of the first hash.
+                            None => Some(header(&rpc, hashes[0]).await?.parent_hash.0.into()),
+                        };
+                        Ok((parent, hashes.clone()))
                     }
                 }
             };

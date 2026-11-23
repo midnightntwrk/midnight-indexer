@@ -37,7 +37,8 @@ impl<T: Transport> Producer<T> {
         // A closed channel means the stream is gone; the task is about to be aborted.
         let _timer = Timer::start(metric::EMIT_DURATION);
         let _ = self.chunks.send(Ok(chunk)).await;
-        gauge!(metric::EMITTED_HEIGHT).set(progress.next_height().saturating_sub(1) as f64);
+        gauge!(metric::EMITTED_HEIGHT)
+            .set(progress.emitted.map_or(0, |emitted| emitted.height) as f64);
         gauge!(metric::BUFFERED_CHUNK_COUNT)
             .set((self.chunks.max_capacity() - self.chunks.capacity()) as f64);
     }

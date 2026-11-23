@@ -436,11 +436,6 @@ impl Progress {
             .map(Block::hash)
             .or(self.emitted.map(|emitted| emitted.hash))
     }
-
-    /// The height of the first block not yet emitted.
-    fn next_height(&self) -> BlockNumber {
-        self.emitted.map(|emitted| emitted.height + 1).unwrap_or(0)
-    }
 }
 
 /// Sourcing failures in a row at the same height.
@@ -497,7 +492,7 @@ impl<T: Transport> Producer<T> {
                 Err(error) => {
                     // Failures in a row at the same height back off further, and every
                     // reconnect_max_attempts of them is an error.
-                    let height = progress.next_height();
+                    let height = next_height(progress.emitted);
                     let in_a_row = failures.record(height);
                     counter!(metric::SOURCE_ERROR_COUNT).increment(1);
                     let policy = self.config.reconnect_policy;
@@ -522,8 +517,8 @@ impl<T: Transport> Producer<T> {
 
     async fn produce_until_error(&mut self, progress: &mut Progress) -> Result<(), Error> {
         let genesis_hash = self.genesis_hash().await?;
-        let run_start = progress.next_height();
-        let mut next = run_start;
+        let start = progress.emitted;
+        let mut next = next_height(start);
         let mut in_progress = FuturesOrdered::new();
 
         loop {
@@ -536,7 +531,7 @@ impl<T: Transport> Producer<T> {
             // Plan as many chunks as allowed and possible.
             while in_progress.len() < self.config.chunks_ahead.get()
                 && self.end.is_none_or(|end| next <= end)
-                && let Some(planned) = self.plan(next, run_start)
+                && let Some(planned) = self.plan(next, start)
             {
                 next = planned.spec.heights.end() + 1;
                 gauge!(metric::PLANNED_HEIGHT).set((next - 1) as f64);
@@ -554,7 +549,7 @@ impl<T: Transport> Producer<T> {
                         Err(_) => return Ok(()),
                     };
                     let confirmed = self
-                        .verify(progress, planned, chunk, genesis_hash, run_start)
+                        .verify(progress, planned, chunk, genesis_hash, start)
                         .await?;
                     self.emit(progress, confirmed).await;
                 }
@@ -610,13 +605,21 @@ fn decode_header(header: &[u8], hash: BlockHash) -> Result<SubstrateHeader<H256>
         .map_err(|error| Error::Header(hash, error.into()))
 }
 
-/// The parent hash of the given block, from its header.
-async fn parent_hash<T: Transport>(rpc: &NodeRpc<T>, hash: BlockHash) -> Result<BlockHash, Error> {
+/// The header of the given block.
+async fn header<T: Transport>(
+    rpc: &NodeRpc<T>,
+    hash: BlockHash,
+) -> Result<SubstrateHeader<H256>, Error> {
     let batch = Batch::default().header(hash);
     let header = rpc.batch(batch).await?.pop().expect("one result per call");
     let header = header_bytes(header, hash)?;
 
-    Ok(ByteArray(decode_header(&header, hash)?.parent_hash.0))
+    decode_header(&header, hash)
+}
+
+/// The height of the block after `block`, or of genesis if none.
+fn next_height(block: Option<BlockRef<BlockNumber>>) -> BlockNumber {
+    block.map_or(0, |block| block.height + 1)
 }
 
 /// A header's block number as the runtime's [BlockNumber].
