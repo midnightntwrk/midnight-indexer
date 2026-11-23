@@ -20,24 +20,59 @@ use crate::{
         sourcing::{Error, block_hash_of},
     },
 };
+use futures::future::try_join_all;
 use indexer_common::domain::{BlockHash, BlockNumber};
 use std::ops::RangeInclusive;
 
 /// The Resolve stage: the hash of the finalized block at each height. A height at which the node
-/// reports no block, or several, fails.
+/// reports no block, or several, fails, as does a height the node has not finalized.
 pub async fn resolve<T: Transport>(
     rpc: &NodeRpc<T>,
     heights: RangeInclusive<BlockNumber>,
 ) -> Result<Vec<BlockHash>, Error> {
-    use Error::*;
     let _timer = Timer::start(metric::RESOLVE_DURATION);
-    let start = *heights.start();
-    let batch = heights.fold(Batch::default(), Batch::hash_by_height);
+    // Each request carries the node's finalized height besides its heights.
+    let per_request = (rpc.batch_size().get() - 1).max(1);
+    let (start, end) = heights.into_inner();
+    let requests = (start..=end)
+        .step_by(per_request)
+        .map(|from| from..=end.min(from + per_request as BlockNumber - 1))
+        .map(|heights| resolve_finalized_hashes(rpc, heights));
+    let hashes = try_join_all(requests).await?;
 
-    rpc.batch(batch)
-        .await?
-        .into_iter()
-        .zip(start..)
+    Ok(hashes.into_iter().flatten().collect())
+}
+
+/// The hashes at the given heights, asked with the node's finalized height so that the answers are
+/// checked against the finality of the node that gave them. Both go in one request, except at a
+/// batch size of 1.
+async fn resolve_finalized_hashes<T: Transport>(
+    rpc: &NodeRpc<T>,
+    heights: RangeInclusive<BlockNumber>,
+) -> Result<Vec<BlockHash>, Error> {
+    use Error::{FinalityLagged, Unresolved};
+    let height = *heights.end();
+    let batch = heights
+        .clone()
+        .fold(Batch::default().finalized_height(), Batch::hash_by_height);
+    let mut results = rpc.batch(batch).await?.into_iter();
+
+    let finalized = results.next().expect("one result per call");
+    let finalized = finalized.map_err(|source| rpc::Error::Call {
+        method: method::ARCHIVE_FINALIZED_HEIGHT,
+        source,
+    })?;
+    let finalized =
+        serde_json::from_value::<BlockNumber>(finalized).map_err(|source| rpc::Error::Decode {
+            method: method::ARCHIVE_FINALIZED_HEIGHT,
+            source,
+        })?;
+    if finalized < height {
+        return Err(FinalityLagged { height, finalized });
+    }
+
+    results
+        .zip(heights)
         .map(|(hashes, height)| {
             let hashes = hashes.map_err(|source| rpc::Error::Call {
                 method: method::ARCHIVE_HASH_BY_HEIGHT,
@@ -63,12 +98,16 @@ pub async fn resolve<T: Transport>(
 
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::sourcing::{
-        Error::*,
-        resolve,
-        tests::chain::{Chain, hashes, node_rpc},
+    use crate::{
+        infra::subxt_node::rpc::method,
+        pipeline::sourcing::{
+            Error::*,
+            resolve,
+            tests::chain::{Chain, hashes, node_rpc},
+        },
     };
-    use std::sync::Arc;
+    use parking_lot::Mutex;
+    use std::{sync::Arc, time::Duration};
 
     #[tokio::test(start_paused = true)]
     async fn one_block_per_height_resolves() {
@@ -99,5 +138,67 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_request_leads_with_the_finalized_height() {
+        // At a batch size of 4, eleven heights go in four requests of up to three.
+        let requests = Arc::new(Mutex::new(vec![]));
+        let (_, node) = Chain::default().node();
+        let node = node.with_delay_for({
+            let requests = requests.clone();
+            move |calls| {
+                requests
+                    .lock()
+                    .push(calls.iter().map(|call| call.method).collect::<Vec<_>>());
+                Duration::ZERO
+            }
+        });
+        let rpc = node_rpc(Arc::new(node), 4, 4);
+
+        let resolved = resolve(&rpc, 100..=110).await.expect("hashes resolve");
+
+        assert_eq!(resolved, hashes(100..=110));
+        let requests = requests.lock();
+        let mut sizes = requests.iter().map(Vec::len).collect::<Vec<_>>();
+        sizes.sort();
+        assert_eq!(sizes, vec![3, 4, 4, 4]);
+        assert!(
+            requests
+                .iter()
+                .all(|calls| calls[0] == method::ARCHIVE_FINALIZED_HEIGHT),
+            "{requests:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn height_beyond_the_nodes_finality_fails() {
+        // The node has finalized up to 105 only.
+        let (_, node) = Chain {
+            finalized: Some(105),
+            ..Default::default()
+        }
+        .node();
+        let rpc = node_rpc(Arc::new(node), 64, 4);
+
+        assert_eq!(
+            resolve(&rpc, 100..=105)
+                .await
+                .expect("finalized heights resolve"),
+            hashes(100..=105)
+        );
+        let error = resolve(&rpc, 100..=106)
+            .await
+            .expect_err("a height beyond the node's finality fails");
+        assert!(
+            matches!(
+                error,
+                FinalityLagged {
+                    height: 106,
+                    finalized: 105
+                }
+            ),
+            "{error:?}"
+        );
     }
 }

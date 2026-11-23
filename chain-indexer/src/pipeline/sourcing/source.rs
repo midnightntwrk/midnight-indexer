@@ -107,9 +107,6 @@ impl<T: Transport> Producer<T> {
                         chunk => chunk?,
                     }
                 }
-                // A near height without a block yet: leave the chunk empty, so that Verify walks
-                // the parent links from the finalized tip.
-                Err(Error::Unresolved { .. }) if planned.spec.near => vec![],
                 Err(error) => return Err(error),
             };
 

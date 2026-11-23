@@ -61,6 +61,8 @@ pub(crate) struct Chain {
     /// The authority set at each height, as a set number; past the end, each block's own.
     pub(crate) authority_sets: Vec<u8>,
     pub(crate) forks: Vec<BlockNumber>,
+    /// The node's finalized height; every height if none.
+    pub(crate) finalized: Option<BlockNumber>,
     pub(crate) failing: Vec<BlockNumber>,
     pub(crate) stamped_2_1_from: Option<BlockNumber>,
     pub(crate) state_2_1_from: Option<BlockNumber>,
@@ -109,6 +111,9 @@ impl Chain {
                     n if self.forks.contains(&n) => Ok(json!([hex(fork(n))])),
                     n => Ok(json!([hex(hash(n))])),
                 }
+            }
+            method::ARCHIVE_FINALIZED_HEIGHT => {
+                Ok(json!(self.finalized.unwrap_or(BlockNumber::MAX)))
             }
             method::ARCHIVE_GENESIS_HASH => Ok(hex(hash(0))),
             method::ARCHIVE_HEADER => {

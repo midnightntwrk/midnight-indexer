@@ -299,6 +299,10 @@ fn permanent_errors() {
             hashes: vec![],
             height: 1,
         },
+        FinalityLagged {
+            height: 2,
+            finalized: 1,
+        },
         Unlinked(1),
     ];
 
@@ -374,6 +378,22 @@ async fn unresolved_height_clears_and_the_run_resumes() {
     let node = node_answering(chain, move |call| {
         (call.method == method::ARCHIVE_HASH_BY_HEIGHT && call.params[0] == 110 && empty())
             .then(|| Ok(json!([])))
+    })
+    .with_subscriptions(vec![follow(1_000, 1_000)]);
+    let source = Source::new(Arc::new(node), config(10, 2));
+
+    let blocks = run_to_end(&source, start(99), 130).await;
+
+    assert_canonical(&blocks, 100..=130);
+}
+
+#[tokio::test(start_paused = true)]
+async fn lagging_finality_clears_and_the_run_resumes() {
+    // The node's finality lags at 104 for its first three answers, then catches up.
+    let (chain, _) = Chain::default().node();
+    let lagging = first(3);
+    let node = node_answering(chain, move |call| {
+        (call.method == method::ARCHIVE_FINALIZED_HEIGHT && lagging()).then(|| Ok(json!(104)))
     })
     .with_subscriptions(vec![follow(1_000, 1_000)]);
     let source = Source::new(Arc::new(node), config(10, 2));

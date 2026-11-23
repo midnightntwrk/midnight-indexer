@@ -105,7 +105,16 @@ pub const REQUIRED_METHODS: [&str; 10] = [
 pub struct Batch(Vec<Call>);
 
 impl Batch {
-    /// `archive_v1_hashByHeight`: the hashes of the blocks at the given height.
+    /// `archive_v1_finalizedHeight`: the height of the node's latest finalized block.
+    pub fn finalized_height(self) -> Self {
+        self.push(method::ARCHIVE_FINALIZED_HEIGHT, vec![])
+    }
+
+    /// [`archive_v1_hashByHeight`]: the hashes of the blocks at the given height. At or below the
+    /// node's finalized height, that is exactly the finalized block's hash. Above it, it is every
+    /// block the node knows at that height.
+    ///
+    /// [`archive_v1_hashByHeight`]: https://paritytech.github.io/json-rpc-interface-spec/api/archive_v1_hashByHeight.html
     pub fn hash_by_height(self, height: BlockNumber) -> Self {
         self.push(method::ARCHIVE_HASH_BY_HEIGHT, vec![height.into()])
     }
@@ -319,6 +328,11 @@ impl<T: Transport> NodeRpc<T> {
     /// The most calls in flight at once: the batch size times the batches in flight.
     pub(crate) fn max_calls_in_flight(&self) -> usize {
         self.batch_size.get() * self.batches_in_flight.get()
+    }
+
+    /// The most calls sent in one batch.
+    pub(crate) fn batch_size(&self) -> NonZeroUsize {
+        self.batch_size
     }
 
     /// Send the calls in batches of at most the batch size; one [CallResult] per call, in order.
