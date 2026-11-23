@@ -23,7 +23,7 @@ use jsonrpsee::{
         },
         params::{ArrayParams, BatchRequestBuilder},
     },
-    ws_client::{PingConfig, WsClient, WsClientBuilder},
+    ws_client::{PingConfig, RpcService, RpcServiceBuilder, WsClient, WsClientBuilder},
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -93,7 +93,7 @@ pub trait Transport: Send + Sync + 'static {
 pub struct WsTransport {
     url: String,
     headers: HeaderMap,
-    client: RwLock<Arc<WsClient>>,
+    client: RwLock<Arc<WsClient<RpcService>>>,
 }
 
 impl WsTransport {
@@ -112,8 +112,14 @@ impl WsTransport {
         })
     }
 
-    async fn connect(url: &str, headers: &HeaderMap) -> Result<WsClient, TransportError> {
+    async fn connect(
+        url: &str,
+        headers: &HeaderMap,
+    ) -> Result<WsClient<RpcService>, TransportError> {
         WsClientBuilder::default()
+            // No middleware: the default logger serializes every request and response, whatever
+            // the log level.
+            .set_rpc_middleware(RpcServiceBuilder::new())
             .set_headers(headers.to_owned())
             .max_request_size(Self::MAX_MESSAGE_SIZE)
             .max_response_size(Self::MAX_MESSAGE_SIZE)
@@ -123,7 +129,7 @@ impl WsTransport {
             .map_err(|error| TransportError::Disconnected(error.into()))
     }
 
-    async fn client(&self) -> Arc<WsClient> {
+    async fn client(&self) -> Arc<WsClient<RpcService>> {
         self.client.read().await.clone()
     }
 }
