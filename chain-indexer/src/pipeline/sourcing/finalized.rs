@@ -18,7 +18,7 @@ use crate::{
     infra::subxt_node::rpc::{Batch, NodeRpc, Subscription, Transport, method},
     pipeline::{
         metric,
-        sourcing::{Error, Finalized, block_hash_of, block_number, header},
+        sourcing::{Error, block_hash_of, block_number, header},
     },
 };
 use futures::StreamExt;
@@ -38,7 +38,7 @@ use tokio::{
 const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 
 /// The Finalized stage: follow the node's finalized blocks with `chainHead_v1_follow` and publish
-/// each [Finalized] to `finalized`, until it has no receivers. Each reported block is unpinned at
+/// the latest to `finalized`, until it has no receivers. Each reported block is unpinned at
 /// once, and one header per subscription is fetched for the tip's height. The subscription is
 /// renewed on `stop`, when it ends, when silent for `recovery_timeout`, and after any error: at once
 /// if it was silent, or published a finalized block and then stopped, ended or yielded an error;
@@ -47,7 +47,7 @@ const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 pub(super) async fn follow_finalized<T: Transport>(
     rpc: &NodeRpc<T>,
     recovery_timeout: Duration,
-    finalized: &watch::Sender<Option<Finalized>>,
+    finalized: &watch::Sender<Option<BlockRef<BlockNumber>>>,
 ) {
     let mut failures = 0;
     while !finalized.is_closed() {
@@ -73,7 +73,7 @@ pub(super) async fn follow_finalized<T: Transport>(
 async fn follow_once<T: Transport>(
     rpc: &NodeRpc<T>,
     recovery_timeout: Duration,
-    finalized: &watch::Sender<Option<Finalized>>,
+    finalized: &watch::Sender<Option<BlockRef<BlockNumber>>>,
 ) -> Result<bool, Error> {
     let Subscription {
         id,
@@ -119,7 +119,7 @@ async fn follow_once<T: Transport>(
                     let height = block_number(header(rpc, hash).await?.number)?;
                     let finalized_tip = finalized_window(&hashes, height)?;
                     tip = Some(finalized_tip);
-                    publish(finalized, hashes, finalized_tip);
+                    publish(finalized, finalized_tip);
                 }
             }
             NewBlock { block_hash } => unpin(rpc, &id, &[block_hash_of(block_hash)?]).await,
@@ -137,7 +137,7 @@ async fn follow_once<T: Transport>(
                         })?;
                     let finalized_tip = finalized_window(&hashes, height)?;
                     tip = Some(finalized_tip);
-                    publish(finalized, hashes, finalized_tip);
+                    publish(finalized, finalized_tip);
                 }
             }
             Stop => {
@@ -190,14 +190,10 @@ enum FollowEvent {
     Other,
 }
 
-fn publish(
-    finalized: &watch::Sender<Option<Finalized>>,
-    hashes: Vec<BlockHash>,
-    tip: BlockRef<BlockNumber>,
-) {
-    debug!(hash:% = tip.hash, height = tip.height; "block finalized");
-    gauge!(metric::FINALIZED_HEIGHT).set(tip.height as f64);
-    finalized.send_replace(Some(Finalized { hashes, tip }));
+fn publish(finalized: &watch::Sender<Option<BlockRef<BlockNumber>>>, block: BlockRef<BlockNumber>) {
+    debug!(hash:% = block.hash, height = block.height; "block finalized");
+    gauge!(metric::FINALIZED_HEIGHT).set(block.height as f64);
+    finalized.send_replace(Some(block));
 }
 
 /// Unpin the given blocks; a failure only means the node has dropped them already.
@@ -219,9 +215,10 @@ fn block_hashes(hashes: Vec<String>) -> Result<Vec<BlockHash>, Error> {
 #[cfg(test)]
 mod tests {
     use crate::{
+        domain::BlockRef,
         infra::subxt_node::rpc::{Call, NodeRpc, ReconnectPolicy, method, testing::FakeNode},
         pipeline::sourcing::{
-            Error, Finalized,
+            Error,
             finalized::{finalized_window, follow_finalized},
         },
     };
@@ -260,9 +257,8 @@ mod tests {
         let finalized = latest(&mut receiver, 4).await;
         task.abort();
 
-        assert_eq!(finalized.hashes, vec![hash(3), hash(4)]);
-        assert_eq!(finalized.tip.hash, hash(4));
-        assert_eq!(finalized.tip.height, 4);
+        assert_eq!(finalized.hash, hash(4));
+        assert_eq!(finalized.height, 4);
 
         let calls = calls.lock();
         let headers = calls
@@ -302,7 +298,7 @@ mod tests {
         let finalized = latest(&mut receiver, 2).await;
         task.abort();
 
-        assert_eq!(finalized.hashes, vec![hash(2)]);
+        assert_eq!(finalized.hash, hash(2));
         assert_eq!(node.subscribes(), 3);
     }
 
@@ -349,9 +345,9 @@ mod tests {
         let finalized = latest(&mut receiver, 4).await;
         task.abort();
 
-        // Only the newest value is kept: its hashes cover its own heights only.
-        assert_eq!(finalized.hashes, vec![hash(4)]);
-        assert_eq!(finalized.tip.height, 4);
+        // The receiver may miss the update to 3: it sees the newest tip.
+        assert_eq!(finalized.hash, hash(4));
+        assert_eq!(finalized.height, 4);
     }
 
     #[tokio::test(start_paused = true)]
@@ -466,22 +462,22 @@ mod tests {
     }
 
     async fn latest(
-        finalized: &mut watch::Receiver<Option<Finalized>>,
+        finalized: &mut watch::Receiver<Option<BlockRef<BlockNumber>>>,
         height: BlockNumber,
-    ) -> Finalized {
+    ) -> BlockRef<BlockNumber> {
         let finalized = tokio::time::timeout(
             Duration::from_secs(60),
             finalized.wait_for(|finalized| {
                 finalized
                     .as_ref()
-                    .is_some_and(|finalized| finalized.tip.height == height)
+                    .is_some_and(|finalized| finalized.height == height)
             }),
         )
         .await
         .expect("finalized in time")
         .expect("sender alive");
 
-        finalized.clone().expect("finalized")
+        (*finalized).expect("finalized")
     }
 
     /// A node answering `archive_v1_header` with block `n` at height `n`, recording every call.

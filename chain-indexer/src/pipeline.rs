@@ -16,10 +16,7 @@
 use crate::{
     domain::{BlockRef, node},
     infra::subxt_node::rpc::Transport,
-    pipeline::{
-        decode::CpuPool,
-        sourcing::{Finalized, Source},
-    },
+    pipeline::{decode::CpuPool, sourcing::Source},
 };
 use futures::Stream;
 use indexer_common::domain::BlockNumber;
@@ -38,7 +35,7 @@ pub fn finalized_blocks<T: Transport>(
     end: Option<BlockNumber>,
 ) -> (
     impl Stream<Item = Result<node::Block, decode::Error>> + use<T>,
-    watch::Receiver<Option<Finalized>>,
+    watch::Receiver<Option<BlockRef<BlockNumber>>>,
 ) {
     let (chunks, finalized) = source.run(start, end);
     let blocks = decode::decode(chunks, pool, source.config().chunk_size);

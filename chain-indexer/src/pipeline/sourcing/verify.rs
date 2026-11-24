@@ -59,11 +59,7 @@ impl<T: Transport> Producer<T> {
             // The heights follow the last block emitted, which is their parent.
             debug_assert_eq!(*heights.start(), next_height(progress.emitted));
             let from = if planned.spec.near {
-                self.finalized
-                    .borrow()
-                    .as_ref()
-                    .map(|finalized| finalized.tip)
-                    .ok_or(FinalizedEnded)?
+                (*self.finalized.borrow()).ok_or(FinalizedEnded)?
             } else {
                 let last = chunk.last().ok_or(Unlinked(*heights.start()))?;
                 BlockRef {

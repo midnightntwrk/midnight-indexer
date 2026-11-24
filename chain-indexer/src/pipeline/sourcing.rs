@@ -97,6 +97,8 @@ pub fn storage_key((pallet, entry): (&str, &str)) -> [u8; 32] {
 
 /// A contiguous, verified run of blocks in ascending height order.
 pub type Chunk = Vec<Block>;
+/// The verified chunks in height order, ending with any error a retry cannot fix.
+pub type Chunks = BoxStream<'static, Result<Chunk, Error>>;
 
 /// Raw node data for one block.
 #[derive(Debug)]
@@ -157,14 +159,6 @@ impl Block {
             Self::Block { height, .. } => *height,
         }
     }
-}
-
-/// The latest finalized block and the hashes finalized with it, in ascending height order: the
-/// hash at index `i` is at height `tip.height + 1 - hashes.len() + i`.
-#[derive(Debug, Clone)]
-pub struct Finalized {
-    pub hashes: Vec<BlockHash>,
-    pub tip: BlockRef<BlockNumber>,
 }
 
 /// Error of the block sourcing pipeline.
@@ -358,10 +352,7 @@ impl<T: Transport> Source<T> {
         &self,
         start: Option<BlockRef>,
         end: Option<BlockNumber>,
-    ) -> (
-        BoxStream<'static, Result<Chunk, Error>>,
-        watch::Receiver<Option<Finalized>>,
-    ) {
+    ) -> (Chunks, watch::Receiver<Option<BlockRef<BlockNumber>>>) {
         let (finalized_tx, finalized_rx) = watch::channel(None);
         let follow = AbortOnDrop(task::spawn({
             let rpc = self.rpc.clone();
@@ -425,7 +416,7 @@ struct Producer<T> {
     rpc: NodeRpc<T>,
     metadata: Arc<MetadataCache>,
     config: Config,
-    finalized: watch::Receiver<Option<Finalized>>,
+    finalized: watch::Receiver<Option<BlockRef<BlockNumber>>>,
     chunks: mpsc::Sender<Result<Chunk, Error>>,
     start: Option<BlockRef>,
     end: Option<BlockNumber>,

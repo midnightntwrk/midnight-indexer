@@ -16,7 +16,7 @@
 use crate::{
     domain::BlockRef,
     infra::subxt_node::rpc::Transport,
-    pipeline::sourcing::{Finalized, Producer, next_height},
+    pipeline::sourcing::{Producer, next_height},
 };
 use indexer_common::domain::{BlockHash, BlockNumber};
 use std::{num::NonZeroUsize, ops::RangeInclusive};
@@ -32,38 +32,27 @@ pub(super) struct ChunkSpec {
     pub(super) heights: RangeInclusive<BlockNumber>,
     /// Whether the chunk lies within [FINALIZATION_SAFETY_MARGIN] of the finalized tip.
     pub(super) near: bool,
-    /// The hashes at these heights, if the [Finalized] window covers all of them.
-    pub(super) hashes: Option<Vec<BlockHash>>,
 }
 
-/// The chunk starting at height `next`: up to `max_size` heights, cut at the finalized tip and at
-/// the boundary between deep and near heights; `None` if `next` is above the tip.
+/// The chunk starting at height `next`: up to `max_size` heights, cut at `finalized_height` and at
+/// the boundary between deep and near heights; `None` if `next` is above `finalized_height`.
 pub(super) fn next_chunk(
     next: BlockNumber,
-    finalized: &Finalized,
+    finalized_height: BlockNumber,
     max_size: NonZeroUsize,
 ) -> Option<ChunkSpec> {
-    let tip = finalized.tip.height;
-    if next > tip {
+    if next > finalized_height {
         return None;
     }
 
-    let boundary = tip.saturating_sub(FINALIZATION_SAFETY_MARGIN);
+    let boundary = finalized_height.saturating_sub(FINALIZATION_SAFETY_MARGIN);
     let near = next >= boundary;
-    let end = (next + max_size.get() as BlockNumber - 1).min(tip);
+    let end = (next + max_size.get() as BlockNumber - 1).min(finalized_height);
     let end = if near { end } else { end.min(boundary - 1) };
-
-    let window_start = tip + 1 - finalized.hashes.len() as BlockNumber;
-    let hashes = (next >= window_start).then(|| {
-        let start = (next - window_start) as usize;
-        let end = (end - window_start) as usize;
-        finalized.hashes[start..=end].to_vec()
-    });
 
     Some(ChunkSpec {
         heights: next..=end,
         near,
-        hashes,
     })
 }
 
@@ -84,19 +73,13 @@ impl<T: Transport> Producer<T> {
         height: BlockNumber,
         start: Option<BlockRef<BlockNumber>>,
     ) -> Option<Planned> {
-        let finalized = self.finalized.borrow();
-        let finalized = finalized.as_ref()?;
-        let mut spec = next_chunk(height, finalized, self.config.chunk_size)?;
+        let finalized = (*self.finalized.borrow())?;
+        let mut spec = next_chunk(height, finalized.height, self.config.chunk_size)?;
         if let Some(end) = self.end {
-            let chunk_end = (*spec.heights.end()).min(end);
-            spec.heights = *spec.heights.start()..=chunk_end;
-            if let Some(hashes) = spec.hashes.as_mut() {
-                hashes.truncate((chunk_end - height + 1) as usize);
-            }
+            spec.heights = *spec.heights.start()..=(*spec.heights.end()).min(end);
         }
 
-        let anchor =
-            (spec.near && *spec.heights.end() == finalized.tip.height).then_some(finalized.tip);
+        let anchor = (spec.near && *spec.heights.end() == finalized.height).then_some(finalized);
         let first_of_run = height == next_height(start);
 
         Some(Planned {
@@ -110,30 +93,22 @@ impl<T: Transport> Producer<T> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        domain::BlockRef,
-        pipeline::sourcing::{
-            Finalized,
-            chunk::{ChunkSpec, FINALIZATION_SAFETY_MARGIN, next_chunk},
-        },
-    };
-    use indexer_common::domain::{BlockNumber, ByteArray};
+    use crate::pipeline::sourcing::chunk::{FINALIZATION_SAFETY_MARGIN, next_chunk};
     use std::num::NonZeroUsize;
 
     #[test]
     fn above_tip() {
-        assert_eq!(next_chunk(101, &finalized(100, 1), size(10)), None);
+        assert_eq!(next_chunk(101, 100, size(10)), None);
     }
 
     #[test]
     fn up_to_size_and_tip() {
         let tip = 10_000;
-        let deep = next_chunk(0, &finalized(tip, 1), size(512)).unwrap();
+        let deep = next_chunk(0, tip, size(512)).unwrap();
         assert_eq!(deep.heights, 0..=511);
         assert!(!deep.near);
-        assert_eq!(deep.hashes, None);
 
-        let last = next_chunk(tip - 10, &finalized(tip, 1), size(512)).unwrap();
+        let last = next_chunk(tip - 10, tip, size(512)).unwrap();
         assert_eq!(last.heights, tip - 10..=tip);
         assert!(last.near);
     }
@@ -143,46 +118,20 @@ mod tests {
         let tip = 10_000;
         let boundary = tip - FINALIZATION_SAFETY_MARGIN;
 
-        let deep = next_chunk(boundary - 100, &finalized(tip, 1), size(512)).unwrap();
+        let deep = next_chunk(boundary - 100, tip, size(512)).unwrap();
         assert_eq!(deep.heights, boundary - 100..=boundary - 1);
         assert!(!deep.near);
 
-        let near = next_chunk(boundary, &finalized(tip, 1), size(512)).unwrap();
+        let near = next_chunk(boundary, tip, size(512)).unwrap();
         assert_eq!(near.heights, boundary..=tip);
         assert!(near.near);
     }
 
     #[test]
     fn test_young_chain_is_near() {
-        let chunk = next_chunk(0, &finalized(100, 1), size(512)).unwrap();
+        let chunk = next_chunk(0, 100, size(512)).unwrap();
         assert_eq!(chunk.heights, 0..=100);
         assert!(chunk.near);
-    }
-
-    #[test]
-    fn test_hashes_from_window() {
-        // Window of 3 hashes at heights 98, 99, 100.
-        let finalized = finalized(100, 3);
-
-        assert_eq!(
-            next_chunk(99, &finalized, size(512)),
-            Some(ChunkSpec {
-                heights: 99..=100,
-                near: true,
-                hashes: Some(finalized.hashes[1..=2].to_vec()),
-            })
-        );
-        assert_eq!(next_chunk(97, &finalized, size(512)).unwrap().hashes, None);
-    }
-
-    fn finalized(tip: BlockNumber, window: u8) -> Finalized {
-        Finalized {
-            hashes: (0..window).map(|n| ByteArray([n; 32])).collect(),
-            tip: BlockRef {
-                hash: ByteArray([window.saturating_sub(1); 32]),
-                height: tip,
-            },
-        }
     }
 
     fn size(n: usize) -> NonZeroUsize {
