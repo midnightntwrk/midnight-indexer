@@ -11,138 +11,46 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The Verify stage: check that a chunk links to the blocks before it, else re-source it from
-//! parent hashes walked down, and release the blocks that are confirmed.
+//! The Verify stage: check that a chunk links to the blocks before it, and release the blocks that
+//! are confirmed.
 
-use crate::{
-    domain::BlockRef,
-    infra::subxt_node::rpc::Transport,
-    pipeline::{
-        metric::{self, Timer},
-        sourcing::{
-            Block, Chunk, Error, Producer, Progress, chunk::Planned, header, next_height,
-            source::source,
-        },
-    },
+use crate::pipeline::{
+    metric::{self, Timer},
+    sourcing::{Block, Chunk, Error, Progress, chunk::Planned},
 };
 use indexer_common::domain::{BlockHash, BlockNumber};
-use log::warn;
 use std::ops::RangeInclusive;
 
-impl<T: Transport> Producer<T> {
-    /// Verify a sourced chunk against the blocks before it, re-sourcing it if it does not link,
-    /// and return the blocks now confirmed; the rest are held back in `progress`.
-    pub(super) async fn verify(
-        &self,
-        progress: &mut Progress,
-        planned: Planned,
-        chunk: Chunk,
-        genesis_hash: Option<BlockHash>,
-        start: Option<BlockRef<BlockNumber>>,
-    ) -> Result<Chunk, Error> {
-        use Error::*;
-        let _timer = Timer::start(metric::VERIFY_DURATION);
-        let expected_parent = progress.last_hash();
-        let linked = links(&chunk, &planned.spec.heights, expected_parent, genesis_hash);
-        let anchored = planned
-            .anchor
-            .is_none_or(|anchor| chunk.last().map(Block::hash) == Some(anchor.hash));
-
-        let chunk = if linked && anchored {
-            chunk
-        } else {
-            // Re-source the held blocks and this chunk from hashes walked down parent links: near
-            // the tip from the finalized tip, within the margin; deep from the chunk's last block.
-            let held_start = progress.held.first().map(Block::height);
-            let heights =
-                held_start.unwrap_or(*planned.spec.heights.start())..=*planned.spec.heights.end();
-            // The heights follow the last block emitted, which is their parent.
-            debug_assert_eq!(*heights.start(), next_height(progress.emitted));
-            let from = if planned.spec.near {
-                (*self.finalized.borrow()).ok_or(FinalizedEnded)?
-            } else {
-                let last = chunk.last().ok_or(Unlinked(*heights.start()))?;
-                BlockRef {
-                    hash: last.hash(),
-                    height: last.height(),
-                }
-            };
-            // Walking down from below the last height cannot reach the chunk's heights.
-            if from.height < *heights.end() {
-                return Err(Unlinked(*heights.start()));
-            }
-            warn!(
-                start = *heights.start(),
-                end = *heights.end(),
-                from = from.height;
-                "block hashes do not link, walking parent hashes down"
-            );
-
-            progress.held.clear();
-            let mut hashes = self.walk(from, *heights.start()).await?;
-            // The walk passes the blocks between `from` and the chunk's heights, which are dropped.
-            hashes.truncate((heights.end() - heights.start() + 1) as usize);
-            let expected_parent = progress.emitted.map(|emitted| emitted.hash);
-            // The walk links its blocks. Check the lowest links down too, before sourcing them.
-            let linked = match expected_parent {
-                Some(parent) => header(&self.rpc, hashes[0]).await?.parent_hash.0 == parent.0,
-                None => Some(hashes[0]) == genesis_hash,
-            };
-            if !linked {
-                return Err(Unlinked(*heights.start()));
-            }
-            let chunk = source(
-                &self.rpc,
-                &self.metadata,
-                *heights.start(),
-                &hashes,
-                expected_parent,
-                *heights.start() == next_height(start),
-            )
-            .await?;
-            if !links(&chunk, &heights, expected_parent, genesis_hash) {
-                return Err(Unlinked(*heights.start()));
-            }
-            chunk
-        };
-
-        progress.held.extend(chunk);
-
-        let confirmed = if planned.spec.near {
-            // Near blocks wait until they link to the finalized tip.
-            if planned.anchor.is_some() {
-                std::mem::take(&mut progress.held)
-            } else {
-                vec![]
-            }
-        } else {
-            // Deep blocks wait for their child to confirm them: all but the last.
-            let last = progress.held.pop();
-            let confirmed = std::mem::take(&mut progress.held);
-            progress.held.extend(last);
-            confirmed
-        };
-
-        Ok(confirmed)
+/// Verify a sourced chunk against the blocks before it, and return the blocks now confirmed. A
+/// block is confirmed once the next block links to it, or if it is the finalized block, so the
+/// chunk's last block is held back in `progress` unless the chunk ends at the finalized block. A
+/// chunk that does not link, or ends at the finalized height with another block, fails.
+pub(super) fn verify(
+    progress: &mut Progress,
+    planned: &Planned,
+    chunk: Chunk,
+    genesis_hash: Option<BlockHash>,
+) -> Result<Chunk, Error> {
+    let _timer = Timer::start(metric::VERIFY_DURATION);
+    let linked = links(&chunk, &planned.heights, progress.last_hash(), genesis_hash);
+    let anchored = planned
+        .anchor
+        .is_none_or(|anchor| chunk.last().map(Block::hash) == Some(anchor.hash));
+    if !linked || !anchored {
+        return Err(Error::Unlinked(*planned.heights.start()));
     }
 
-    /// The hashes of a block and its ancestors down to a given height, lowest first.
-    async fn walk(
-        &self,
-        from: BlockRef<BlockNumber>,
-        to: BlockNumber,
-    ) -> Result<Vec<BlockHash>, Error> {
-        debug_assert!(to <= from.height);
-        let mut hash = from.hash;
-        let mut hashes = vec![hash];
-        for _ in 0..from.height - to {
-            hash = header(&self.rpc, hash).await?.parent_hash.0.into();
-            hashes.push(hash);
-        }
-        hashes.reverse();
-
-        Ok(hashes)
+    let mut confirmed = progress
+        .held
+        .take()
+        .into_iter()
+        .chain(chunk)
+        .collect::<Vec<_>>();
+    if planned.anchor.is_none() {
+        progress.held = confirmed.pop();
     }
+
+    Ok(confirmed)
 }
 
 /// Whether the chunk holds exactly the given heights, the first block has the expected parent (or

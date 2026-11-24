@@ -16,7 +16,7 @@ use crate::{
     infra::subxt_node::rpc::{Call, CallResult, method, testing::FakeNode},
     pipeline::sourcing::{
         Block, Chunk, Error, Failures, Source, call_value,
-        tests::chain::{Chain, bytes_of, config, follow, fork, hash, height_of, start},
+        tests::chain::{Chain, bytes_of, config, follow, fork, hash, height_of, hex, start},
     },
 };
 use futures::{StreamExt, TryStreamExt};
@@ -77,33 +77,28 @@ async fn ordering() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_anchoring_deep_fork_falls_back_to_parent_walk() {
-    // A fork sibling resolves at the last height of a deep chunk; its child exposes it.
-    let (chain, node) = Chain {
-        forks: vec![109],
+async fn wrong_block_at_a_chunks_end_is_not_emitted() {
+    // The node answers height 105, the last of a chunk, with a fork block whose header still links
+    // to 104. The block stays held until the next chunk exposes it, so it is never emitted: the
+    // pipeline retries from 104 without yielding the error.
+    let (_, node) = Chain {
+        forks: vec![105],
         ..Default::default()
     }
     .node();
     let node = node.with_subscriptions(vec![follow(1_000, 1_000)]);
-    let source = Source::new(Arc::new(node), config(10, 2));
+    let source = Source::new(Arc::new(node), config(2, 1));
 
-    let blocks = run_to_end(&source, start(99), 130).await;
-
-    assert_canonical(&blocks, 100..=130);
-    // The walk starts at the next chunk's last block, not 900 blocks up at the finalized tip: the
-    // 31 blocks' headers, the 11 walked and the 11 sourced again.
-    assert!(
-        chain.header_calls() <= 60,
-        "{} headers",
-        chain.header_calls()
+    assert_eq!(
+        emitted_heights(&source, start(99)).await,
+        (100..=104).collect::<Vec<_>>()
     );
 }
 
 #[tokio::test(start_paused = true)]
 async fn chunks_ahead_complete_while_the_producer_waits() {
     // Nothing consumes the chunks: two fill the channel and the producer waits to emit the third.
-    // The chunk sourced ahead, up to 139, completes regardless, rather than holding RPC permits
-    // and the metadata lock that Verify may need to re-source.
+    // The chunk sourced ahead, up to 139, completes regardless.
     let (chain, node) = Chain::default().node();
     let node = node
         .with_subscriptions(vec![follow(1_000, 1_000)])
@@ -171,26 +166,33 @@ async fn resumed_run_takes_the_indexed_block_as_parent() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_anchoring_near_fork_falls_back_to_parent_walk() {
-    // A fork sibling resolves mid-chunk within the margin.
-    let (chain, node) = Chain {
-        forks: vec![955],
+async fn wrong_block_at_the_finalized_height_is_not_emitted() {
+    // The node answers the finalized height 1_000 with a fork block, unlike the finalized hash
+    // from chainHead_v1_follow. The chunk ending there never confirms, and neither does 999.
+    let (_, node) = Chain {
+        forks: vec![1_000],
         ..Default::default()
     }
     .node();
     let node = node.with_subscriptions(vec![follow(1_000, 1_000)]);
-    let source = Source::new(Arc::new(node), config(20, 2));
+    let source = Source::new(Arc::new(node), config(10, 1));
 
-    let blocks = run_to_end(&source, start(949), 1_000).await;
-
-    assert_canonical(&blocks, 950..=1_000);
-    // The 51 blocks' headers, 51 walked down from the finalized tip to the chunk's parent, the
-    // follow subscription's one and the chunk's 20 sourced again.
-    assert!(
-        chain.header_calls() <= 123,
-        "{} headers",
-        chain.header_calls()
+    assert_eq!(
+        emitted_heights(&source, start(989)).await,
+        (990..=998).collect::<Vec<_>>()
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_header_is_fetched_once() {
+    let (chain, node) = Chain::default().node();
+    let node = node.with_subscriptions(vec![follow(1_000, 1_000)]);
+    let source = Source::new(Arc::new(node), config(10, 2));
+
+    run_to_end(&source, start(99), 130).await;
+
+    // One per block, and one for the follow subscription's tip height.
+    assert_eq!(chain.header_calls(), 31 + 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -404,6 +406,36 @@ async fn lagging_finality_clears_and_the_run_resumes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn wrong_block_answered_once_is_refetched() {
+    // The node answers height 105, the last of a chunk, once with a fork block. The held block is
+    // exposed by the next chunk, refetched on the retry, and the run goes on without a gap.
+    let (chain, _) = Chain::default().node();
+    let wrong = first(1);
+    let node = node_answering(chain, move |call| {
+        (call.method == method::ARCHIVE_HASH_BY_HEIGHT && call.params[0] == 105 && wrong())
+            .then(|| Ok(json!([hex(fork(105))])))
+    })
+    .with_subscriptions(vec![follow(1_000, 1_000)]);
+    let source = Source::new(Arc::new(node), config(2, 1));
+
+    let blocks = run_to_end(&source, start(99), 110).await;
+
+    assert_canonical(&blocks, 100..=110);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounded_run_emits_its_last_block() {
+    // The run ends at 105, below the finalized tip: its last block is emitted unconfirmed.
+    let (_, node) = Chain::default().node();
+    let node = node.with_subscriptions(vec![follow(1_000, 1_000)]);
+    let source = Source::new(Arc::new(node), config(10, 2));
+
+    let blocks = run_to_end(&source, start(99), 105).await;
+
+    assert_canonical(&blocks, 100..=105);
+}
+
+#[tokio::test(start_paused = true)]
 async fn shutdown() {
     let (_, node) = Chain::default().node();
     let node = Arc::new(node.with_subscriptions(vec![follow(1_000, 1_000)]));
@@ -470,6 +502,22 @@ fn assert_canonical(blocks: &[Block], expected: std::ops::RangeInclusive<BlockNu
             assert_eq!(*parent, hash(height - 1));
         }
     }
+}
+
+/// The heights the pipeline emits within 30 seconds, without end; it yields no error.
+async fn emitted_heights(
+    source: &Source<Arc<FakeNode>>,
+    start: Option<BlockRef>,
+) -> Vec<BlockNumber> {
+    let (chunks, _finalized) = source.run(start, None);
+    chunks
+        .take_until(sleep(Duration::from_secs(30)))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .flat_map(|item| item.expect("no error is yielded"))
+        .map(|block| block.height())
+        .collect()
 }
 
 /// True the first `n` times it is called.

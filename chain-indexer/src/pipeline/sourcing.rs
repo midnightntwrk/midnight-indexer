@@ -66,6 +66,7 @@ mod verify;
 pub(crate) use self::metadata::MetadataCache;
 #[cfg(test)]
 pub(crate) use self::source::source;
+use self::verify::verify;
 pub use self::{metadata::metadata_spec_version, resolve::resolve};
 
 /// The storage item holding Aura's authority set.
@@ -264,10 +265,12 @@ impl Error {
 /// Settings of the block sourcing pipeline.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
-    /// The most heights per chunk.
+    /// The most heights per sourced chunk. An emitted chunk can carry one block more: the last
+    /// block of the chunk before, held back until this chunk confirms it.
     pub chunk_size: NonZeroUsize,
     /// The most chunks in progress, and the most sourced chunks waiting to be received: with one
-    /// being emitted, at most `2 * chunks_ahead + 1` sourced chunks are held.
+    /// being emitted, at most `2 * chunks_ahead + 1` sourced chunks are held, and one block held
+    /// back.
     pub chunks_ahead: NonZeroUsize,
     /// The most calls per JSON-RPC batch.
     pub rpc_batch_size: NonZeroUsize,
@@ -343,6 +346,10 @@ impl<T: Transport> Source<T> {
     /// Run the pipeline from the block after `start`, or from genesis, up to and including the block
     /// at height `end`, or without end. Returns the verified chunks in height order, and the latest
     /// finalized block.
+    ///
+    /// A block is emitted once the next block links to it, or as the finalized block. The block at
+    /// `end` is the exception: emitted when the run ends, unconfirmed unless it is the finalized
+    /// block.
     ///
     /// An error that a retry cannot fix, e.g. an unsupported runtime, is the stream's last item; any
     /// other is retried, resuming after the last block yielded. A panic in the pipeline's tasks is
@@ -422,19 +429,19 @@ struct Producer<T> {
     end: Option<BlockNumber>,
 }
 
-/// The producer's progress: the last block emitted, and the verified blocks Verify holds back
-/// until they are confirmed.
+/// The producer's progress: the last block emitted, and the verified block Verify holds back until
+/// it is confirmed.
 #[derive(Default)]
 struct Progress {
     emitted: Option<BlockRef<BlockNumber>>,
-    held: Vec<Block>,
+    held: Option<Block>,
 }
 
 impl Progress {
     /// The hash the next chunk's first block must have as its parent.
     fn last_hash(&self) -> Option<BlockHash> {
         self.held
-            .last()
+            .as_ref()
             .map(Block::hash)
             .or(self.emitted.map(|emitted| emitted.hash))
     }
@@ -477,7 +484,7 @@ impl<T: Transport> Producer<T> {
         };
         let mut progress = Progress {
             emitted,
-            held: vec![],
+            held: None,
         };
 
         let mut failures = Failures::default();
@@ -510,7 +517,7 @@ impl<T: Transport> Producer<T> {
                     }
 
                     // Resume after the last block emitted.
-                    progress.held.clear();
+                    progress.held = None;
                     sleep(policy.delay(in_a_row - 1)).await;
                 }
             }
@@ -525,7 +532,7 @@ impl<T: Transport> Producer<T> {
 
         loop {
             if self.end.is_some_and(|end| next > end) && in_progress.is_empty() {
-                let held = std::mem::take(&mut progress.held);
+                let held = progress.held.take().into_iter().collect();
                 self.emit(progress, held).await;
                 return Ok(());
             }
@@ -535,10 +542,9 @@ impl<T: Transport> Producer<T> {
                 && self.end.is_none_or(|end| next <= end)
                 && let Some(planned) = self.plan(next, start)
             {
-                next = planned.spec.heights.end() + 1;
+                next = planned.heights.end() + 1;
                 gauge!(metric::PLANNED_HEIGHT).set((next - 1) as f64);
-                // A task of its own, so that it completes and releases its RPC permits and the
-                // metadata lock while the producer awaits Verify, which may need them to re-source.
+                // A task of its own, so that it completes while the producer waits to emit.
                 in_progress.push_back(AbortOnDrop(task::spawn(self.source_planned(planned))));
             }
 
@@ -550,9 +556,7 @@ impl<T: Transport> Producer<T> {
                         // Cancelled: the runtime is shutting down.
                         Err(_) => return Ok(()),
                     };
-                    let confirmed = self
-                        .verify(progress, planned, chunk, genesis_hash, start)
-                        .await?;
+                    let confirmed = verify(progress, &planned, chunk, genesis_hash)?;
                     self.emit(progress, confirmed).await;
                 }
                 changed = self.finalized.changed(), if in_progress.is_empty() => {

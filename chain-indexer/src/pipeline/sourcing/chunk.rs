@@ -21,44 +21,21 @@ use crate::{
 use indexer_common::domain::{BlockHash, BlockNumber};
 use std::{num::NonZeroUsize, ops::RangeInclusive};
 
-/// Distance below the finalized tip within which a chunk is *near*: it is only emitted once it links
-/// to the finalized hash. Chunks further down are *deep*: anchored at their start and confirmed
-/// block by block. Two GRANDPA sessions' worth of blocks (#1038).
-pub(super) const FINALIZATION_SAFETY_MARGIN: BlockNumber = 400;
-
-/// A run of heights to source.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ChunkSpec {
-    pub(super) heights: RangeInclusive<BlockNumber>,
-    /// Whether the chunk lies within [FINALIZATION_SAFETY_MARGIN] of the finalized tip.
-    pub(super) near: bool,
-}
-
-/// The chunk starting at height `next`: up to `max_size` heights, cut at `finalized_height` and at
-/// the boundary between deep and near heights; `None` if `next` is above `finalized_height`.
+/// The heights of the chunk starting at `next`: up to `max_size` of them, cut at
+/// `finalized_height`; `None` if `next` is above `finalized_height`.
 pub(super) fn next_chunk(
     next: BlockNumber,
     finalized_height: BlockNumber,
     max_size: NonZeroUsize,
-) -> Option<ChunkSpec> {
-    if next > finalized_height {
-        return None;
-    }
-
-    let boundary = finalized_height.saturating_sub(FINALIZATION_SAFETY_MARGIN);
-    let near = next >= boundary;
-    let end = (next + max_size.get() as BlockNumber - 1).min(finalized_height);
-    let end = if near { end } else { end.min(boundary - 1) };
-
-    Some(ChunkSpec {
-        heights: next..=end,
-        near,
-    })
+) -> Option<RangeInclusive<BlockNumber>> {
+    (next <= finalized_height)
+        .then(|| next..=(next + max_size.get() as BlockNumber - 1).min(finalized_height))
 }
 
-/// A planned chunk, and the finalized tip it must link to before it is emitted, if near.
+/// A planned chunk.
 pub(super) struct Planned {
-    pub(super) spec: ChunkSpec,
+    pub(super) heights: RangeInclusive<BlockNumber>,
+    /// The finalized block, if the chunk ends at its height: the chunk's last block must be it.
     pub(super) anchor: Option<BlockRef<BlockNumber>>,
     pub(super) first_of_run: bool,
     /// The parent of the chunk's first block, if known.
@@ -74,16 +51,17 @@ impl<T: Transport> Producer<T> {
         start: Option<BlockRef<BlockNumber>>,
     ) -> Option<Planned> {
         let finalized = (*self.finalized.borrow())?;
-        let mut spec = next_chunk(height, finalized.height, self.config.chunk_size)?;
-        if let Some(end) = self.end {
-            spec.heights = *spec.heights.start()..=(*spec.heights.end()).min(end);
-        }
+        let heights = next_chunk(height, finalized.height, self.config.chunk_size)?;
+        let heights = match self.end {
+            Some(end) => *heights.start()..=(*heights.end()).min(end),
+            None => heights,
+        };
 
-        let anchor = (spec.near && *spec.heights.end() == finalized.height).then_some(finalized);
+        let anchor = (*heights.end() == finalized.height).then_some(finalized);
         let first_of_run = height == next_height(start);
 
         Some(Planned {
-            spec,
+            heights,
             anchor,
             first_of_run,
             parent: start.filter(|_| first_of_run).map(|block| block.hash),
@@ -93,7 +71,7 @@ impl<T: Transport> Producer<T> {
 
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::sourcing::chunk::{FINALIZATION_SAFETY_MARGIN, next_chunk};
+    use crate::pipeline::sourcing::chunk::next_chunk;
     use std::num::NonZeroUsize;
 
     #[test]
@@ -104,34 +82,8 @@ mod tests {
     #[test]
     fn up_to_size_and_tip() {
         let tip = 10_000;
-        let deep = next_chunk(0, tip, size(512)).unwrap();
-        assert_eq!(deep.heights, 0..=511);
-        assert!(!deep.near);
-
-        let last = next_chunk(tip - 10, tip, size(512)).unwrap();
-        assert_eq!(last.heights, tip - 10..=tip);
-        assert!(last.near);
-    }
-
-    #[test]
-    fn test_cut_at_margin() {
-        let tip = 10_000;
-        let boundary = tip - FINALIZATION_SAFETY_MARGIN;
-
-        let deep = next_chunk(boundary - 100, tip, size(512)).unwrap();
-        assert_eq!(deep.heights, boundary - 100..=boundary - 1);
-        assert!(!deep.near);
-
-        let near = next_chunk(boundary, tip, size(512)).unwrap();
-        assert_eq!(near.heights, boundary..=tip);
-        assert!(near.near);
-    }
-
-    #[test]
-    fn test_young_chain_is_near() {
-        let chunk = next_chunk(0, 100, size(512)).unwrap();
-        assert_eq!(chunk.heights, 0..=100);
-        assert!(chunk.near);
+        assert_eq!(next_chunk(0, tip, size(512)), Some(0..=511));
+        assert_eq!(next_chunk(tip - 10, tip, size(512)), Some(tip - 10..=tip));
     }
 
     fn size(n: usize) -> NonZeroUsize {

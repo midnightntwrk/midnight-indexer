@@ -56,44 +56,30 @@ impl<T: Transport> Producer<T> {
         let metadata = self.metadata.clone();
 
         async move {
-            let start = *planned.spec.heights.start();
-            let end = *planned.spec.heights.end();
+            let start = *planned.heights.start();
+            let end = *planned.heights.end();
 
-            let resolved = async {
-                match planned.parent {
-                    // Genesis has no parent.
-                    None if start == 0 => Ok((None, resolve(&rpc, 0..=end).await?)),
-                    // A known parent: resolve the heights only.
-                    Some(parent) => Ok((Some(parent), resolve(&rpc, start..=end).await?)),
-                    // Resolve the parent together with the heights.
-                    None => {
-                        let mut hashes = resolve(&rpc, start - 1..=end).await?;
-                        let parent = hashes.remove(0);
-                        Ok((Some(parent), hashes))
-                    }
+            let (parent, hashes) = match planned.parent {
+                // Genesis has no parent.
+                None if start == 0 => (None, resolve(&rpc, 0..=end).await?),
+                // A known parent: resolve the heights only.
+                Some(parent) => (Some(parent), resolve(&rpc, start..=end).await?),
+                // Resolve the parent together with the heights.
+                None => {
+                    let mut hashes = resolve(&rpc, start - 1..=end).await?;
+                    let parent = hashes.remove(0);
+                    (Some(parent), hashes)
                 }
             };
-
-            let chunk = match resolved.await {
-                Ok((parent, hashes)) => {
-                    match source(
-                        &rpc,
-                        &metadata,
-                        start,
-                        &hashes,
-                        parent,
-                        planned.first_of_run,
-                    )
-                    .await
-                    {
-                        // A hash at the wrong height: leave the chunk empty, so that Verify
-                        // re-sources it.
-                        Err(Error::HeightMismatch { .. }) => vec![],
-                        chunk => chunk?,
-                    }
-                }
-                Err(error) => return Err(error),
-            };
+            let chunk = source(
+                &rpc,
+                &metadata,
+                start,
+                &hashes,
+                parent,
+                planned.first_of_run,
+            )
+            .await?;
 
             Ok((planned, chunk))
         }
