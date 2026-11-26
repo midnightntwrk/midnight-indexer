@@ -20,6 +20,7 @@ pub mod dataloader;
 pub mod directives;
 pub mod dust;
 pub mod dust_generations;
+pub(super) mod extensions;
 pub mod ledger_events;
 pub mod merkle_tree_collapsed_update;
 pub mod mutation;
@@ -374,6 +375,13 @@ pub fn export_schema() -> String {
         .sdl()
 }
 
+/// Size limits for GraphQL WebSocket connections.
+#[derive(Clone, Copy)]
+struct WebSocketLimits {
+    /// Upper bound for a message, a frame and an inflated deflate message, in bytes.
+    max_message_size: usize,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn make_app<S, B>(
     network_id: NetworkId,
@@ -381,6 +389,7 @@ pub fn make_app<S, B>(
     storage: S,
     subscriber: B,
     ledger_query_limiter: LedgerQueryLimiter,
+    request_body_limit: usize,
     max_complexity: usize,
     max_depth: usize,
     subscription_config: SubscriptionConfig,
@@ -438,6 +447,9 @@ where
         .route("/graphql", post(graphql_no_batch::<S, B>))
         .route("/graphql/ws", get(graphql_ws::<S, B>))
         .layer(Extension(schema))
+        .layer(Extension(WebSocketLimits {
+            max_message_size: request_body_limit,
+        }))
 }
 
 /// Custom WebSocket handler that wires `on_connection_init` to attach a [`PerConnectionCounter`]
@@ -449,9 +461,13 @@ where
 /// zlib-compressed payloads as binary frames (see [`ws_deflate`] for the wire format), all other
 /// clients never receive compressed frames. The message format always follows the subprotocol
 /// selected here, not the order of the client's offer.
+///
+/// Messages and frames larger than [`WebSocketLimits::max_message_size`] end the connection, and
+/// so do deflate messages that inflate beyond it.
 #[allow(clippy::type_complexity)]
 async fn graphql_ws<S, B>(
     Extension(schema): Extension<Schema<Query<S>, Mutation<S>, Subscription<S, B>>>,
+    Extension(limits): Extension<WebSocketLimits>,
     ws_deflate::DeflateGraphQLProtocol(protocol): ws_deflate::DeflateGraphQLProtocol,
     upgrade: WebSocketUpgrade,
 ) -> Response
@@ -460,6 +476,8 @@ where
     B: Subscriber,
 {
     upgrade
+        .max_message_size(limits.max_message_size)
+        .max_frame_size(limits.max_message_size)
         .protocols(
             std::iter::once(ws_deflate::GRAPHQL_TRANSPORT_WS_DEFLATE)
                 .chain(ALL_WEBSOCKET_PROTOCOLS.iter().copied()),
@@ -470,7 +488,8 @@ where
             });
 
             if deflate {
-                serve_graphql_ws(ws_deflate::DeflateWebSocket::new(stream), schema, protocol).await
+                let stream = ws_deflate::DeflateWebSocket::new(stream, limits.max_message_size);
+                serve_graphql_ws(stream, schema, protocol).await
             } else {
                 serve_graphql_ws(stream, schema, protocol).await
             }
@@ -522,6 +541,8 @@ where
         Mutation::<S>::default(),
         Subscription::<S, B>::default(),
     )
+    // Registered first, so its checks run before any other extension parses the document.
+    .extension(extensions::DocumentLimits)
     .extension(async_graphql::extensions::Tracing)
 }
 
