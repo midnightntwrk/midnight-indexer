@@ -11,6 +11,9 @@ in isolation belongs here.
 
 - **Retry helper** (`utils/retry-helper.ts`): the retry budget, and the `NonRetryableError`
   bypass that makes a poll fail after one attempt instead of running out its budget
+- **GraphQL request limit documents** (`utils/indexer/graphql-request-limits.ts`): the
+  nested documents and padded messages used by `tests/smoke/graphql-request-limits.test.ts`
+  have exactly the nesting and size their names claim
 - **WebSocket liveness** (`utils/indexer/websocket-client.ts`): `assertSocketAlive()` on a
   closed socket, on 90s of silence with the keepalive running, and the deliberate absence of
   the silence check when the keepalive is off (`INDEXER_WS_KEEPALIVE=off`)
