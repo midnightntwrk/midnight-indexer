@@ -12,11 +12,10 @@
 // limitations under the License.
 
 use crate::pipeline::sourcing::{
-    AURA_AUTHORITIES, BABE_AUTHORITIES,
     Block::*,
     Error, MetadataCache, metadata_spec_version,
     source::{authority_set, source},
-    storage_key,
+    storage::{AURA_AUTHORITIES, BABE_AUTHORITIES, StorageItem},
     tests::chain::{Chain, SPEC_VERSION, SPEC_VERSION_1_0, hash, hashes, hex, node_rpc},
 };
 use indexer_common::domain::{BlockNumber, ByteVec};
@@ -79,6 +78,33 @@ async fn source_from_genesis() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn header_of_another_block_fails() {
+    // The node answers block 101's header with a fork block's, which hashes to another hash.
+    let (_, node) = Chain {
+        wrong_headers: vec![101],
+        ..Default::default()
+    }
+    .node();
+    let rpc = node_rpc(Arc::new(node), 64, 4);
+
+    let error = source(
+        &rpc,
+        &MetadataCache::default(),
+        100,
+        &hashes(100..=101),
+        Some(hash(99)),
+        false,
+    )
+    .await
+    .expect_err("the header does not hash to its block's hash");
+
+    assert!(
+        matches!(&error, Error::HeaderMismatch { hash: wrong, .. } if *wrong == hash(101)),
+        "{error:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn system_parameters_change_only() {
     // The system parameters change at block 3 and again at block 6.
     let (chain, node) = Chain {
@@ -135,6 +161,54 @@ async fn system_parameters_change_only() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn system_parameters_unset_set_and_removed() {
+    // Neither item is set at block 1, both are set at 2, removed at 4 and set again at 5.
+    let (chain, node) = Chain {
+        system_parameters: vec![1, 0, 1, 1, 0, 2, 2],
+        ..Default::default()
+    }
+    .node();
+    let rpc = node_rpc(Arc::new(node), 64, 4);
+
+    let blocks = source(
+        &rpc,
+        &MetadataCache::default(),
+        1,
+        &hashes(1..=6),
+        Some(hash(0)),
+        true,
+    )
+    .await
+    .expect("chunk is sourced");
+
+    let (d_parameters, terms_and_conditions) = blocks
+        .iter()
+        .map(|block| match block {
+            Block {
+                d_parameter,
+                terms_and_conditions,
+                ..
+            }
+            | Genesis {
+                d_parameter,
+                terms_and_conditions,
+                ..
+            } => (d_parameter.to_vec(), terms_and_conditions.is_some()),
+        })
+        .unzip::<_, _, Vec<_>, Vec<_>>();
+    // An absent D-Parameter reads as (0, 0).
+    let d_parameter = |n: u16| (n, n).encode();
+    assert_eq!(d_parameters, [0, 1, 1, 0, 2, 2].map(d_parameter).to_vec());
+    // The terms and conditions where set for the first time and set again; unset at the run's
+    // first block and removed, they are absent, and a removal is no change, as on main.
+    assert_eq!(
+        terms_and_conditions,
+        vec![false, true, false, false, true, false]
+    );
+    assert_eq!(*chain.terms_and_conditions_reads.lock(), vec![2, 5]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn authority_set_change_only() {
     // The authority set changes at block 3, the last of the first chunk, and at block 4, the
     // first of the second.
@@ -175,7 +249,7 @@ async fn authority_set_change_only() {
 
 #[test]
 fn block_authority_set() {
-    let item = |item, value: u8| (storage_key(item).to_vec().into(), vec![value].into());
+    let item = |item: StorageItem, value: u8| (item.key.to_vec().into(), vec![value].into());
     let parent: [(ByteVec, ByteVec); 2] = [item(AURA_AUTHORITIES, 1), item(BABE_AUTHORITIES, 2)];
     let own: [(ByteVec, ByteVec); 2] = [item(AURA_AUTHORITIES, 3), item(BABE_AUTHORITIES, 4)];
 
@@ -247,8 +321,8 @@ async fn enactment() {
         &rpc,
         &MetadataCache::default(),
         5,
-        &hashes(5..=7),
-        Some(hash(4)),
+        &chain.hashes(5..=7),
+        Some(chain.hash(4)),
         true,
     )
     .await
@@ -257,7 +331,7 @@ async fn enactment() {
     // One metadata per runtime, each from the state of the parent of its first block.
     assert_eq!(
         chain.calls_of("Metadata_metadata_at_version"),
-        vec![hash(4), hash(5)]
+        vec![chain.hash(4), chain.hash(5)]
     );
     // No runtime version lookup, and the StateKey comes from each block itself, never from its
     // parent or its successor.
@@ -270,7 +344,7 @@ async fn enactment() {
         })
         .collect::<Vec<_>>();
     let expected = (5..=7)
-        .map(|n| hash(n).0.to_vec().encode())
+        .map(|n| chain.hash(n).0.to_vec().encode())
         .collect::<Vec<_>>();
     assert_eq!(state_keys, expected);
     assert!(
@@ -278,7 +352,7 @@ async fn enactment() {
             .calls
             .lock()
             .iter()
-            .all(|call| call.params.first() != Some(&hex(hash(8))))
+            .all(|call| call.params.first() != Some(&hex(chain.hash(8))))
     );
 }
 
@@ -326,14 +400,14 @@ async fn metadata_of_another_runtime_is_rejected() {
 
 /// The metadata spec versions of the blocks of a chunk sourced at heights 5 to 7.
 async fn metadata_versions(chain: Chain) -> Result<Vec<Option<u32>>, Error> {
-    let (_, node) = chain.node();
+    let (chain, node) = chain.node();
     let rpc = node_rpc(Arc::new(node), 64, 4);
     let chunk = source(
         &rpc,
         &MetadataCache::default(),
         5,
-        &hashes(5..=7),
-        Some(hash(4)),
+        &chain.hashes(5..=7),
+        Some(chain.hash(4)),
         true,
     )
     .await?;
@@ -341,7 +415,9 @@ async fn metadata_versions(chain: Chain) -> Result<Vec<Option<u32>>, Error> {
     Ok(chunk
         .iter()
         .map(|block| match block {
-            Block { metadata, .. } | Genesis { metadata, .. } => metadata_spec_version(metadata),
+            Block { runtime, .. } | Genesis { runtime, .. } => {
+                metadata_spec_version(&runtime.metadata)
+            }
         })
         .collect())
 }
@@ -356,11 +432,11 @@ fn authority_set_of(parent: BlockNumber, own: BlockNumber) -> Vec<(ByteVec, Byte
 fn authority_set_with(aura: [u8; 32], babe: [u8; 32]) -> Vec<(ByteVec, ByteVec)> {
     vec![
         (
-            storage_key(AURA_AUTHORITIES).to_vec().into(),
+            AURA_AUTHORITIES.key.to_vec().into(),
             vec![aura].encode().into(),
         ),
         (
-            storage_key(BABE_AUTHORITIES).to_vec().into(),
+            BABE_AUTHORITIES.key.to_vec().into(),
             vec![babe].encode().into(),
         ),
     ]

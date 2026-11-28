@@ -21,8 +21,8 @@
 use chain_indexer::{
     infra::subxt_node::rpc::{Batch, NodeRpc, ReconnectPolicy, Transport, hex, method},
     pipeline::sourcing::{
-        self, AURA_AUTHORITIES, BABE_AUTHORITIES, STATE_KEY_ITEM, SYSTEM_EVENTS_ITEM, Source,
-        resolve, storage_key,
+        self, Source, resolve,
+        storage::{AURA_AUTHORITIES, BABE_AUTHORITIES, STATE_KEY, SYSTEM_EVENTS, StorageItem},
     },
 };
 use futures::{StreamExt, TryStreamExt, stream};
@@ -68,17 +68,17 @@ async fn node_calls() {
         .expect("node serves the required methods");
     let rpc = source.rpc();
 
-    let item = |item, query_type| json!({ "key": hex(storage_key(item)), "type": query_type });
+    let item = |item: StorageItem, query_type| json!({ "key": hex(item.key), "type": query_type });
     let kinds = [
         Kind::Batch("archive_v1_header", Batch::header),
         Kind::Batch("archive_v1_body", Batch::body),
         Kind::Storage(
             "storage System.Events value",
-            vec![item(SYSTEM_EVENTS_ITEM, "value")],
+            vec![item(SYSTEM_EVENTS, "value")],
         ),
         Kind::Storage(
             "storage Midnight.StateKey value",
-            vec![item(STATE_KEY_ITEM, "value")],
+            vec![item(STATE_KEY, "value")],
         ),
         Kind::Storage(
             "storage Aura.Authorities value",

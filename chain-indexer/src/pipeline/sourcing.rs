@@ -27,12 +27,15 @@ use futures::{
     stream::{BoxStream, FuturesOrdered},
 };
 use http::{HeaderMap, HeaderValue, header::USER_AGENT};
-use indexer_common::domain::{BlockHash, BlockNumber, ByteArray, ByteVec, ProtocolVersionError};
+use indexer_common::domain::{
+    BlockHash, BlockNumber, ByteArray, ByteVec, ProtocolVersion, ProtocolVersionError,
+};
 use log::{error, warn};
 use metrics::{counter, gauge};
 use parity_scale_codec::Decode;
 use serde::Deserialize;
 use std::{
+    mem,
     num::NonZeroUsize,
     panic,
     pin::Pin,
@@ -41,8 +44,11 @@ use std::{
     time::Duration,
 };
 use subxt::{
-    ArcMetadata, config::substrate::SubstrateHeader,
-    ext::frame_decode::storage::encode_storage_key_prefix, utils::H256,
+    config::{
+        Hasher,
+        substrate::{BlakeTwo256, SubstrateHeader},
+    },
+    utils::H256,
 };
 use thiserror::Error;
 use tokio::{
@@ -58,7 +64,7 @@ mod finalized;
 mod metadata;
 mod resolve;
 mod source;
-mod storage;
+pub mod storage;
 #[cfg(test)]
 mod tests;
 mod verify;
@@ -67,34 +73,10 @@ pub(crate) use self::metadata::MetadataCache;
 #[cfg(test)]
 pub(crate) use self::source::source;
 use self::verify::verify;
-pub use self::{metadata::metadata_spec_version, resolve::resolve};
-
-/// The storage item holding Aura's authority set.
-pub const AURA_AUTHORITIES: (&str, &str) = ("Aura", "Authorities");
-/// Storage items holding a consensus engine's authority set. An item a runtime lacks is absent from
-/// a block's authority set.
-pub const AUTHORITY_SET_ITEMS: [(&str, &str); 2] = [AURA_AUTHORITIES, BABE_AUTHORITIES];
-/// The storage item holding BABE's authority set.
-pub const BABE_AUTHORITIES: (&str, &str) = ("Babe", "Authorities");
-/// Storage maps holding the genesis cNight registrations: `Mappings` up to node 1.0, `Mapping`
-/// from node 2.0.
-pub const CNIGHT_MAPPINGS_ITEMS: [(&str, &str); 2] = [
-    ("CNightObservation", "Mappings"),
-    ("CNightObservation", "Mapping"),
-];
-/// The storage item holding the D-Parameter.
-pub const D_PARAMETER: (&str, &str) = ("SystemParameters", "DParameterStorage");
-/// The storage item holding the key of a block's end-of-block ledger state.
-pub const STATE_KEY_ITEM: (&str, &str) = ("Midnight", "StateKey");
-/// The storage item holding a block's events.
-pub const SYSTEM_EVENTS_ITEM: (&str, &str) = ("System", "Events");
-/// The storage item holding the terms and conditions.
-pub const TERMS_AND_CONDITIONS: (&str, &str) = ("SystemParameters", "TermsAndConditionsStorage");
-
-/// The storage key of a plain storage item, or the key prefix of a storage map.
-pub fn storage_key((pallet, entry): (&str, &str)) -> [u8; 32] {
-    encode_storage_key_prefix(pallet, entry)
-}
+pub use self::{
+    metadata::{Runtime, metadata_spec_version},
+    resolve::resolve,
+};
 
 /// A contiguous, verified run of blocks in ascending height order.
 pub type Chunk = Vec<Block>;
@@ -107,14 +89,16 @@ pub enum Block {
     /// The genesis block: it has no parent and no author.
     Genesis {
         hash: BlockHash,
-        header: ByteVec,
+        /// The header, and the protocol version in it.
+        header: (SubstrateHeader<H256>, ProtocolVersion),
         /// The serialized `Midnight.StateKey` value.
         state_key: ByteVec,
-        /// The serialized [D_PARAMETER] value.
+        /// The serialized [storage::D_PARAMETER] value.
         d_parameter: ByteVec,
-        /// The serialized [TERMS_AND_CONDITIONS] value, if set.
+        /// The serialized [storage::TERMS_AND_CONDITIONS] value, if set.
         terms_and_conditions: Option<ByteVec>,
-        metadata: ArcMetadata,
+        /// The runtime that executed this block.
+        runtime: Runtime,
         /// The chain spec's serialized genesis ledger state.
         ledger_state: ByteVec,
         /// Serialized key-value pairs of the cNight mapping storage.
@@ -126,20 +110,21 @@ pub enum Block {
     Block {
         hash: BlockHash,
         height: BlockNumber,
-        header: ByteVec,
+        /// The header, and the protocol version in it.
+        header: (SubstrateHeader<H256>, ProtocolVersion),
         /// The serialized `Midnight.StateKey` value.
         state_key: ByteVec,
-        /// The serialized [D_PARAMETER] value.
+        /// The serialized [storage::D_PARAMETER] value.
         d_parameter: ByteVec,
-        /// The serialized [TERMS_AND_CONDITIONS] value, if set and read: at a run's first block
-        /// and where it changed.
+        /// The serialized [storage::TERMS_AND_CONDITIONS] value, if set and read: at a run's first
+        /// block and where it changed.
         terms_and_conditions: Option<ByteVec>,
-        /// Metadata of the runtime that executed this block.
-        metadata: ArcMetadata,
+        /// The runtime that executed this block.
+        runtime: Runtime,
         /// The parent's hash.
         parent: BlockHash,
-        /// The [AUTHORITY_SET_ITEMS] present for this block, as storage key and value, each from
-        /// the state holding the set that verifies its author.
+        /// The [storage::AUTHORITY_SETS] present for this block, as storage key and value, each
+        /// from the state holding the set that verifies its author.
         authority_set: Vec<(ByteVec, ByteVec)>,
         extrinsics: Vec<ByteVec>,
         /// The serialized `System.Events` value.
@@ -173,6 +158,8 @@ pub enum Error {
     Hash(String),
     #[error("node has no header for block {0}")]
     MissingHeader(BlockHash),
+    #[error("the node's header for block {0} is not hex")]
+    HeaderHex(BlockHash, #[source] const_hex::FromHexError),
     #[error("cannot decode the header of block {0}")]
     Header(
         BlockHash,
@@ -205,6 +192,11 @@ pub enum Error {
     },
     #[error("no genesis ledger state in the chain spec's properties")]
     MissingGenesisLedgerState,
+    #[error("the node's header for block {hash} hashes to {header_hash}")]
+    HeaderMismatch {
+        hash: BlockHash,
+        header_hash: BlockHash,
+    },
     #[error("block {hash} is at height {header_height}, not {height}")]
     HeightMismatch {
         hash: BlockHash,
@@ -230,6 +222,11 @@ pub enum Error {
         hashes: Vec<BlockHash>,
         height: BlockNumber,
     },
+    #[error(
+        "rpc_batch_size is 1, but must be at least 2: a height is resolved in one batch with the \
+         finalized height"
+    )]
+    BatchSize,
     #[error("the node's finality lags at {finalized}, below height {height}")]
     FinalityLagged {
         height: BlockNumber,
@@ -237,6 +234,16 @@ pub enum Error {
     },
     #[error("blocks from height {0} do not link to the finalized chain")]
     Unlinked(BlockNumber),
+    #[error(
+        "the stored block {stored} at height {} is not on the finalized chain: the finalized block \
+         at {height} has parent {parent}",
+        .height - 1
+    )]
+    NotOnFinalizedChain {
+        height: BlockNumber,
+        stored: BlockHash,
+        parent: BlockHash,
+    },
     #[error("a finalized event lists {count} hashes up to height {height}")]
     FinalizedHashes { height: BlockNumber, count: usize },
     #[error("following finalized blocks ended")]
@@ -245,7 +252,8 @@ pub enum Error {
 
 impl Error {
     /// Whether a retry cannot succeed: the chain's data, which a block hash fixes, cannot be read
-    /// by this indexer, or nothing can be sourced any more.
+    /// by this indexer, the stored block is not on the finalized chain, the batch size is too small
+    /// to resolve a height, or nothing can be sourced any more.
     fn is_permanent(&self) -> bool {
         use Error::*;
         matches!(
@@ -254,9 +262,12 @@ impl Error {
                 | MissingProtocolVersion(_)
                 | ProtocolVersion(..)
                 | Decode { .. }
+                | MissingStateKey(_)
                 | MissingGenesisLedgerState
                 | MetadataVersion { .. }
                 | BlockNumber(_)
+                | BatchSize
+                | NotOnFinalizedChain { .. }
                 | FinalizedEnded
         )
     }
@@ -272,9 +283,10 @@ pub struct Config {
     /// being emitted, at most `2 * chunks_ahead + 1` sourced chunks are held, and one block held
     /// back.
     pub chunks_ahead: NonZeroUsize,
-    /// The most calls per JSON-RPC batch.
+    /// The most calls per JSON-RPC batch, at least 2.
     pub rpc_batch_size: NonZeroUsize,
-    /// The most JSON-RPC batches in flight.
+    /// The most JSON-RPC batches in flight. The memory their replies hold at once is bounded by
+    /// this times the transport's largest message.
     pub rpc_batches_in_flight: NonZeroUsize,
     /// How long the finalized-block subscription may stay silent before it is renewed.
     pub recovery_timeout: Duration,
@@ -505,7 +517,7 @@ impl<T: Transport> Producer<T> {
                     let in_a_row = failures.record(height);
                     counter!(metric::SOURCE_ERROR_COUNT).increment(1);
                     let policy = self.config.reconnect_policy;
-                    if in_a_row % policy.max_attempts.max(1) == 0 {
+                    if policy.escalates(in_a_row) {
                         error!(
                             error:%,
                             height,
@@ -529,6 +541,7 @@ impl<T: Transport> Producer<T> {
         let start = progress.emitted;
         let mut next = next_height(start);
         let mut in_progress = FuturesOrdered::new();
+        let mut behind = false;
 
         loop {
             if self.end.is_some_and(|end| next > end) && in_progress.is_empty() {
@@ -546,6 +559,20 @@ impl<T: Transport> Producer<T> {
                 gauge!(metric::PLANNED_HEIGHT).set((next - 1) as f64);
                 // A task of its own, so that it completes while the producer waits to emit.
                 in_progress.push_back(AbortOnDrop(task::spawn(self.source_planned(planned))));
+            }
+
+            // Waiting with the node's finality more than one height below the next: a node that is
+            // lagging, or one of a different chain from the one indexed so far. Warned once until
+            // it catches up.
+            let finalized = self.finalized.borrow().map(|finalized| finalized.height);
+            let now_behind = in_progress.is_empty()
+                && finalized.is_some_and(|finalized| finalized.saturating_add(1) < next);
+            if !mem::replace(&mut behind, now_behind) && now_behind {
+                warn!(
+                    finalized:?, next;
+                    "the node's finalized height is below the next height to source, waiting; \
+                     is the node lagging, or on a different chain from the one indexed so far?"
+                );
             }
 
             select! {
@@ -594,16 +621,22 @@ impl<T: Transport> Producer<T> {
     }
 }
 
+/// The header of block `hash` from an `archive_v1_header` result, checked to be the block's.
 fn header_bytes(header: CallResult, hash: BlockHash) -> Result<ByteVec, Error> {
     let header = header.map_err(|source| rpc::Error::Call {
         method: method::ARCHIVE_HEADER,
         source,
     })?;
     let header = header.as_str().ok_or(Error::MissingHeader(hash))?;
+    let header = const_hex::decode(header).map_err(|error| Error::HeaderHex(hash, error))?;
 
-    const_hex::decode(header)
-        .map(Into::into)
-        .map_err(|error| Error::Header(hash, error.into()))
+    // A block's hash is the Blake2b-256 of its header.
+    let header_hash = ByteArray(BlakeTwo256.hash(&header).0);
+    if header_hash != hash {
+        return Err(Error::HeaderMismatch { hash, header_hash });
+    }
+
+    Ok(header.into())
 }
 
 fn decode_header(header: &[u8], hash: BlockHash) -> Result<SubstrateHeader<H256>, Error> {

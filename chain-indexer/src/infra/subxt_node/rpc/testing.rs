@@ -29,6 +29,7 @@ use tokio::time::sleep;
 
 type Respond = dyn Fn(&Call) -> CallResult + Send + Sync;
 type DelayFor = dyn Fn(&[Call]) -> Duration + Send + Sync;
+type TimeoutFor = dyn Fn(&[Call]) -> bool + Send + Sync;
 type RespondSubscribe = dyn Fn(&'static str, &[Value]) -> Option<Vec<Value>> + Send + Sync;
 
 /// An in-memory node, configured before being shared and then shared as `Arc<FakeNode>`.
@@ -42,6 +43,7 @@ pub struct FakeNode {
     disconnects: AtomicUsize,
     connection_lost: AtomicBool,
     timeouts: AtomicUsize,
+    timeout_for: Option<Box<TimeoutFor>>,
     failing_reconnects: AtomicUsize,
     reconnects: AtomicUsize,
     batch_sizes: Mutex<Vec<usize>>,
@@ -67,6 +69,7 @@ impl FakeNode {
             disconnects: AtomicUsize::new(0),
             connection_lost: AtomicBool::new(false),
             timeouts: AtomicUsize::new(0),
+            timeout_for: None,
             failing_reconnects: AtomicUsize::new(0),
             reconnects: AtomicUsize::new(0),
             batch_sizes: Mutex::default(),
@@ -129,6 +132,17 @@ impl FakeNode {
     pub fn with_timeouts(self, n: usize) -> Self {
         Self {
             timeouts: AtomicUsize::new(n),
+            ..self
+        }
+    }
+
+    /// Time out on every batch for which `timeout_for` holds.
+    pub fn with_timeout_for(
+        self,
+        timeout_for: impl Fn(&[Call]) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            timeout_for: Some(Box::new(timeout_for)),
             ..self
         }
     }
@@ -205,7 +219,7 @@ impl FakeNode {
 }
 
 impl Transport for Arc<FakeNode> {
-    async fn batch(&self, calls: Vec<Call>) -> Result<Vec<CallResult>, TransportError> {
+    async fn batch(&self, calls: &[Call]) -> Result<Vec<CallResult>, TransportError> {
         let disconnect = self
             .disconnects
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
@@ -218,7 +232,12 @@ impl Transport for Arc<FakeNode> {
             .timeouts
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok();
-        if timeout {
+        if timeout
+            || self
+                .timeout_for
+                .as_ref()
+                .is_some_and(|timeout_for| timeout_for(calls))
+        {
             return Err(TransportError::Timeout("fake timeout".into()));
         }
 
@@ -235,7 +254,7 @@ impl Transport for Arc<FakeNode> {
         let delay = self
             .delay_for
             .as_ref()
-            .map(|delay_for| delay_for(&calls))
+            .map(|delay_for| delay_for(calls))
             .unwrap_or(self.delay);
         sleep(delay).await;
         self.in_flight.fetch_sub(1, Ordering::SeqCst);

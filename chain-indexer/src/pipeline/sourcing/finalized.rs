@@ -228,7 +228,10 @@ mod tests {
     use serde_json::{Value, json};
     use std::{num::NonZeroUsize, sync::Arc, time::Duration};
     use subxt::{
-        config::substrate::{Digest, SubstrateHeader},
+        config::{
+            Hasher,
+            substrate::{BlakeTwo256, Digest, SubstrateHeader},
+        },
         utils::H256,
     };
     use tokio::{
@@ -325,6 +328,31 @@ mod tests {
         task.abort();
 
         assert_eq!(started.elapsed(), Duration::from_secs(7));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tip_header_of_another_block_is_an_error() {
+        // The tip's header is block 0's, not the block's: an error, so the next subscription
+        // follows after a 1 s backoff, where a published tip would keep the subscription until
+        // it is silent for the 5 s recovery timeout.
+        let calls = Arc::new(Mutex::new(vec![]));
+        let other_block = const_hex::encode_prefixed([9; 32]);
+        let node = node(calls).with_subscriptions(vec![
+            vec![json!({ "event": "initialized", "finalizedBlockHashes": [other_block] })],
+            vec![json!({ "event": "initialized", "finalizedBlockHashes": [hex(2)] })],
+        ]);
+        let rpc = node_rpc(Arc::new(node));
+        let (sender, mut receiver) = watch::channel(None);
+        let started = Instant::now();
+
+        let task =
+            task::spawn(
+                async move { follow_finalized(&rpc, Duration::from_secs(5), &sender).await },
+            );
+        latest(&mut receiver, 2).await;
+        task.abort();
+
+        assert_eq!(started.elapsed(), Duration::from_secs(1));
     }
 
     #[tokio::test(start_paused = true)]
@@ -442,23 +470,25 @@ mod tests {
         ));
     }
 
+    /// The hash of block `n`: that of its header.
     fn hash(n: u8) -> BlockHash {
-        ByteArray([n; 32])
+        ByteArray(BlakeTwo256.hash(&header(n)).0)
     }
 
-    fn header(number: u64) -> Value {
-        let header = SubstrateHeader::<H256> {
+    /// The header of block `n`, at height `n`.
+    fn header(n: u8) -> Vec<u8> {
+        SubstrateHeader::<H256> {
             parent_hash: H256::zero(),
-            number,
+            number: n.into(),
             state_root: H256::zero(),
             extrinsics_root: H256::zero(),
             digest: Digest::default(),
-        };
-        const_hex::encode_prefixed(header.encode()).into()
+        }
+        .encode()
     }
 
     fn hex(n: u8) -> String {
-        const_hex::encode_prefixed([n; 32])
+        const_hex::encode_prefixed(hash(n))
     }
 
     async fn latest(
@@ -480,15 +510,17 @@ mod tests {
         (*finalized).expect("finalized")
     }
 
-    /// A node answering `archive_v1_header` with block `n` at height `n`, recording every call.
+    /// A node answering `archive_v1_header` with block `n`'s header for its hash, and block 0's
+    /// for any other hash, recording every call.
     fn node(calls: Arc<Mutex<Vec<Call>>>) -> FakeNode {
         FakeNode::new(move |call| {
             calls.lock().push(call.clone());
             match call.method {
                 method::ARCHIVE_HEADER => {
-                    let hash = call.params[0].as_str().expect("hash param");
-                    let n = const_hex::decode(hash).expect("hex hash")[0];
-                    Ok(header(n as u64))
+                    let n = (0..=u8::MAX)
+                        .find(|&n| call.params[0] == hex(n))
+                        .unwrap_or(0);
+                    Ok(const_hex::encode_prefixed(header(n)).into())
                 }
                 _ => Ok(Value::Null),
             }

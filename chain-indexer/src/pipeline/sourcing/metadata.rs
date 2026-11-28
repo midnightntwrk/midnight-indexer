@@ -19,13 +19,43 @@ use crate::{
 };
 use indexer_common::domain::BlockHash;
 use parity_scale_codec::{Decode, Encode};
+use parking_lot::Mutex;
 use std::{collections::HashMap, sync::Arc};
-use subxt::{ArcMetadata, Metadata, metadata::SUPPORTED_METADATA_VERSIONS};
-use tokio::sync::Mutex;
+use subxt::{
+    Metadata, OfflineClient, SubstrateConfig, config::substrate::SpecVersionForRange,
+    metadata::SUPPORTED_METADATA_VERSIONS,
+};
+use tokio::sync::OnceCell;
 
-/// Metadata by runtime spec version, fetched from the node once per spec version.
+/// Runtimes by spec version, their metadata fetched from the node once per spec version. Only
+/// lookups of a spec version being fetched wait for the fetch.
 #[derive(Default)]
-pub(crate) struct MetadataCache(Mutex<HashMap<u32, ArcMetadata>>);
+pub(crate) struct MetadataCache(Mutex<HashMap<u32, Arc<OnceCell<Runtime>>>>);
+
+/// A runtime: its metadata, and an offline client decoding against it at any height.
+#[derive(Debug, Clone)]
+pub struct Runtime {
+    pub metadata: Arc<Metadata>,
+    pub client: OfflineClient<SubstrateConfig>,
+}
+
+impl Runtime {
+    pub fn new(spec_version: u32, metadata: Arc<Metadata>) -> Self {
+        let config = SubstrateConfig::builder()
+            .set_metadata_for_spec_versions([(spec_version, metadata.clone())])
+            .set_spec_version_for_block_ranges([SpecVersionForRange {
+                // Every height: a block's runtime is chosen by the spec version in its header, not
+                // by its height.
+                block_range: 0..u64::MAX,
+                spec_version,
+                transaction_version: 0,
+            }])
+            .build();
+        let client = OfflineClient::new_with_config(config);
+
+        Self { metadata, client }
+    }
+}
 
 impl MetadataCache {
     /// The metadata of the runtime with the given spec version, which executed the given block.
@@ -38,30 +68,29 @@ impl MetadataCache {
         spec_version: u32,
         block: BlockHash,
         parent: Option<BlockHash>,
-    ) -> Result<ArcMetadata, Error> {
-        let mut cache = self.0.lock().await;
-        if let Some(metadata) = cache.get(&spec_version) {
-            return Ok(metadata.clone());
-        }
+    ) -> Result<Runtime, Error> {
+        let cell = self.0.lock().entry(spec_version).or_default().clone();
 
-        let mut found = vec![];
-        for at in parent.into_iter().chain([block]) {
-            let metadata = fetch_metadata(rpc, at).await?;
-            match metadata_spec_version(&metadata) {
-                Some(version) if version == spec_version => {
-                    let metadata = Arc::new(metadata);
-                    cache.insert(spec_version, metadata.clone());
-                    return Ok(metadata);
+        cell.get_or_try_init(|| async {
+            let mut found = vec![];
+            for at in parent.into_iter().chain([block]) {
+                let metadata = fetch_metadata(rpc, at).await?;
+                match metadata_spec_version(&metadata) {
+                    Some(version) if version == spec_version => {
+                        return Ok(Runtime::new(spec_version, Arc::new(metadata)));
+                    }
+                    version => found.push(version),
                 }
-                version => found.push(version),
             }
-        }
 
-        Err(Error::MetadataVersion {
-            hash: block,
-            spec_version,
-            found,
+            Err(Error::MetadataVersion {
+                hash: block,
+                spec_version,
+                found,
+            })
         })
+        .await
+        .cloned()
     }
 }
 
@@ -76,8 +105,8 @@ pub fn metadata_spec_version(metadata: &Metadata) -> Option<u32> {
     Some(spec_version)
 }
 
-/// Fetch metadata as subxt does: the highest version `Metadata_metadata_versions` offers that subxt
-/// can decode, falling back to `Metadata_metadata` if there is none or the runtime lacks the call.
+/// Fetch metadata: the highest version `Metadata_metadata_versions` offers that subxt can decode.
+/// Every runtime Midnight has run offers the call.
 async fn fetch_metadata<T: Transport>(rpc: &NodeRpc<T>, at: BlockHash) -> Result<Metadata, Error> {
     let call = |function: &'static str, parameters: Vec<u8>| async move {
         let batch = Batch::default().call(at, function, &parameters);
@@ -90,31 +119,25 @@ async fn fetch_metadata<T: Transport>(rpc: &NodeRpc<T>, at: BlockHash) -> Result
         source: error.into(),
     };
 
-    let versions = match call("Metadata_metadata_versions", vec![]).await {
-        Ok(versions) => Vec::<u32>::decode(&mut &versions[..]).map_err(decode_error)?,
-        Err(Error::RuntimeCall { .. }) => vec![],
-        Err(error) => return Err(error),
-    };
+    let versions = call("Metadata_metadata_versions", vec![]).await?;
+    let versions = Vec::<u32>::decode(&mut &versions[..]).map_err(decode_error)?;
     let version = SUPPORTED_METADATA_VERSIONS
         .into_iter()
-        .find(|supported| versions.contains(supported));
+        .find(|supported| versions.contains(supported))
+        .ok_or_else(|| Error::Decode {
+            what: "metadata",
+            hash: at,
+            source: format!("no version subxt decodes among {versions:?}").into(),
+        })?;
 
-    let metadata = match version {
-        Some(version) => {
-            let metadata = call("Metadata_metadata_at_version", version.encode()).await?;
-            Option::<Vec<u8>>::decode(&mut &metadata[..])
-                .map_err(decode_error)?
-                .ok_or_else(|| Error::RuntimeCall {
-                    function: "Metadata_metadata_at_version",
-                    hash: at,
-                    error: format!("no metadata of version {version}"),
-                })?
-        }
-        None => {
-            let metadata = call("Metadata_metadata", vec![]).await?;
-            Vec::<u8>::decode(&mut &metadata[..]).map_err(decode_error)?
-        }
-    };
+    let metadata = call("Metadata_metadata_at_version", version.encode()).await?;
+    let metadata = Option::<Vec<u8>>::decode(&mut &metadata[..])
+        .map_err(decode_error)?
+        .ok_or_else(|| Error::RuntimeCall {
+            function: "Metadata_metadata_at_version",
+            hash: at,
+            error: format!("no metadata of version {version}"),
+        })?;
 
     Metadata::decode(&mut &*metadata).map_err(decode_error)
 }
@@ -125,12 +148,22 @@ mod tests {
         infra::subxt_node::rpc::{
             CallError, CallResult, NodeRpc, ReconnectPolicy, method, testing::FakeNode,
         },
-        pipeline::sourcing::{Error, metadata::fetch_metadata, tests::chain::node_rpc},
+        pipeline::sourcing::{
+            Error,
+            metadata::{MetadataCache, Runtime, fetch_metadata},
+            tests::chain::node_rpc,
+        },
     };
     use indexer_common::domain::ByteArray;
     use parity_scale_codec::{Decode, Encode};
     use serde_json::{Value, json};
     use std::{fs, num::NonZeroUsize, path::Path, sync::Arc, time::Duration};
+    use subxt::Metadata;
+    use tokio::{
+        sync::OnceCell,
+        task,
+        time::{Instant, sleep},
+    };
 
     #[tokio::test(start_paused = true)]
     async fn highest_supported_version() {
@@ -167,9 +200,33 @@ mod tests {
             .expect("V16 metadata is fetched and decodes");
     }
 
+    #[test]
+    fn every_runtime_offers_the_versions_call() {
+        let node_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.node");
+        let runtimes = fs::read_dir(node_dir)
+            .expect(".node can be read")
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let metadata = fs::read(path.join("metadata.scale")).ok()?;
+                Some((
+                    path,
+                    Metadata::decode(&mut &metadata[..]).expect("metadata decodes"),
+                ))
+            })
+            .collect::<Vec<_>>();
+        assert!(!runtimes.is_empty(), "runtimes are committed");
+
+        for (path, metadata) in runtimes {
+            let offered = metadata
+                .runtime_api_trait_by_name("Metadata")
+                .and_then(|api| api.method_by_name("metadata_versions"))
+                .is_some();
+            assert!(offered, "{}", path.display());
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn failed_versions_call_is_an_error() {
-        // Not taken for a runtime without the call: `Metadata_metadata` is not tried.
         let node = metadata_node(Err(CallError {
             code: -32000,
             message: "unavailable".to_owned(),
@@ -182,12 +239,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn runtime_without_versions_call_falls_back() {
+    async fn versions_call_failing_in_the_runtime_is_an_error() {
         let node = metadata_node(Ok(json!({ "success": false, "error": "no such function" })));
 
-        fetch_metadata(&node_rpc(node, 64, 4), ByteArray([1; 32]))
+        let error = fetch_metadata(&node_rpc(node, 64, 4), ByteArray([1; 32]))
             .await
-            .expect("metadata from Metadata_metadata");
+            .expect_err("the failed call is an error");
+        assert!(matches!(error, Error::RuntimeCall { .. }), "{error:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_supported_version_is_an_error() {
+        let versions = vec![17u32, u32::MAX].encode();
+        let node = metadata_node(Ok(
+            json!({ "success": true, "value": const_hex::encode_prefixed(versions) }),
+        ));
+
+        let error = fetch_metadata(&node_rpc(node, 64, 4), ByteArray([1; 32]))
+            .await
+            .expect_err("no supported version");
+        assert!(matches!(error, Error::Decode { .. }), "{error:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -201,17 +272,39 @@ mod tests {
         assert!(matches!(error, Error::MissingBlock(_)), "{error:?}");
     }
 
-    /// A node answering `Metadata_metadata_versions` with `versions` and `Metadata_metadata` with
-    /// the 2.1 node's metadata.
+    #[tokio::test(start_paused = true)]
+    async fn cached_metadata_does_not_wait_for_another_fetch() {
+        // Spec version 1 is cached; fetching version 2 waits on a node answering after 10 s.
+        let node = FakeNode::new(|_| Ok(Value::Null)).with_delay(Duration::from_secs(10));
+        let rpc = Arc::new(node_rpc(Arc::new(node), 64, 4));
+        let metadata = Metadata::decode(&mut &node_metadata()[..]).expect("metadata decodes");
+        let cache = Arc::new(MetadataCache::default());
+        cache.0.lock().insert(
+            1,
+            Arc::new(OnceCell::new_with(Some(Runtime::new(
+                1,
+                Arc::new(metadata),
+            )))),
+        );
+        let block = ByteArray([1; 32]);
+
+        let fetch = task::spawn({
+            let (rpc, cache) = (rpc.clone(), cache.clone());
+            async move { cache.get(&rpc, 2, block, None).await }
+        });
+        sleep(Duration::from_secs(1)).await;
+
+        let started = Instant::now();
+        cache.get(&rpc, 1, block, None).await.expect("cached");
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        fetch.abort();
+    }
+
+    /// A node answering `Metadata_metadata_versions` with `versions`.
     fn metadata_node(versions: CallResult) -> Arc<FakeNode> {
-        let metadata = node_metadata();
         Arc::new(FakeNode::new(move |call| {
             match call.params[1].as_str().expect("function") {
                 "Metadata_metadata_versions" => versions.clone(),
-                "Metadata_metadata" => Ok(json!({
-                    "success": true,
-                    "value": const_hex::encode_prefixed(metadata.encode()),
-                })),
                 _ => Ok(Value::Null),
             }
         }))

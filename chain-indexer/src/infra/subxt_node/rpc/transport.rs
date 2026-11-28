@@ -75,7 +75,7 @@ pub enum TransportError {
 #[trait_variant::make(Send)]
 pub trait Transport: Send + Sync + 'static {
     /// Send the calls as one JSON-RPC batch; one [CallResult] per call, in order.
-    async fn batch(&self, calls: Vec<Call>) -> Result<Vec<CallResult>, TransportError>;
+    async fn batch(&self, calls: &[Call]) -> Result<Vec<CallResult>, TransportError>;
 
     /// Subscribe with the given method and parameters.
     async fn subscribe(
@@ -135,7 +135,7 @@ impl WsTransport {
 }
 
 impl Transport for WsTransport {
-    async fn batch(&self, calls: Vec<Call>) -> Result<Vec<CallResult>, TransportError> {
+    async fn batch(&self, calls: &[Call]) -> Result<Vec<CallResult>, TransportError> {
         let mut batch = BatchRequestBuilder::new();
         for Call { method, params } in calls {
             batch
@@ -172,7 +172,7 @@ impl Transport for WsTransport {
         let subscription = self
             .client()
             .await
-            .subscribe::<Value, _>(method, array_params(params), unsubscribe)
+            .subscribe::<Value, _>(method, array_params(&params), unsubscribe)
             .await
             .map_err(transport_error)?;
 
@@ -199,13 +199,11 @@ impl Transport for WsTransport {
     }
 }
 
-fn array_params(params: Vec<Value>) -> ArrayParams {
-    params
-        .into_iter()
-        .fold(ArrayParams::new(), |mut array, param| {
-            array.insert(param).expect("a JSON value can be serialized");
-            array
-        })
+fn array_params(params: &[Value]) -> ArrayParams {
+    params.iter().fold(ArrayParams::new(), |mut array, param| {
+        array.insert(param).expect("a JSON value can be serialized");
+        array
+    })
 }
 
 fn transport_error(error: ClientError) -> TransportError {

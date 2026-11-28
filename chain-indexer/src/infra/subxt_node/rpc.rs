@@ -21,7 +21,9 @@ use log::{debug, error, info, warn};
 use metrics::{counter, gauge};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     num::NonZeroUsize,
+    slice,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -194,6 +196,12 @@ impl ReconnectPolicy {
         Duration::from_millis(millis).min(self.max_delay)
     }
 
+    /// Whether the given number of failures in a row is logged as an error: every `max_attempts`,
+    /// or every failure if it is 0.
+    pub(crate) fn escalates(&self, failures: usize) -> bool {
+        failures.is_multiple_of(self.max_attempts.max(1))
+    }
+
     /// Retry `attempt`, waiting before each try, until it succeeds. After every `max_attempts`
     /// failed tries the node counts as unreachable and an error is logged.
     pub(crate) async fn retry<T, F: Future<Output = Result<T, TransportError>>>(
@@ -213,7 +221,7 @@ impl ReconnectPolicy {
                 }
                 Err(error) => {
                     gauge!(metric::UNREACHABLE_SECONDS).set(lost.elapsed().as_secs_f64());
-                    if attempts % self.max_attempts.max(1) == 0 {
+                    if self.escalates(attempts) {
                         error!(
                             error:%,
                             attempts,
@@ -243,6 +251,8 @@ pub enum Error {
         "node lacks the required RPC methods {missing:?}; it must run with --state-pruning archive"
     )]
     MissingMethods { missing: Vec<&'static str> },
+    #[error("the node answered a batch of {calls} calls with {results} results")]
+    ResultCount { calls: usize, results: usize },
     #[error("cannot subscribe with {method}")]
     Subscribe {
         method: &'static str,
@@ -278,6 +288,9 @@ pub struct NodeRpc<T> {
     connection: Arc<AtomicU64>,
     /// Held while reconnecting, so that a lost connection is replaced once.
     reconnecting: Arc<Mutex<()>>,
+    /// Timeouts in a row by request size, in calls. An answer resets only its size's count, so
+    /// smaller requests answered do not hide larger ones timing out.
+    timeouts: Arc<parking_lot::Mutex<HashMap<usize, usize>>>,
     counters: Arc<Counters>,
 }
 
@@ -292,6 +305,7 @@ impl<T> Clone for NodeRpc<T> {
             reconnect_policy: self.reconnect_policy,
             connection: self.connection.clone(),
             reconnecting: self.reconnecting.clone(),
+            timeouts: self.timeouts.clone(),
             counters: self.counters.clone(),
         }
     }
@@ -313,6 +327,7 @@ impl<T: Transport> NodeRpc<T> {
             reconnect_policy,
             connection: Default::default(),
             reconnecting: Default::default(),
+            timeouts: Default::default(),
             counters: Default::default(),
         };
         gauge!(metric::CONNECTED).set(1.0);
@@ -340,7 +355,7 @@ impl<T: Transport> NodeRpc<T> {
         let chunks = batch
             .0
             .chunks(self.batch_size.get())
-            .map(|calls| self.send(calls.to_vec()));
+            .map(|calls| self.send(calls));
         let results = try_join_all(chunks).await?;
 
         Ok(results.into_iter().flatten().collect())
@@ -350,7 +365,7 @@ impl<T: Transport> NodeRpc<T> {
     pub async fn call<R: serde::de::DeserializeOwned>(&self, call: Call) -> Result<R, Error> {
         let method = call.method;
         let result = self
-            .send(vec![call])
+            .send(slice::from_ref(&call))
             .await?
             .pop()
             .expect("one result per call")
@@ -417,7 +432,7 @@ impl<T: Transport> NodeRpc<T> {
         }
     }
 
-    async fn send(&self, calls: Vec<Call>) -> Result<Vec<CallResult>, Error> {
+    async fn send(&self, calls: &[Call]) -> Result<Vec<CallResult>, Error> {
         let _permit = self
             .in_flight
             .acquire()
@@ -425,13 +440,19 @@ impl<T: Transport> NodeRpc<T> {
             .expect("in-flight semaphore is never closed");
 
         let results = self
-            .recovering(calls.len(), || self.transport.batch(calls.clone()))
+            .recovering(calls.len(), || self.transport.batch(calls))
             .await
             .map_err(|source| Error::BatchRejected {
                 batch_size: calls.len(),
                 source,
             })?;
-        self.count(&calls, &results);
+        if results.len() != calls.len() {
+            return Err(Error::ResultCount {
+                calls: calls.len(),
+                results: results.len(),
+            });
+        }
+        self.count(calls, &results);
 
         Ok(results)
     }
@@ -440,33 +461,45 @@ impl<T: Transport> NodeRpc<T> {
     /// attempt run again, and so is a timeout, as a half-open connection only times out; that ends
     /// every call on the connection, to be retried as well. Losing a freshly made connection again
     /// fails, most likely a proxy refusing the request's size. Every `reconnect_max_attempts`
-    /// timeouts in a row of the attempt, which sends `calls` calls, are logged as an error.
+    /// timeouts in a row of requests of the attempt's size are logged as an error, naming
+    /// `rpc_batch_size` if the attempt sends more than one call.
     async fn recovering<R, F: Future<Output = Result<R, TransportError>>>(
         &self,
         calls: usize,
         mut attempt: impl FnMut() -> F,
     ) -> Result<R, TransportError> {
         let mut reconnected = false;
-        let mut timeouts = 0;
 
         loop {
             let connection = self.connection.load(Ordering::SeqCst);
             match attempt().await {
-                Ok(value) => return Ok(value),
+                Ok(value) => {
+                    self.timeouts.lock().remove(&calls);
+                    return Ok(value);
+                }
                 Err(error @ TransportError::Disconnected(_)) if !reconnected => {
                     self.reconnect(connection, error).await;
                     reconnected = true;
                 }
                 Err(error @ TransportError::Timeout(_)) => {
-                    timeouts += 1;
-                    if timeouts % self.reconnect_policy.max_attempts.max(1) == 0 {
-                        error!(
-                            error:%,
-                            calls,
-                            timeouts;
-                            "node keeps not answering in time; if it answers smaller batches, \
-                             lower rpc_batch_size"
-                        );
+                    let timeouts = {
+                        let mut timeouts = self.timeouts.lock();
+                        let in_a_row = timeouts.entry(calls).or_default();
+                        *in_a_row += 1;
+                        *in_a_row
+                    };
+                    if self.reconnect_policy.escalates(timeouts) {
+                        if calls > 1 {
+                            error!(
+                                error:%,
+                                calls,
+                                timeouts;
+                                "node keeps timing out; if it answers smaller batches, lower \
+                                 rpc_batch_size"
+                            );
+                        } else {
+                            error!(error:%, timeouts; "node keeps timing out");
+                        }
                     }
                     self.reconnect(connection, error).await
                 }

@@ -15,22 +15,104 @@
 
 use crate::{
     infra::subxt_node::rpc::{NodeRpc, Subscription, Transport, hex, method},
-    pipeline::sourcing::{
-        AUTHORITY_SET_ITEMS, CNIGHT_MAPPINGS_ITEMS, D_PARAMETER, Error, STATE_KEY_ITEM,
-        SYSTEM_EVENTS_ITEM, TERMS_AND_CONDITIONS, storage_key,
-    },
+    pipeline::sourcing::Error,
 };
 use futures::StreamExt;
 use indexer_common::domain::{BlockHash, ByteVec};
+use log::warn;
 use parity_scale_codec::Encode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::LazyLock, time::Duration};
 use tokio::time::timeout;
 
+/// Every storage item the pipeline reads.
+pub const ALL: [StorageItem; 8] = [
+    AURA_AUTHORITIES,
+    BABE_AUTHORITIES,
+    CNIGHT_MAPPINGS[0],
+    CNIGHT_MAPPINGS[1],
+    D_PARAMETER,
+    STATE_KEY,
+    SYSTEM_EVENTS,
+    TERMS_AND_CONDITIONS,
+];
+/// The storage item holding Aura's authority set.
+pub const AURA_AUTHORITIES: StorageItem = StorageItem::new(
+    "Aura",
+    "Authorities",
+    b"57f8dc2f5ab09467896f47300f0424385e0621c4869aa60c02be9adcc98a0d1d",
+);
+/// Storage items holding a consensus engine's authority set. An item a runtime lacks is absent from
+/// a block's authority set.
+pub const AUTHORITY_SETS: [StorageItem; 2] = [AURA_AUTHORITIES, BABE_AUTHORITIES];
+/// The storage item holding BABE's authority set.
+pub const BABE_AUTHORITIES: StorageItem = StorageItem::new(
+    "Babe",
+    "Authorities",
+    b"1cb6f36e027abb2091cfb5110ab5087f5e0621c4869aa60c02be9adcc98a0d1d",
+);
+/// Storage maps holding the genesis cNight registrations: `Mappings` up to node 1.0, `Mapping`
+/// from node 2.0.
+pub const CNIGHT_MAPPINGS: [StorageItem; 2] = [
+    StorageItem::new(
+        "CNightObservation",
+        "Mappings",
+        b"bbf4abef611bc3c9ca8cee3af9d8f7d14732239c3eff01cda7d8c21ecf067453",
+    ),
+    StorageItem::new(
+        "CNightObservation",
+        "Mapping",
+        b"bbf4abef611bc3c9ca8cee3af9d8f7d1559191cdd22c99236677774060685a70",
+    ),
+];
+/// The storage item holding the D-Parameter.
+pub const D_PARAMETER: StorageItem = StorageItem::new(
+    "SystemParameters",
+    "DParameterStorage",
+    b"462867ad150c161b21cfc4daf2b50054ae1794b069666d904bd292df2e73d2c7",
+);
+/// The storage item holding the key of a block's end-of-block ledger state.
+pub const STATE_KEY: StorageItem = StorageItem::new(
+    "Midnight",
+    "StateKey",
+    b"2a760f9a173a6df5cd4373ff49fa999bd3b3812d84b965be98ec477e3575379b",
+);
+/// The storage item holding a block's events.
+pub const SYSTEM_EVENTS: StorageItem = StorageItem::new(
+    "System",
+    "Events",
+    b"26aa394eea5630e07c48ae0c9558cef780d41e5e16056765bc8461851072c9d7",
+);
+/// The storage item holding the terms and conditions.
+pub const TERMS_AND_CONDITIONS: StorageItem = StorageItem::new(
+    "SystemParameters",
+    "TermsAndConditionsStorage",
+    b"462867ad150c161b21cfc4daf2b500547e8b6444f5b63d90c6c4456d11c0c7f5",
+);
+
+/// A storage item, read raw: its pallet and entry, and its storage key, `twox128(pallet) ++
+/// twox128(entry)`, the key of a plain item or the key prefix of a map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageItem {
+    pub pallet: &'static str,
+    pub entry: &'static str,
+    pub key: [u8; 32],
+}
+
+impl StorageItem {
+    const fn new(pallet: &'static str, entry: &'static str, key: &[u8; 64]) -> Self {
+        let key = match const_hex::const_decode_to_array(key) {
+            Ok(key) => key,
+            Err(_) => panic!("storage key is not hex"),
+        };
+        Self { pallet, entry, key }
+    }
+}
+
 /// One result of an `archive_v1_storage` query.
 #[derive(Debug)]
-pub(super) struct StorageItem {
+pub(super) struct StorageResult {
     pub(super) key: ByteVec,
     pub(super) value: Option<ByteVec>,
     pub(super) hash: Option<ByteVec>,
@@ -49,6 +131,9 @@ enum StorageEvent {
         error: String,
     },
     StorageDone,
+    /// An event of a later version of the method, ignored.
+    #[serde(other)]
+    Other,
 }
 
 /// The longest wait for a storage query's next event: jsonrpsee's default request timeout, which
@@ -62,7 +147,7 @@ pub(super) async fn query_storage<T: Transport>(
     rpc: &NodeRpc<T>,
     hash: BlockHash,
     items: Vec<Value>,
-) -> Result<Vec<StorageItem>, Error> {
+) -> Result<Vec<StorageResult>, Error> {
     // Each item but a descendants query has at most one result.
     let most = items
         .iter()
@@ -134,7 +219,7 @@ pub(super) async fn query_storage<T: Transport>(
                         error: "more results than items queried".to_owned(),
                     });
                 }
-                items.push(StorageItem {
+                items.push(StorageResult {
                     key,
                     value,
                     hash: value_hash,
@@ -142,6 +227,7 @@ pub(super) async fn query_storage<T: Transport>(
             }
             StorageError { error } => return Err(Error::Storage { hash, error }),
             StorageDone => return Ok(items),
+            Other => warn!(hash:%; "ignoring an unknown archive_v1_storage event"),
         }
     }
 }
@@ -149,20 +235,12 @@ pub(super) async fn query_storage<T: Transport>(
 /// The counter key of a storage key's item, as `archive_v1_storage Pallet.Entry`.
 fn storage_label(key: &[u8]) -> &'static str {
     static LABELS: LazyLock<Vec<([u8; 32], String)>> = LazyLock::new(|| {
-        [
-            SYSTEM_EVENTS_ITEM,
-            STATE_KEY_ITEM,
-            D_PARAMETER,
-            TERMS_AND_CONDITIONS,
-        ]
-        .into_iter()
-        .chain(AUTHORITY_SET_ITEMS)
-        .chain(CNIGHT_MAPPINGS_ITEMS)
-        .map(|item @ (pallet, entry)| {
-            let label = format!("{} {pallet}.{entry}", method::ARCHIVE_STORAGE);
-            (storage_key(item), label)
-        })
-        .collect()
+        ALL.into_iter()
+            .map(|StorageItem { pallet, entry, key }| {
+                let label = format!("{} {pallet}.{entry}", method::ARCHIVE_STORAGE);
+                (key, label)
+            })
+            .collect()
     });
     static OTHER: LazyLock<String> = LazyLock::new(|| format!("{} other", method::ARCHIVE_STORAGE));
 
@@ -173,14 +251,14 @@ fn storage_label(key: &[u8]) -> &'static str {
 }
 
 /// An `archive_v1_storage` query item for the given storage item and query type.
-pub(super) fn storage_query(item: (&str, &str), query_type: &str) -> Value {
-    json!({ "key": hex(storage_key(item)), "type": query_type })
+pub(super) fn storage_query(item: StorageItem, query_type: &str) -> Value {
+    json!({ "key": hex(item.key), "type": query_type })
 }
 
 /// A block's storage query: its events, StateKey and D-Parameter, and the hashes of its authority
 /// set and terms and conditions, each smaller than the value.
 pub(super) fn block_storage_items() -> Vec<Value> {
-    [SYSTEM_EVENTS_ITEM, STATE_KEY_ITEM, D_PARAMETER]
+    [SYSTEM_EVENTS, STATE_KEY, D_PARAMETER]
         .into_iter()
         .map(|item| storage_query(item, "value"))
         .chain(authority_set_items("hash"))
@@ -197,39 +275,37 @@ pub(super) fn parent_storage_items() -> Vec<Value> {
         .collect()
 }
 
-/// Queries of the given type for every [AUTHORITY_SET_ITEMS] item.
+/// Queries of the given type for every [AUTHORITY_SETS] item.
 pub(super) fn authority_set_items(query_type: &str) -> impl Iterator<Item = Value> {
-    AUTHORITY_SET_ITEMS
+    AUTHORITY_SETS
         .into_iter()
         .map(move |item| storage_query(item, query_type))
 }
 
-fn find_item<'a>(items: &'a [StorageItem], item: (&str, &str)) -> Option<&'a StorageItem> {
-    let key = storage_key(item);
-    items.iter().find(|stored| *stored.key == key)
+fn find_item(items: &[StorageResult], item: StorageItem) -> Option<&StorageResult> {
+    items.iter().find(|stored| *stored.key == item.key)
 }
 
-/// The authority-set items present, as key and value, in [AUTHORITY_SET_ITEMS] order.
-pub(super) fn authority_set_of(items: &[StorageItem]) -> Vec<(ByteVec, ByteVec)> {
+/// The authority-set items present, as key and value, in [AUTHORITY_SETS] order.
+pub(super) fn authority_set_of(items: &[StorageResult]) -> Vec<(ByteVec, ByteVec)> {
     authority_set_entries(items, |item| item.value.as_ref())
 }
 
-/// The authority-set items present, as key and value hash, in [AUTHORITY_SET_ITEMS] order.
-pub(super) fn authority_set_hashes(items: &[StorageItem]) -> Vec<(ByteVec, ByteVec)> {
+/// The authority-set items present, as key and value hash, in [AUTHORITY_SETS] order.
+pub(super) fn authority_set_hashes(items: &[StorageResult]) -> Vec<(ByteVec, ByteVec)> {
     authority_set_entries(items, |item| item.hash.as_ref())
 }
 
 fn authority_set_entries(
-    items: &[StorageItem],
-    field: impl Fn(&StorageItem) -> Option<&ByteVec>,
+    items: &[StorageResult],
+    field: impl Fn(&StorageResult) -> Option<&ByteVec>,
 ) -> Vec<(ByteVec, ByteVec)> {
-    AUTHORITY_SET_ITEMS
+    AUTHORITY_SETS
         .into_iter()
         .filter_map(|item| {
-            let key = storage_key(item);
             items
                 .iter()
-                .filter(|stored| *stored.key == key)
+                .filter(|stored| *stored.key == item.key)
                 .find_map(|stored| {
                     field(stored).map(|bytes| (stored.key.to_owned(), bytes.to_owned()))
                 })
@@ -238,30 +314,30 @@ fn authority_set_entries(
 }
 
 /// The serialized D-Parameter; absent storage means `(0, 0)`.
-pub(super) fn d_parameter_of(items: &[StorageItem]) -> ByteVec {
+pub(super) fn d_parameter_of(items: &[StorageResult]) -> ByteVec {
     find_item(items, D_PARAMETER)
         .and_then(|item| item.value.to_owned())
         .unwrap_or_else(|| (0u16, 0u16).encode().into())
 }
 
 /// The value hash of the terms and conditions, if set.
-pub(super) fn terms_and_conditions_hash_of(items: &[StorageItem]) -> Option<ByteVec> {
+pub(super) fn terms_and_conditions_hash_of(items: &[StorageResult]) -> Option<ByteVec> {
     find_item(items, TERMS_AND_CONDITIONS).and_then(|item| item.hash.to_owned())
 }
 
 /// The serialized terms and conditions, if set.
-pub(super) fn terms_and_conditions_of(items: &[StorageItem]) -> Option<ByteVec> {
+pub(super) fn terms_and_conditions_of(items: &[StorageResult]) -> Option<ByteVec> {
     find_item(items, TERMS_AND_CONDITIONS).and_then(|item| item.value.to_owned())
 }
 
 /// The serialized `Midnight.StateKey` value.
-pub(super) fn state_key_of(items: &[StorageItem]) -> Option<ByteVec> {
-    find_item(items, STATE_KEY_ITEM).and_then(|item| item.value.to_owned())
+pub(super) fn state_key_of(items: &[StorageResult]) -> Option<ByteVec> {
+    find_item(items, STATE_KEY).and_then(|item| item.value.to_owned())
 }
 
 /// The serialized `System.Events` value; absent storage means no events.
-pub(super) fn events_of(items: &[StorageItem]) -> ByteVec {
-    find_item(items, SYSTEM_EVENTS_ITEM)
+pub(super) fn events_of(items: &[StorageResult]) -> ByteVec {
+    find_item(items, SYSTEM_EVENTS)
         .and_then(|item| item.value.to_owned())
         .unwrap_or_else(|| Vec::<()>::new().encode().into())
 }
@@ -271,9 +347,11 @@ mod tests {
     use crate::{
         infra::subxt_node::rpc::{NodeRpc, ReconnectPolicy, testing::FakeNode},
         pipeline::sourcing::{
-            AURA_AUTHORITIES, BABE_AUTHORITIES, CNIGHT_MAPPINGS_ITEMS, D_PARAMETER, Error,
-            STATE_KEY_ITEM, SYSTEM_EVENTS_ITEM, TERMS_AND_CONDITIONS, storage::query_storage,
-            storage_key,
+            Error,
+            storage::{
+                ALL, AURA_AUTHORITIES, BABE_AUTHORITIES, CNIGHT_MAPPINGS, D_PARAMETER, STATE_KEY,
+                SYSTEM_EVENTS, StorageItem, TERMS_AND_CONDITIONS, query_storage,
+            },
         },
     };
     use indexer_common::domain::ByteArray;
@@ -282,7 +360,10 @@ mod tests {
     use std::{fs, num::NonZeroUsize, path::Path, sync::Arc, time::Duration};
     use subxt::{
         Metadata,
-        ext::scale_value::{Value as ScaleValue, ValueDef, scale::decode_as_type},
+        ext::{
+            frame_decode::storage::encode_storage_key_prefix,
+            scale_value::{Value as ScaleValue, ValueDef, scale::decode_as_type},
+        },
     };
 
     #[tokio::test(start_paused = true)]
@@ -342,6 +423,23 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn unknown_storage_event_is_ignored() {
+        // An event of a later version of the method, between the result and the end.
+        let node = FakeNode::new(|_| Ok(Value::Null)).with_subscriptions(vec![vec![
+            json!({ "event": "storage", "key": "0x01", "value": "0x02" }),
+            json!({ "event": "storageWaitingForContinue" }),
+            json!({ "event": "storageDone" }),
+        ]]);
+        let items = vec![json!({ "key": "0x01", "type": "value" })];
+
+        let results = query_storage(&node_rpc(node), ByteArray([1; 32]), items)
+            .await
+            .expect("the query succeeds");
+
+        assert_eq!(results.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn descendants_query_results_are_not_capped() {
         // A descendants query has any number of results, e.g. the genesis cNight mappings.
         let result = |key| json!({ "event": "storage", "key": key, "value": "0x02" });
@@ -368,7 +466,7 @@ mod tests {
         let terms_and_conditions = ([9u8; 32], b"https://example.com".to_vec()).encode();
 
         for (node_version, metadata) in metadata() {
-            let storage_ty = |(pallet, entry): (&str, &str)| {
+            let storage_ty = |StorageItem { pallet, entry, .. }| {
                 let entry = metadata
                     .pallet_by_name(pallet)
                     .and_then(|pallet| pallet.storage())
@@ -426,19 +524,45 @@ mod tests {
 
     #[test]
     fn storage_keys() {
-        // Published key of `System.Events`.
+        // Each key is that of its names, and those of the published `System.Events` and of the
+        // StateKey the subxt-based node reads.
+        for StorageItem { pallet, entry, key } in ALL {
+            assert_eq!(
+                key,
+                encode_storage_key_prefix(pallet, entry),
+                "{pallet}.{entry}"
+            );
+        }
         assert_eq!(
-            const_hex::encode(storage_key(SYSTEM_EVENTS_ITEM)),
+            const_hex::encode(SYSTEM_EVENTS.key),
             "26aa394eea5630e07c48ae0c9558cef780d41e5e16056765bc8461851072c9d7"
         );
-        // The key the subxt-based node reads the StateKey from.
         assert_eq!(
-            const_hex::encode(storage_key(STATE_KEY_ITEM)),
+            const_hex::encode(STATE_KEY.key),
             "2a760f9a173a6df5cd4373ff49fa999bd3b3812d84b965be98ec477e3575379b"
         );
 
-        for (node_version, metadata) in metadata() {
-            let has = |(pallet, entry): (&str, &str)| {
+        // Each key is that of the storage prefix and entry name of every runtime that has the
+        // item, and some runtime has each.
+        let metadata = metadata();
+        for StorageItem { pallet, entry, key } in ALL {
+            let keys = metadata
+                .iter()
+                .filter_map(|(node_version, metadata)| {
+                    let storage = metadata.pallet_by_name(pallet)?.storage()?;
+                    let entry = storage.entry_by_name(entry)?;
+                    let key = encode_storage_key_prefix(storage.prefix(), entry.name());
+                    Some((node_version, key))
+                })
+                .collect::<Vec<_>>();
+            assert!(!keys.is_empty(), "no runtime has {pallet}.{entry}");
+            for (node_version, runtime_key) in keys {
+                assert_eq!(runtime_key, key, "{node_version}: {pallet}.{entry}");
+            }
+        }
+
+        for (node_version, metadata) in metadata {
+            let has = |StorageItem { pallet, entry, .. }| {
                 metadata
                     .pallet_by_name(pallet)
                     .and_then(|pallet| pallet.storage())
@@ -446,10 +570,10 @@ mod tests {
                     .is_some()
             };
 
-            assert!(has(SYSTEM_EVENTS_ITEM), "{node_version}: System.Events");
-            assert!(has(STATE_KEY_ITEM), "{node_version}: Midnight.StateKey");
+            assert!(has(SYSTEM_EVENTS), "{node_version}: System.Events");
+            assert!(has(STATE_KEY), "{node_version}: Midnight.StateKey");
             // An authority-set item decodes as its value type, to the last byte.
-            let decodes = |(pallet, entry): (&str, &str), value: Vec<u8>| {
+            let decodes = |StorageItem { pallet, entry, .. }, value: Vec<u8>| {
                 let ty = metadata
                     .pallet_by_name(pallet)
                     .and_then(|pallet| pallet.storage())
@@ -500,7 +624,7 @@ mod tests {
                 "{node_version}: SystemParameters.TermsAndConditionsStorage is a hash and a URL"
             );
             assert!(
-                CNIGHT_MAPPINGS_ITEMS.into_iter().any(has),
+                CNIGHT_MAPPINGS.into_iter().any(has),
                 "{node_version}: cNight mappings"
             );
         }

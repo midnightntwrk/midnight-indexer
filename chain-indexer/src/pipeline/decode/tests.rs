@@ -20,6 +20,7 @@ use crate::{
         AURA_ENGINE_ID, BABE_ENGINE_ID, Config,
         ConsensusEngine::*,
         SubxtNode,
+        header::SubstrateHeaderExt,
         rpc::{NodeRpc, ReconnectPolicy, WsTransport},
         runtimes,
     },
@@ -28,7 +29,10 @@ use crate::{
             AuthoritySetError, CpuPool, block_authorities, chunks_in_decode, decode,
             decode_d_parameter, decode_terms_and_conditions,
         },
-        sourcing::{self, AURA_AUTHORITIES, BABE_AUTHORITIES, MetadataCache, resolve, storage_key},
+        sourcing::{
+            self, MetadataCache, Runtime, metadata_spec_version, resolve,
+            storage::{AURA_AUTHORITIES, BABE_AUTHORITIES},
+        },
     },
 };
 use futures::{FutureExt, StreamExt, TryStreamExt, stream};
@@ -51,7 +55,10 @@ use std::{
 };
 use subxt::{
     Metadata,
-    config::substrate::{Digest, DigestItem, SubstrateHeader},
+    config::{
+        Hasher,
+        substrate::{BlakeTwo256, Digest, DigestItem, SubstrateHeader},
+    },
     utils::H256,
 };
 
@@ -135,7 +142,7 @@ async fn record_decode_fixtures() {
 
         use sourcing::Block::*;
         let sourced_metadata = match &sourced {
-            Genesis { metadata, .. } | Block { metadata, .. } => metadata.clone(),
+            Genesis { runtime, .. } | Block { runtime, .. } => runtime.metadata.clone(),
         };
         let metadata_hash = hex(sourced_metadata.hasher().hash());
         if std::panic::catch_unwind(|| metadata_with_hash(&metadata_hash)).is_err() {
@@ -184,6 +191,19 @@ fn decode_round_trip() {
 }
 
 #[test]
+fn fixture_headers_hash_to_their_blocks() {
+    for (name, fixture) in fixtures() {
+        let sourced = &fixture["sourced"];
+        let header = bytes(&sourced["header"]);
+        let header_hash = ByteArray(BlakeTwo256.hash(&header).0);
+        assert_eq!(header_hash, block_hash(&sourced["hash"]), "{name}");
+        // Recorded from the decoded header, re-encoded: the same bytes.
+        let decoded = SubstrateHeader::<H256>::decode(&mut &header[..]).expect("header decodes");
+        assert_eq!(decoded.encode(), header.as_ref(), "{name}");
+    }
+}
+
+#[test]
 fn unseen_runtime() {
     // A 2.1 spec version without a `.node` entry decodes with the metadata the block carries.
     let block = restamped(fixture_block("preview-2.1"), 2_001_001);
@@ -192,12 +212,6 @@ fn unseen_runtime() {
         decoded.protocol_version,
         ProtocolVersion::try_from(2_001_001_u32).unwrap()
     );
-
-    let block = restamped(fixture_block("preview-2.1"), 2_002_000);
-    assert!(matches!(
-        node::Block::try_from(block),
-        Err(super::Error::ProtocolVersion(..))
-    ));
 }
 
 #[test]
@@ -265,30 +279,34 @@ fn authorities_by_engine() {
 
 #[test]
 fn authority_set_guard() {
-    let (_, babe_trusted) = protocol_versions();
+    let (aura_only, babe_trusted) = protocol_versions();
 
-    // A runtime without the digest engine's authority set storage fails, naming it.
+    // A runtime without the digest engine's authority set storage fails, naming it: 2.1 has no
+    // Babe.Authorities.
     let babe = header_with(vec![babe_pre_digest(1)]);
-    let error = block_authorities(&babe, babe_trusted, &authority_set(), |(pallet, _)| {
-        pallet != "Babe"
-    })
+    let error = block_authorities(
+        &babe,
+        babe_trusted,
+        &authority_set(),
+        &metadata_of(aura_only),
+    )
     .expect_err("no BABE storage");
     assert!(matches!(
         error,
         AuthoritySetError::Missing {
             engine: Babe,
-            item: ("Babe", "Authorities")
+            item: BABE_AUTHORITIES
         }
     ));
 
     // A present but empty set gives no author.
     let aura = header_with(vec![aura_pre_digest()]);
     let empty = vec![(
-        storage_key(AURA_AUTHORITIES).to_vec().into(),
+        AURA_AUTHORITIES.key.to_vec().into(),
         Vec::<[u8; 32]>::new().encode().into(),
     )];
-    let authorities =
-        block_authorities(&aura, babe_trusted, &empty, |_| true).expect("authority set");
+    let authorities = block_authorities(&aura, babe_trusted, &empty, &metadata_of(babe_trusted))
+        .expect("authority set");
     assert_eq!(authorities, Some(vec![]));
 }
 
@@ -395,7 +413,7 @@ fn authorities(logs: Vec<DigestItem>, protocol_version: ProtocolVersion) -> Opti
         &header_with(logs),
         protocol_version,
         &authority_set(),
-        |_| true,
+        &metadata_of(protocol_version),
     )
     .expect("authority set")
 }
@@ -404,11 +422,11 @@ fn authorities(logs: Vec<DigestItem>, protocol_version: ProtocolVersion) -> Opti
 fn authority_set() -> Vec<(ByteVec, ByteVec)> {
     vec![
         (
-            storage_key(AURA_AUTHORITIES).to_vec().into(),
+            AURA_AUTHORITIES.key.to_vec().into(),
             vec![[1u8; 32], [2; 32]].encode().into(),
         ),
         (
-            storage_key(BABE_AUTHORITIES).to_vec().into(),
+            BABE_AUTHORITIES.key.to_vec().into(),
             vec![([6u8; 32], 1u64), ([7; 32], 1)].encode().into(),
         ),
     ]
@@ -493,6 +511,17 @@ fn header_with(logs: Vec<DigestItem>) -> SubstrateHeader<H256> {
 
 fn hex(bytes: impl AsRef<[u8]>) -> Value {
     const_hex::encode_prefixed(bytes).into()
+}
+
+/// The metadata of the `.node` runtime declaring the protocol version's spec version.
+fn metadata_of(protocol_version: ProtocolVersion) -> Metadata {
+    let spec_version = u32::from(protocol_version);
+    fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.node"))
+        .expect(".node can be read")
+        .filter_map(|entry| fs::read(entry.ok()?.path().join("metadata.scale")).ok())
+        .map(|bytes| Metadata::decode(&mut &bytes[..]).expect("metadata can be decoded"))
+        .find(|metadata| metadata_spec_version(metadata) == Some(spec_version))
+        .unwrap_or_else(|| panic!("no runtime with spec version {spec_version}"))
 }
 
 /// The metadata with the given hash: from the `.node` directory, else from the fixtures.
@@ -621,11 +650,11 @@ fn restamped(block: sourcing::Block, spec_version: u32) -> sourcing::Block {
     let sourcing::Block::Block {
         hash,
         height,
-        header,
+        header: (mut header, _),
         state_key,
         d_parameter,
         terms_and_conditions,
-        metadata,
+        runtime,
         parent,
         authority_set,
         extrinsics,
@@ -634,8 +663,7 @@ fn restamped(block: sourcing::Block, spec_version: u32) -> sourcing::Block {
     else {
         panic!("not genesis");
     };
-    let mut decoded = SubstrateHeader::<H256>::decode(&mut &header[..]).unwrap();
-    for log in decoded.digest.logs.iter_mut() {
+    for log in header.digest.logs.iter_mut() {
         if let DigestItem::Consensus(engine, data) = log
             && engine == b"MNSV"
         {
@@ -646,11 +674,14 @@ fn restamped(block: sourcing::Block, spec_version: u32) -> sourcing::Block {
     sourcing::Block::Block {
         hash,
         height,
-        header: decoded.encode().into(),
+        header: (
+            header,
+            ProtocolVersion::try_from(spec_version).expect("supported spec version"),
+        ),
         state_key,
         d_parameter,
         terms_and_conditions,
-        metadata,
+        runtime,
         parent,
         authority_set,
         extrinsics,
@@ -668,7 +699,7 @@ fn sourced_json(block: &sourcing::Block) -> Value {
             state_key,
             d_parameter,
             terms_and_conditions,
-            metadata,
+            runtime,
             ledger_state: _,
             cnight_mappings,
             extrinsics,
@@ -678,11 +709,11 @@ fn sourced_json(block: &sourcing::Block) -> Value {
             "extrinsics": extrinsics.iter().map(hex).collect::<Vec<_>>(),
             "events": hex(events),
             "hash": hex(hash),
-            "header": hex(header),
+            "header": hex(header.0.encode()),
             "state_key": hex(state_key),
             "d_parameter": hex(d_parameter),
             "terms_and_conditions": terms_and_conditions.as_ref().map(hex),
-            "metadata_hash": hex(metadata.hasher().hash()),
+            "metadata_hash": hex(runtime.metadata.hasher().hash()),
             "cnight_mappings": pairs(cnight_mappings),
         }),
         Block {
@@ -692,7 +723,7 @@ fn sourced_json(block: &sourcing::Block) -> Value {
             state_key,
             d_parameter,
             terms_and_conditions,
-            metadata,
+            runtime,
             parent,
             authority_set,
             extrinsics,
@@ -701,11 +732,11 @@ fn sourced_json(block: &sourcing::Block) -> Value {
             "kind": "block",
             "hash": hex(hash),
             "height": height,
-            "header": hex(header),
+            "header": hex(header.0.encode()),
             "state_key": hex(state_key),
             "d_parameter": hex(d_parameter),
             "terms_and_conditions": terms_and_conditions.as_ref().map(hex),
-            "metadata_hash": hex(metadata.hasher().hash()),
+            "metadata_hash": hex(runtime.metadata.hasher().hash()),
             "parent": { "hash": hex(parent) },
             "authority_set": pairs(authority_set),
             "extrinsics": extrinsics.iter().map(hex).collect::<Vec<_>>(),
@@ -715,7 +746,16 @@ fn sourced_json(block: &sourcing::Block) -> Value {
 }
 
 fn sourced_of(sourced: &Value) -> sourcing::Block {
-    let metadata = Arc::new(metadata_with_hash(&sourced["metadata_hash"]));
+    let metadata = metadata_with_hash(&sourced["metadata_hash"]);
+    let spec_version =
+        metadata_spec_version(&metadata).expect("metadata declares its spec version");
+    let runtime = Runtime::new(spec_version, Arc::new(metadata));
+    let header = SubstrateHeader::<H256>::decode(&mut &bytes(&sourced["header"])[..])
+        .expect("header decodes");
+    let protocol_version = header
+        .protocol_version()
+        .expect("supported protocol version")
+        .expect("protocol version");
     let d_parameter = bytes(&sourced["d_parameter"]);
     let terms_and_conditions = (!sourced["terms_and_conditions"].is_null())
         .then(|| bytes(&sourced["terms_and_conditions"]));
@@ -723,11 +763,11 @@ fn sourced_of(sourced: &Value) -> sourcing::Block {
     match sourced["kind"].as_str() {
         Some("genesis") => sourcing::Block::Genesis {
             hash: block_hash(&sourced["hash"]),
-            header: bytes(&sourced["header"]),
+            header: (header, protocol_version),
             state_key: bytes(&sourced["state_key"]),
             d_parameter,
             terms_and_conditions,
-            metadata,
+            runtime,
             ledger_state: vec![0xab].into(),
             cnight_mappings: pairs_of(&sourced["cnight_mappings"]),
             extrinsics: sourced["extrinsics"]
@@ -742,11 +782,11 @@ fn sourced_of(sourced: &Value) -> sourcing::Block {
             hash: block_hash(&sourced["hash"]),
             height: BlockNumber::try_from(sourced["height"].as_u64().expect("height"))
                 .expect("height is a block number"),
-            header: bytes(&sourced["header"]),
+            header: (header, protocol_version),
             state_key: bytes(&sourced["state_key"]),
             d_parameter,
             terms_and_conditions,
-            metadata,
+            runtime,
             parent: block_hash(&sourced["parent"]["hash"]),
             authority_set: pairs_of(&sourced["authority_set"]),
             extrinsics: sourced["extrinsics"]

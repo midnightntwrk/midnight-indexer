@@ -36,7 +36,7 @@ impl Delayed {
 }
 
 impl Transport for Delayed {
-    async fn batch(&self, calls: Vec<Call>) -> Result<Vec<CallResult>, TransportError> {
+    async fn batch(&self, calls: &[Call]) -> Result<Vec<CallResult>, TransportError> {
         self.delay().await;
         self.transport.batch(calls).await
     }

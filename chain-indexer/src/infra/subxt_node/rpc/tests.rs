@@ -13,7 +13,7 @@
 
 use crate::infra::subxt_node::rpc::{
     Batch, Call, CallResult, Count, Error, MAX_SUBSCRIPTIONS, NodeRpc, REQUIRED_METHODS,
-    ReconnectPolicy, TransportError, json_size, method, testing::FakeNode,
+    ReconnectPolicy, Subscription, Transport, TransportError, json_size, method, testing::FakeNode,
 };
 use futures::{StreamExt, TryStreamExt, stream};
 use indexer_common::domain::{BlockNumber, ByteArray};
@@ -26,7 +26,10 @@ use std::{
     },
     time::Duration,
 };
-use tokio::time::timeout;
+use tokio::{
+    task,
+    time::{sleep, timeout},
+};
 
 const POLICY: ReconnectPolicy = ReconnectPolicy {
     max_delay: Duration::from_millis(10),
@@ -68,6 +71,47 @@ async fn rejected_batch() {
 
     assert!(matches!(error, Error::BatchRejected { batch_size: 4, .. }));
     assert!(error.to_string().contains("rpc_batch_size"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn short_reply() {
+    // A transport answering every batch with one result too few.
+    struct ShortReplies;
+    impl Transport for ShortReplies {
+        async fn batch(&self, calls: &[Call]) -> Result<Vec<CallResult>, TransportError> {
+            Ok(calls[1..].iter().map(echo).collect())
+        }
+        async fn subscribe(
+            &self,
+            _method: &'static str,
+            _params: Vec<Value>,
+            _unsubscribe: &'static str,
+        ) -> Result<Subscription, TransportError> {
+            unreachable!("no subscriptions")
+        }
+        async fn reconnect(&self) -> Result<(), TransportError> {
+            Ok(())
+        }
+    }
+    let rpc = NodeRpc::new(
+        ShortReplies,
+        NonZeroUsize::new(4).unwrap(),
+        NonZeroUsize::MIN,
+        POLICY,
+    );
+
+    let error = rpc.batch(heights(3)).await.expect_err("the reply is short");
+
+    assert!(
+        matches!(
+            error,
+            Error::ResultCount {
+                calls: 3,
+                results: 2
+            }
+        ),
+        "{error:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -254,6 +298,31 @@ async fn timeout_retried() {
     assert_eq!(node.reconnects(), 2);
 }
 
+#[tokio::test(start_paused = true)]
+async fn smaller_answers_keep_a_larger_requests_timeouts() {
+    // Batches of three calls always time out, while single calls are answered.
+    let node = Arc::new(FakeNode::new(echo).with_timeout_for(|calls| calls.len() == 3));
+    let rpc = node_rpc(node, 4, 2);
+    let batch = task::spawn({
+        let rpc = rpc.clone();
+        async move { rpc.batch(heights(3)).await }
+    });
+
+    for _ in 0..5 {
+        sleep(Duration::from_secs(1)).await;
+        rpc.batch(heights(1))
+            .await
+            .expect("a single call is answered");
+    }
+
+    let timeouts = rpc.timeouts.lock().get(&3).copied().unwrap_or_default();
+    assert!(
+        timeouts > POLICY.max_attempts,
+        "{timeouts} timeouts in a row"
+    );
+    batch.abort();
+}
+
 #[test]
 fn backoff() {
     // From 10 ms, doubling, up to the maximum delay, however many attempts.
@@ -266,6 +335,21 @@ fn backoff() {
     assert_eq!(policy.delay(3), Duration::from_millis(80));
     assert_eq!(policy.delay(7), Duration::from_secs(1));
     assert_eq!(policy.delay(usize::MAX), Duration::from_secs(1));
+}
+
+#[test]
+fn escalation() {
+    // Every max_attempts failures in a row, or every failure without a maximum.
+    let policy = |max_attempts| ReconnectPolicy {
+        max_delay: Duration::from_secs(1),
+        max_attempts,
+    };
+
+    let escalated = (1..=7)
+        .filter(|&n| policy(3).escalates(n))
+        .collect::<Vec<_>>();
+    assert_eq!(escalated, [3, 6]);
+    assert!((1..=3).all(|n| policy(0).escalates(n)));
 }
 
 #[tokio::test(start_paused = true)]

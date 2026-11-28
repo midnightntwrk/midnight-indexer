@@ -37,7 +37,23 @@ pub(super) fn verify(
         .anchor
         .is_none_or(|anchor| chunk.last().map(Block::hash) == Some(anchor.hash));
     if !linked || !anchored {
-        return Err(Error::Unlinked(*planned.heights.start()));
+        // A run's first block is the finalized block at its height, and finality does not revert:
+        // if it is not the stored block's child, the stored block is not on the finalized chain,
+        // and no retry links it.
+        let height = *planned.heights.start();
+        if let (Some(stored), Some(first @ Block::Block { parent, .. })) =
+            (planned.parent, chunk.first())
+            && first.height() == height
+            && *parent != stored
+        {
+            return Err(Error::NotOnFinalizedChain {
+                height,
+                stored,
+                parent: *parent,
+            });
+        }
+        // Otherwise, e.g. after a switch of backend or a race with finality, a retry can link it.
+        return Err(Error::Unlinked(height));
     }
 
     let mut confirmed = progress

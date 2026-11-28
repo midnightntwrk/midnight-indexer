@@ -18,6 +18,7 @@ use chain_indexer::pipeline::{
     decode,
     sourcing::{Block, metadata_spec_version},
 };
+use parity_scale_codec::Encode;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
@@ -121,7 +122,7 @@ impl Sourced {
             sizes.entry(key).or_default().add(&sizes_of);
 
             let metadata = match block {
-                Block::Genesis { metadata, .. } | Block::Block { metadata, .. } => metadata,
+                Block::Genesis { runtime, .. } | Block::Block { runtime, .. } => &runtime.metadata,
             };
             let version = *by_metadata
                 .entry(Arc::as_ptr(metadata) as usize)
@@ -168,7 +169,7 @@ impl BlockSizes {
                 ..
             } => Self {
                 extrinsic_count: extrinsics.len(),
-                header: header.len(),
+                header: header.0.encoded_size(),
                 body: extrinsics.iter().map(|e| e.len()).sum(),
                 events: events.len(),
                 state_key: state_key.len(),
@@ -192,7 +193,7 @@ impl BlockSizes {
                 ..
             } => Self {
                 extrinsic_count: extrinsics.len(),
-                header: header.len(),
+                header: header.0.encoded_size(),
                 body: extrinsics.iter().map(|e| e.len()).sum(),
                 events: events.len(),
                 authorities: authority_set.iter().map(|(_, value)| value.len()).sum(),

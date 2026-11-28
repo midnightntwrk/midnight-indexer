@@ -13,23 +13,32 @@
 
 use crate::{
     domain::BlockRef,
-    infra::subxt_node::rpc::{Call, CallResult, method, testing::FakeNode},
+    infra::subxt_node::rpc::{self, Call, CallResult, ReconnectPolicy, method, testing::FakeNode},
     pipeline::sourcing::{
-        Block, Chunk, Error, Failures, Source, call_value,
+        Block, Chunk, Config, Error, Failures, Source, call_value,
         tests::chain::{Chain, bytes_of, config, follow, fork, hash, height_of, hex, start},
     },
 };
 use futures::{StreamExt, TryStreamExt};
 use indexer_common::domain::{BlockNumber, ByteArray, ProtocolVersionError};
+use parity_scale_codec::Encode;
 use serde_json::{Value, json};
 use std::{
+    mem,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
-use tokio::time::{sleep, timeout};
+use subxt::{
+    config::{
+        Hasher,
+        substrate::{BlakeTwo256, Digest, DigestItem, SubstrateHeader},
+    },
+    utils::H256,
+};
+use tokio::time::{Instant, sleep, timeout};
 
 pub(crate) mod chain;
 
@@ -123,7 +132,7 @@ async fn chunks_ahead_complete_while_the_producer_waits() {
 #[should_panic(expected = "node fails at 105")]
 async fn panic_while_sourcing_is_raised_in_the_stream() {
     // Rather than end the stream as if the run had finished.
-    let chain = Arc::new(Chain::default());
+    let (chain, _) = Chain::default().node();
     let node = FakeNode::new({
         let chain = chain.clone();
         move |call| {
@@ -218,40 +227,103 @@ async fn chunk_overlap() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn undecodable_header_ends_the_stream() {
-    // A header that cannot be decoded fails the same on every retry: the error is the last item.
-    let chain = Arc::new(Chain::default());
-    let node = FakeNode::new({
-        let chain = chain.clone();
-        move |call| {
-            if call.method == method::ARCHIVE_HEADER && height_of(&bytes_of(&call.params[0])) == 105
-            {
-                return Ok(json!("0x00"));
-            }
-            chain.respond(call)
+async fn unreadable_header_ends_the_stream() {
+    // Block 105's header is the block's, its hash the header's, but it cannot be read: it does not
+    // decode, has no protocol version, or an unsupported one. It fails the same on every retry, so
+    // the error is the last item.
+    let header = |logs| {
+        SubstrateHeader::<H256> {
+            parent_hash: H256(hash(104).0),
+            number: 105,
+            state_root: H256::zero(),
+            extrinsics_root: H256::zero(),
+            digest: Digest { logs },
         }
-    })
-    .with_subscribe({
-        let chain = chain.clone();
-        move |method, params| (method == method::ARCHIVE_STORAGE).then(|| chain.storage(params))
-    })
-    .with_subscriptions(vec![follow(1_000, 1_000)]);
-    let source = Source::new(Arc::new(node), config(2, 1));
-    let (chunks, _finalized) = source.run(start(99), None);
+        .encode()
+    };
+    let unsupported = DigestItem::Consensus(*b"MNSV", 2_002_000u32.encode());
+    // Each case's error by variant.
+    let any = hash(0);
+    let cases = [
+        (vec![0], Error::Header(any, "".into())),
+        (header(vec![]), Error::MissingProtocolVersion(any)),
+        (
+            header(vec![unsupported]),
+            Error::ProtocolVersion(any, ProtocolVersionError::Unsupported(0)),
+        ),
+    ];
+
+    for (header, expected) in cases {
+        let block = ByteArray(BlakeTwo256.hash(&header).0);
+        let (chain, _) = Chain::default().node();
+        let node = FakeNode::new({
+            let chain = chain.clone();
+            move |call| match call.method {
+                method::ARCHIVE_HASH_BY_HEIGHT if call.params[0] == 105 => Ok(json!([hex(block)])),
+                method::ARCHIVE_HEADER if bytes_of(&call.params[0]) == block.0 => Ok(hex(&header)),
+                _ => chain.respond(call),
+            }
+        })
+        .with_subscribe({
+            let chain = chain.clone();
+            move |method, params| {
+                (method == method::ARCHIVE_STORAGE).then(|| {
+                    // Block 105's storage, under its hash.
+                    let mut params = params.to_vec();
+                    if bytes_of(&params[0]) == block.0 {
+                        params[0] = hex(hash(105));
+                    }
+                    chain.storage(&params)
+                })
+            }
+        })
+        .with_subscriptions(vec![follow(1_000, 1_000)]);
+        let source = Source::new(Arc::new(node), config(2, 1));
+        let (chunks, _finalized) = source.run(start(99), None);
+
+        let items = timeout(Duration::from_secs(30), chunks.collect::<Vec<_>>())
+            .await
+            .expect("the stream ends");
+
+        let (last, chunks) = items.split_last().expect("items");
+        assert!(
+            last.as_ref()
+                .is_err_and(|error| mem::discriminant(error) == mem::discriminant(&expected)),
+            "{last:?}"
+        );
+        let heights = chunks
+            .iter()
+            .flat_map(|chunk| chunk.as_ref().expect("no other error"))
+            .map(Block::height)
+            .collect::<Vec<_>>();
+        // 103 waits for its child to confirm it, in the failing chunk.
+        assert_eq!(heights, (100..=102).collect::<Vec<_>>());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_from_a_block_off_the_finalized_chain_ends_the_stream() {
+    // The stored block at 99, of a fork, is not the parent of the node's finalized block at 100.
+    let (_, node) = Chain::default().node();
+    let node = node.with_subscriptions(vec![follow(1_000, 1_000)]);
+    let source = Source::new(Arc::new(node), config(10, 2));
+    let stored = BlockRef {
+        hash: fork(99),
+        height: 99,
+    };
+    let (chunks, _finalized) = source.run(Some(stored), None);
 
     let items = timeout(Duration::from_secs(30), chunks.collect::<Vec<_>>())
         .await
         .expect("the stream ends");
 
-    let (last, chunks) = items.split_last().expect("items");
-    assert!(matches!(last, Err(Error::Header(..))), "{last:?}");
-    let heights = chunks
-        .iter()
-        .flat_map(|chunk| chunk.as_ref().expect("no other error"))
-        .map(Block::height)
-        .collect::<Vec<_>>();
-    // 103 waits for its child to confirm it, in the failing chunk.
-    assert_eq!(heights, (100..=102).collect::<Vec<_>>());
+    assert!(
+        matches!(
+            items.as_slice(),
+            [Err(Error::NotOnFinalizedChain { height: 100, stored, .. })] if *stored == fork(99)
+        ),
+        "{items:?}"
+    );
 }
 
 #[test]
@@ -269,6 +341,7 @@ fn permanent_errors() {
             hash: block,
             source: "undecodable".into(),
         },
+        MissingStateKey(block),
         MissingGenesisLedgerState,
         MetadataVersion {
             hash: block,
@@ -276,21 +349,37 @@ fn permanent_errors() {
             found: vec![],
         },
         BlockNumber(u64::MAX),
+        BatchSize,
+        NotOnFinalizedChain {
+            height: 1,
+            stored: block,
+            parent: block,
+        },
         FinalizedEnded,
     ];
     let retried = [
+        Rpc(rpc::Error::Decode {
+            method: method::ARCHIVE_HEADER,
+            source: serde_json::from_str::<Value>("").unwrap_err(),
+        }),
+        FollowEvent(serde_json::from_str::<Value>("").unwrap_err()),
+        Hash("0x".to_owned()),
         MissingHeader(block),
+        HeaderHex(block, const_hex::FromHexError::OddLength),
         MissingBody(block),
         MissingBlock(block),
-        MissingStateKey(block),
         RuntimeCall {
-            function: "Metadata_metadata",
+            function: "Metadata_metadata_versions",
             hash: block,
             error: "unavailable".to_owned(),
         },
         Storage {
             hash: block,
             error: "unavailable".to_owned(),
+        },
+        HeaderMismatch {
+            hash: block,
+            header_hash: block,
         },
         HeightMismatch {
             hash: block,
@@ -306,6 +395,10 @@ fn permanent_errors() {
             finalized: 1,
         },
         Unlinked(1),
+        FinalizedHashes {
+            height: 1,
+            count: 3,
+        },
     ];
 
     for error in permanent {
@@ -387,6 +480,33 @@ async fn unresolved_height_clears_and_the_run_resumes() {
     let blocks = run_to_end(&source, start(99), 130).await;
 
     assert_canonical(&blocks, 100..=130);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failures_in_a_row_back_off() {
+    // The node answers height 100 with no block four times, then with its block: the producer
+    // waits 10, 20, 40 and 80 ms before the retries, doubling up to the maximum delay.
+    let (chain, _) = Chain::default().node();
+    let empty = first(4);
+    let node = node_answering(chain, move |call| {
+        (call.method == method::ARCHIVE_HASH_BY_HEIGHT && call.params[0] == 100 && empty())
+            .then(|| Ok(json!([])))
+    })
+    .with_subscriptions(vec![follow(1_000, 1_000)]);
+    let config = Config {
+        reconnect_policy: ReconnectPolicy {
+            max_delay: Duration::from_secs(1),
+            max_attempts: 3,
+        },
+        ..config(10, 2)
+    };
+    let source = Source::new(Arc::new(node), config);
+    let started = Instant::now();
+
+    let blocks = run_to_end(&source, start(99), 110).await;
+
+    assert_canonical(&blocks, 100..=110);
+    assert_eq!(started.elapsed(), Duration::from_millis(150));
 }
 
 #[tokio::test(start_paused = true)]

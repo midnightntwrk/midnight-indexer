@@ -20,18 +20,19 @@ use crate::{
         node,
     },
     infra::subxt_node::{
-        ConsensusEngine, SubxtNodeError, author_from_digest_logs, authoring_digest,
-        header::SubstrateHeaderExt, runtimes,
+        ConsensusEngine, SubxtNodeError, author_from_digest_logs, authoring_digest, runtimes,
     },
     pipeline::{
         metric::{self, Timer},
-        sourcing::{self, AURA_AUTHORITIES, BABE_AUTHORITIES, storage_key},
+        sourcing::{
+            self, Runtime,
+            storage::{AURA_AUTHORITIES, BABE_AUTHORITIES, StorageItem},
+        },
     },
 };
 use futures::{Stream, StreamExt, TryStreamExt, executor::block_on, stream};
 use indexer_common::domain::{
     BlockAuthor, BlockHash, BlockNumber, ByteArray, ByteVec, NodeVersion, ProtocolVersion,
-    ProtocolVersionError,
 };
 use parity_scale_codec::{Decode, DecodeAll};
 use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder, prelude::*};
@@ -41,9 +42,7 @@ use std::{
     sync::Arc,
 };
 use subxt::{
-    ArcMetadata, Metadata, OfflineClient, SubstrateConfig,
-    client::OfflineClientAtBlock,
-    config::substrate::{SpecVersionForRange, SubstrateHeader},
+    Metadata, SubstrateConfig, client::OfflineClientAtBlock, config::substrate::SubstrateHeader,
     utils::H256,
 };
 use thiserror::Error;
@@ -64,10 +63,6 @@ pub enum Error {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    #[error("block {0} has no protocol version header")]
-    MissingProtocolVersion(BlockHash),
-    #[error("unsupported protocol version in block {0}")]
-    ProtocolVersion(BlockHash, #[source] ProtocolVersionError),
     #[error(
         "block {hash} is authored by {engine}, but the metadata of its runtime {spec_version} has \
          no {pallet}.{entry} storage"
@@ -160,17 +155,17 @@ impl TryFrom<sourcing::Block> for node::Block {
         match block {
             Genesis {
                 hash,
-                header,
+                header: (header, protocol_version),
                 state_key,
                 d_parameter,
                 terms_and_conditions,
-                metadata,
+                runtime,
                 ledger_state,
                 cnight_mappings,
                 extrinsics,
                 events,
             } => {
-                let decoder = Decoder::new(hash, 0, &header, metadata)?;
+                let decoder = Decoder::new(hash, 0, header, protocol_version, runtime)?;
                 let details = decoder.details(
                     extrinsics.into_iter().map(Into::into).collect(),
                     events.into(),
@@ -213,17 +208,17 @@ impl TryFrom<sourcing::Block> for node::Block {
             Block {
                 hash,
                 height,
-                header,
+                header: (header, protocol_version),
                 state_key,
                 d_parameter,
                 terms_and_conditions,
-                metadata,
+                runtime,
                 parent,
                 authority_set,
                 extrinsics,
                 events,
             } => {
-                let decoder = Decoder::new(hash, height, &header, metadata)?;
+                let decoder = Decoder::new(hash, height, header, protocol_version, runtime)?;
                 let details = decoder.details(
                     extrinsics.into_iter().map(Into::into).collect(),
                     events.into(),
@@ -258,7 +253,7 @@ struct Decoder {
     header: SubstrateHeader<H256>,
     protocol_version: ProtocolVersion,
     node_version: NodeVersion,
-    metadata: ArcMetadata,
+    metadata: Arc<Metadata>,
     /// An offline client at this block, decoding against its runtime's metadata.
     client: OfflineClientAtBlock<SubstrateConfig>,
 }
@@ -267,30 +262,11 @@ impl Decoder {
     fn new(
         hash: BlockHash,
         height: BlockNumber,
-        header: &[u8],
-        metadata: ArcMetadata,
+        header: SubstrateHeader<H256>,
+        protocol_version: ProtocolVersion,
+        Runtime { metadata, client }: Runtime,
     ) -> Result<Self, Error> {
-        let header =
-            SubstrateHeader::<H256>::decode(&mut &*header).map_err(|error| Error::Decode {
-                hash,
-                height,
-                source: error.into(),
-            })?;
-        let protocol_version = header
-            .protocol_version()
-            .map_err(|error| Error::ProtocolVersion(hash, error))?
-            .ok_or(Error::MissingProtocolVersion(hash))?;
-
-        let spec_version = u32::from(protocol_version);
-        let config = SubstrateConfig::builder()
-            .set_metadata_for_spec_versions([(spec_version, metadata.clone())])
-            .set_spec_version_for_block_ranges([SpecVersionForRange {
-                block_range: u64::from(height)..u64::from(height) + 1,
-                spec_version,
-                transaction_version: 0,
-            }])
-            .build();
-        let client = OfflineClient::new_with_config(config)
+        let client = client
             .at_block(u64::from(height))
             .map_err(|error| Error::Decode {
                 hash,
@@ -352,26 +328,28 @@ impl Decoder {
     /// The author, resolved from the authoring digest against the authority set of its consensus
     /// engine (see [block_authorities]).
     fn author(&self, authority_set: &[(ByteVec, ByteVec)]) -> Result<Option<BlockAuthor>, Error> {
-        let authorities =
-            block_authorities(&self.header, self.protocol_version, authority_set, |item| {
-                has_storage(&self.metadata, item)
-            })
-            .map_err(|error| {
-                use AuthoritySetError::*;
-                match error {
-                    Missing {
-                        engine,
-                        item: (pallet, entry),
-                    } => Error::MissingAuthoritySet {
-                        hash: self.hash,
-                        engine: engine.into(),
-                        spec_version: u32::from(self.protocol_version),
-                        pallet,
-                        entry,
-                    },
-                    Decode(error) => self.error(error),
-                }
-            })?;
+        let authorities = block_authorities(
+            &self.header,
+            self.protocol_version,
+            authority_set,
+            &self.metadata,
+        )
+        .map_err(|error| {
+            use AuthoritySetError::*;
+            match error {
+                Missing {
+                    engine,
+                    item: StorageItem { pallet, entry, .. },
+                } => Error::MissingAuthoritySet {
+                    hash: self.hash,
+                    engine: engine.into(),
+                    spec_version: u32::from(self.protocol_version),
+                    pallet,
+                    entry,
+                },
+                Decode(error) => self.error(error),
+            }
+        })?;
         let Some(authorities) = authorities else {
             return Ok(None);
         };
@@ -396,8 +374,6 @@ impl Decoder {
     }
 }
 
-type StorageItem = (&'static str, &'static str);
-
 /// Why a block's authority set is unavailable.
 #[derive(Debug)]
 enum AuthoritySetError {
@@ -416,12 +392,14 @@ impl From<SubxtNodeError> for AuthoritySetError {
 }
 
 /// The authority set verifying a block's author: that of the engine of its authoring digest, from
-/// the block's authority-set items (see [sourcing::Block]); `None` without a digest.
+/// the block's authority-set items (see [sourcing::Block]); `None` without a digest. Fails if the
+/// block's runtime, by its metadata, has no authority-set item for that engine, as an absent item
+/// would read as an empty set.
 fn block_authorities(
     header: &SubstrateHeader<H256>,
     protocol_version: ProtocolVersion,
     authority_set: &[(ByteVec, ByteVec)],
-    has_storage: impl Fn(StorageItem) -> bool,
+    metadata: &Metadata,
 ) -> Result<Option<Vec<[u8; 32]>>, AuthoritySetError> {
     use ConsensusEngine::*;
 
@@ -431,14 +409,18 @@ fn block_authorities(
         Some((Babe, _)) => (Babe, BABE_AUTHORITIES),
     };
 
-    if !has_storage(item) {
+    let has_item = metadata
+        .pallet_by_name(item.pallet)
+        .and_then(|pallet| pallet.storage())
+        .and_then(|storage| storage.entry_by_name(item.entry))
+        .is_some();
+    if !has_item {
         return Err(AuthoritySetError::Missing { engine, item });
     }
 
-    let key = storage_key(item);
     let value = authority_set
         .iter()
-        .find(|(stored_key, _)| **stored_key == key)
+        .find(|(stored_key, _)| **stored_key == item.key)
         .map(|(_, value)| value);
 
     let authorities = match (engine, value) {
@@ -476,12 +458,4 @@ fn decode_terms_and_conditions(
         hash: ByteArray(hash),
         url: String::from_utf8_lossy(&url).into_owned(),
     })
-}
-
-fn has_storage(metadata: &Metadata, (pallet, entry): StorageItem) -> bool {
-    metadata
-        .pallet_by_name(pallet)
-        .and_then(|pallet| pallet.storage())
-        .and_then(|storage| storage.entry_by_name(entry))
-        .is_some()
 }

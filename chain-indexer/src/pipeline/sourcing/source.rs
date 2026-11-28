@@ -21,27 +21,27 @@ use crate::{
     pipeline::{
         metric::{self, Timer},
         sourcing::{
-            self, AURA_AUTHORITIES, BABE_AUTHORITIES, CNIGHT_MAPPINGS_ITEMS, Chunk, Error,
-            Producer, TERMS_AND_CONDITIONS, block_number,
+            self, Chunk, Error, Producer, block_number,
             chunk::Planned,
             decode_header, header_bytes,
-            metadata::MetadataCache,
+            metadata::{MetadataCache, Runtime},
             resolve::resolve,
             storage::{
-                authority_set_hashes, authority_set_items, authority_set_of, block_storage_items,
-                d_parameter_of, events_of, parent_storage_items, query_storage, state_key_of,
-                storage_query, terms_and_conditions_hash_of, terms_and_conditions_of,
+                AURA_AUTHORITIES, BABE_AUTHORITIES, CNIGHT_MAPPINGS, StorageItem,
+                TERMS_AND_CONDITIONS, authority_set_hashes, authority_set_items, authority_set_of,
+                block_storage_items, d_parameter_of, events_of, parent_storage_items,
+                query_storage, state_key_of, storage_query, terms_and_conditions_hash_of,
+                terms_and_conditions_of,
             },
-            storage_key,
         },
     },
 };
 use futures::{StreamExt, TryStreamExt, future::try_join, stream};
-use indexer_common::domain::{BlockHash, BlockNumber, ByteArray, ByteVec};
+use indexer_common::domain::{BlockHash, BlockNumber, ByteArray, ByteVec, ProtocolVersion};
 use metrics::counter;
 use serde_json::Value;
 use std::{collections::HashMap, future::Future};
-use subxt::ArcMetadata;
+use subxt::{config::substrate::SubstrateHeader, utils::H256};
 
 #[cfg(test)]
 mod tests;
@@ -142,8 +142,8 @@ pub(crate) async fn source<T: Transport>(
         let state_key = state_key_of(&storage).ok_or(Error::MissingStateKey(hash))?;
 
         let height = start + i as BlockNumber;
-        let decoded_header = decode_header(&header, hash)?;
-        let header_height = block_number(decoded_header.number)?;
+        let header = decode_header(&header, hash)?;
+        let header_height = block_number(header.number)?;
         if header_height != height {
             return Err(Error::HeightMismatch {
                 hash,
@@ -151,13 +151,13 @@ pub(crate) async fn source<T: Transport>(
                 header_height,
             });
         }
-        let protocol_version = decoded_header
+        let protocol_version = header
             .protocol_version()
             .map_err(|error| Error::ProtocolVersion(hash, error))?
             .ok_or(Error::MissingProtocolVersion(hash))?;
-        let parent_hash = ByteArray(decoded_header.parent_hash.0);
+        let parent_hash = ByteArray(header.parent_hash.0);
 
-        let metadata = metadata
+        let runtime = metadata
             .get(
                 rpc,
                 u32::from(protocol_version),
@@ -179,11 +179,11 @@ pub(crate) async fn source<T: Transport>(
         sourced.push(Block {
             hash,
             height,
-            header,
+            header: (header, protocol_version),
             parent_hash,
             state_key,
             d_parameter: d_parameter_of(&storage),
-            metadata,
+            runtime,
             extrinsics,
             events: events_of(&storage),
             authority_set: vec![],
@@ -238,11 +238,11 @@ pub(crate) async fn source<T: Transport>(
 struct Block {
     hash: BlockHash,
     height: BlockNumber,
-    header: ByteVec,
+    header: (SubstrateHeader<H256>, ProtocolVersion),
     parent_hash: BlockHash,
     state_key: ByteVec,
     d_parameter: ByteVec,
-    metadata: ArcMetadata,
+    runtime: Runtime,
     extrinsics: Vec<ByteVec>,
     events: ByteVec,
     authority_set: Vec<(ByteVec, ByteVec)>,
@@ -269,7 +269,7 @@ impl Block {
                 state_key: self.state_key,
                 d_parameter: self.d_parameter,
                 terms_and_conditions,
-                metadata: self.metadata,
+                runtime: self.runtime,
                 ledger_state: genesis.ledger_state,
                 cnight_mappings: genesis.cnight_mappings,
                 extrinsics: self.extrinsics,
@@ -282,7 +282,7 @@ impl Block {
                 state_key: self.state_key,
                 d_parameter: self.d_parameter,
                 terms_and_conditions,
-                metadata: self.metadata,
+                runtime: self.runtime,
                 parent: self.parent_hash,
                 authority_set: self.authority_set,
                 extrinsics: self.extrinsics,
@@ -366,7 +366,7 @@ async fn genesis<T: Transport>(rpc: &NodeRpc<T>, hash: BlockHash) -> Result<Gene
             })
     };
 
-    let items = CNIGHT_MAPPINGS_ITEMS
+    let items = CNIGHT_MAPPINGS
         .into_iter()
         .map(|item| storage_query(item, "descendantsValues"))
         .collect();
@@ -416,10 +416,9 @@ fn authority_set(
     parent: Option<&[(ByteVec, ByteVec)]>,
     own: Option<&[(ByteVec, ByteVec)]>,
 ) -> Vec<(ByteVec, ByteVec)> {
-    let entry = |set: &[(ByteVec, ByteVec)], item| {
-        let key = storage_key(item);
+    let entry = |set: &[(ByteVec, ByteVec)], item: StorageItem| {
         set.iter()
-            .find(|(stored_key, _)| **stored_key == key)
+            .find(|(stored_key, _)| **stored_key == item.key)
             .cloned()
     };
 

@@ -17,7 +17,8 @@
 //! Settings, from env vars:
 //! - `SOURCE_FROM`, `SOURCE_COUNT`: the heights sourced; from genesis, and up to the finalized
 //!   height at start, if unset or empty;
-//! - `SOURCE_CHUNK_SIZE`, `SOURCE_CHUNKS_AHEAD`, `RPC_BATCH_SIZE`, `RPC_BATCHES_IN_FLIGHT`;
+//! - `SOURCE_CHUNK_SIZE`, `SOURCE_CHUNKS_AHEAD`, `RPC_BATCH_SIZE` (at least 2),
+//!   `RPC_BATCHES_IN_FLIGHT`;
 //! - `NODE_LATENCY_MS`: a round trip added to each batch and subscription;
 //! - `DECODE_CPU_THREADS`: decode on that many threads, no decode if unset;
 //! - `CONSUMER_SLEEP_MS`: the time the consumer sleeps per block.
@@ -76,6 +77,10 @@ async fn source_throughput() {
             max_attempts: 10,
         },
     };
+    assert!(
+        config.rpc_batch_size.get() >= 2,
+        "RPC_BATCH_SIZE is at least 2"
+    );
     let decode_cpu_threads = optional_setting::<NonZeroUsize>("DECODE_CPU_THREADS");
     let consumer_sleep = Duration::from_millis(setting("CONSUMER_SLEEP_MS", 0));
     let latency = Duration::from_millis(setting("NODE_LATENCY_MS", 0));
