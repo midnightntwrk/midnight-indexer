@@ -276,8 +276,9 @@ impl Error {
 /// Settings of the block sourcing pipeline.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
-    /// The most heights per sourced chunk. An emitted chunk can carry one block more: the last
-    /// block of the chunk before, held back until this chunk confirms it.
+    /// The most heights per sourced chunk, except the chunk ending at the finalized tip, which
+    /// holds every height within the finality margin of it. An emitted chunk can carry one block
+    /// more: the last block of the chunk before, held back until this chunk confirms it.
     pub chunk_size: NonZeroUsize,
     /// The most chunks in progress, and the most sourced chunks waiting to be received: with one
     /// being emitted, at most `2 * chunks_ahead + 1` sourced chunks are held, and one block held
@@ -360,8 +361,8 @@ impl<T: Transport> Source<T> {
     /// finalized block.
     ///
     /// A block is emitted once the next block links to it, or as the finalized block. The block at
-    /// `end` is the exception: emitted when the run ends, unconfirmed unless it is the finalized
-    /// block.
+    /// `end` is the exception: emitted when the run ends, unconfirmed unless its chunk ends at the
+    /// finalized block.
     ///
     /// An error that a retry cannot fix, e.g. an unsupported runtime, is the stream's last item; any
     /// other is retried, resuming after the last block yielded. A panic in the pipeline's tasks is
@@ -583,7 +584,13 @@ impl<T: Transport> Producer<T> {
                         // Cancelled: the runtime is shutting down.
                         Err(_) => return Ok(()),
                     };
-                    let confirmed = verify(progress, &planned, chunk, genesis_hash)?;
+                    // The run's end can lie below the finalized block its last chunk is sourced
+                    // up to. The blocks above the end only link those below to the finalized
+                    // block, and are not emitted.
+                    let confirmed = verify(progress, &planned, chunk, genesis_hash)?
+                        .into_iter()
+                        .take_while(|block| self.end.is_none_or(|end| block.height() <= end))
+                        .collect();
                     self.emit(progress, confirmed).await;
                 }
                 changed = self.finalized.changed(), if in_progress.is_empty() => {

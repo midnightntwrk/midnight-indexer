@@ -176,19 +176,27 @@ async fn resumed_run_takes_the_indexed_block_as_parent() {
 
 #[tokio::test(start_paused = true)]
 async fn wrong_block_at_the_finalized_height_is_not_emitted() {
-    // The node answers the finalized height 1_000 with a fork block, unlike the finalized hash
-    // from chainHead_v1_follow. The chunk ending there never confirms, and neither does 999.
+    // The node answers the finalized height 20 with a fork block, unlike the finalized hash from
+    // chainHead_v1_follow. Every height up to it is within the finality margin, so they make one
+    // chunk ending there, which never confirms: nothing is emitted.
     let (_, node) = Chain {
-        forks: vec![1_000],
+        forks: vec![20],
         ..Default::default()
     }
     .node();
-    let node = node.with_subscriptions(vec![follow(1_000, 1_000)]);
+    let node = node.with_subscriptions(vec![follow(20, 20)]);
+    let source = Source::new(Arc::new(node), config(10, 1));
+
+    assert!(emitted_heights(&source, start(9)).await.is_empty());
+
+    // With the finalized block at 20, the same run emits every height.
+    let (_, node) = Chain::default().node();
+    let node = node.with_subscriptions(vec![follow(20, 20)]);
     let source = Source::new(Arc::new(node), config(10, 1));
 
     assert_eq!(
-        emitted_heights(&source, start(989)).await,
-        (990..=998).collect::<Vec<_>>()
+        emitted_heights(&source, start(9)).await,
+        (10..=20).collect::<Vec<_>>()
     );
 }
 
@@ -553,6 +561,38 @@ async fn bounded_run_emits_its_last_block() {
     let blocks = run_to_end(&source, start(99), 105).await;
 
     assert_canonical(&blocks, 100..=105);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounded_run_within_the_finality_margin_links_to_the_finalized_block() {
+    // The run ends at 15, within the finality margin of the finalized block at 20, so its chunk is
+    // sourced up to 20. Asked for the block at height 20, the node answers with another block than
+    // the finalized one, as a node behind in finality can. The chunk never confirms, and nothing
+    // up to 15 is emitted.
+    let (_, node) = Chain {
+        forks: vec![20],
+        ..Default::default()
+    }
+    .node();
+    let node = node.with_subscriptions(vec![follow(20, 20)]);
+    let source = Source::new(Arc::new(node), config(10, 1));
+    let (chunks, _finalized) = source.run(start(9), Some(15));
+
+    let chunks = chunks
+        .take_until(sleep(Duration::from_secs(30)))
+        .collect::<Vec<_>>()
+        .await;
+
+    assert!(chunks.is_empty(), "{chunks:?}");
+
+    // With the finalized block at 20, the same run emits its heights, and none beyond its end.
+    let (_, node) = Chain::default().node();
+    let node = node.with_subscriptions(vec![follow(20, 20)]);
+    let source = Source::new(Arc::new(node), config(10, 1));
+
+    let blocks = run_to_end(&source, start(9), 15).await;
+
+    assert_canonical(&blocks, 10..=15);
 }
 
 #[tokio::test(start_paused = true)]
