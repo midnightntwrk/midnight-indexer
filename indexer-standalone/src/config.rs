@@ -27,6 +27,7 @@ use wallet_indexer::application as wallet_app;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
+    /// Stack size of each Tokio thread and of each decode thread.
     #[serde(with = "byte_unit_serde")]
     pub thread_stack_size: u64,
 

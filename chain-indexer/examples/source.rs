@@ -1,13 +1,17 @@
 use anyhow::Context;
 use chain_indexer::{
-    domain::BlockRef,
+    domain::{BlockRef, node},
     infra::subxt_node::Config,
-    pipeline::{self, decode::CpuPool, sourcing::Source},
+    pipeline::{
+        self,
+        decode::{CpuPool, TEST_STACK_SIZE},
+        sourcing::Source,
+    },
 };
 use clap::Parser;
 use futures::TryStreamExt;
 use indexer_common::domain::BlockNumber;
-use std::{num::NonZeroUsize, pin::pin, sync::Arc, time::Duration};
+use std::{fs, num::NonZeroUsize, path::PathBuf, pin::pin, sync::Arc, time::Duration};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -27,6 +31,9 @@ struct Cli {
     /// How many blocks to print; unlimited if omitted.
     #[arg(long)]
     count: Option<BlockNumber>,
+    /// A directory to write each transaction's bytes to, as `<height>-<index>-<kind>.raw`.
+    #[arg(long)]
+    save_transactions: Option<PathBuf>,
 }
 
 impl Cli {
@@ -44,7 +51,9 @@ impl Cli {
         let source = Source::connect(&config.url, (&config).into())
             .await
             .context("connect block source")?;
-        let pool = Arc::new(CpuPool::new(NonZeroUsize::MIN).context("create decode pool")?);
+        let pool = Arc::new(
+            CpuPool::new(NonZeroUsize::MIN, TEST_STACK_SIZE).context("create decode pool")?,
+        );
 
         let from = self.from.unwrap_or(0);
         let start = match from {
@@ -73,8 +82,23 @@ impl Cli {
                 u32::from(block.protocol_version),
                 block.author
             );
-            for transaction in &block.transactions {
-                println!("\t## {transaction:?}");
+            for (index, (phase, transaction, outcome)) in block.transactions.iter().enumerate() {
+                let (kind, hash, bytes) = match transaction {
+                    node::Transaction::Regular(transaction) => {
+                        ("regular", transaction.hash, &transaction.raw)
+                    }
+                    node::Transaction::System(transaction) => {
+                        ("system", transaction.hash, &transaction.raw)
+                    }
+                };
+                println!(
+                    "\t## {kind} transaction {hash}, {} bytes, {phase:?}: {outcome:?}",
+                    bytes.len()
+                );
+                if let Some(dir) = &self.save_transactions {
+                    let file = dir.join(format!("{}-{index}-{kind}.raw", block.height));
+                    fs::write(&file, bytes).with_context(|| format!("write {}", file.display()))?;
+                }
             }
         }
 

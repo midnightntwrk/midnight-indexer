@@ -220,8 +220,11 @@ fn run() -> anyhow::Result<()> {
                     _ = sigterm.recv() => return Ok(()),
                 };
                 let decode_pool = Arc::new(
-                    CpuPool::new(application_config.decode_cpu_threads)
-                        .context("create decode pool")?,
+                    CpuPool::new(
+                        application_config.decode_cpu_threads,
+                        thread_stack_size as usize,
+                    )
+                    .context("create decode pool")?,
                 );
                 let blocks = |start| pipeline::finalized_blocks(&source, decode_pool, start, None);
                 chain_app::run(

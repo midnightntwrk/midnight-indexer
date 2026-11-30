@@ -439,6 +439,20 @@ impl LedgerState {
         &self,
         transaction: node::RegularTransaction,
     ) -> Result<RegularTransaction, Error> {
+        // The indexer's transaction hash is SHA-256 of the transaction's bytes, whereas the
+        // ledger's hashes its re-serialization. They are equal because deserialization accepts
+        // only the normal form. Applying a regular transaction checks this, and this transaction
+        // is never applied, so it is deserialized here, in debug builds only.
+        debug_assert_eq!(
+            ledger::Transaction::deserialize(
+                &transaction.raw,
+                transaction.protocol_version.ledger_version()
+            )
+            .map(|ledger_transaction| ledger_transaction.hash())
+            .ok(),
+            Some(transaction.hash)
+        );
+
         let mut transaction = RegularTransaction::from(transaction);
 
         self.set_state_range(
@@ -893,12 +907,13 @@ mod apply_transactions_tblock_tests {
     };
     use indexer_common::{
         domain::{
-            BlockHash, LedgerVersion, ProtocolVersion, SerializedTransaction, TransactionHash,
-            TransactionResult, ledger,
+            BlockHash, ByteArray, LedgerVersion, ProtocolVersion, SerializedTransaction,
+            TransactionHash, TransactionResult, ledger,
         },
         error::BoxError,
         testing::{Malformed, NETWORK_ID, dust_registration, init_ledger_db, malformed},
     };
+    use sha2::{Digest, Sha256};
     use std::fs;
 
     // Block time of every test block, in seconds. Each test sets its parent block time relative to
@@ -1472,7 +1487,8 @@ mod apply_transactions_tblock_tests {
             .enumerate()
             .map(|(i, (raw, outcome))| {
                 let transaction = ledger::Transaction::deserialize(raw, ledger_version)?;
-                let tx_hash = transaction.hash();
+                // Decode's hash: SHA-256 of the transaction's bytes.
+                let tx_hash = ByteArray(Sha256::digest(raw.as_ref()).into());
                 let transaction = node::Transaction::Regular(node::RegularTransaction {
                     hash: tx_hash,
                     protocol_version,

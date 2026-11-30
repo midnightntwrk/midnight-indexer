@@ -28,7 +28,9 @@ use crate::{
     infra::subxt_node::SubxtNodeError,
 };
 use indexer_common::{
-    domain::{ByteVec, NodeVersion, TransactionHash, bridge::BridgeEvent},
+    domain::{
+        ByteVec, LedgerVersion, NodeVersion, ProtocolVersion, TransactionHash, bridge::BridgeEvent,
+    },
     error::BoxError,
 };
 use parity_scale_codec::Decode;
@@ -67,30 +69,42 @@ pub enum Transaction {
 }
 
 impl Transaction {
-    /// The hash the ledger computes: SHA-256 over the transaction's tagged serialization, which is
-    /// the bytes on chain.
-    fn hash(&self) -> TransactionHash {
+    /// The hash the ledger computes: SHA-256 of the transaction's bytes, as the ledger hashes them
+    /// while it accepts only the canonical encoding; a new ledger version is added once that holds
+    /// for it.
+    pub fn hash(&self, ledger_version: LedgerVersion) -> TransactionHash {
+        match ledger_version {
+            LedgerVersion::V8 | LedgerVersion::V9 => {
+                <[u8; 32]>::from(Sha256::digest(self.bytes())).into()
+            }
+        }
+    }
+
+    /// The serialized transaction.
+    pub fn bytes(&self) -> &ByteVec {
         let (Self::Regular(bytes) | Self::System(bytes)) = self;
-        <[u8; 32]>::from(Sha256::digest(bytes)).into()
+        bytes
     }
 }
 
 /// Decode block details from raw extrinsics and events depending on the given protocol version.
 pub async fn decode_block_details(
-    node_version: NodeVersion,
+    protocol_version: ProtocolVersion,
     client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
     block: BlockRef,
     extrinsics: Vec<Vec<u8>>,
     events: Vec<u8>,
 ) -> Result<BlockDetails, SubxtNodeError> {
+    let ledger = protocol_version.ledger_version();
+
     // TODO Replace this often repeated pattern with a macro?
-    use NodeVersion::*;
-    match node_version {
-        V0_22 => v0_22_0::make_block_details(client, block, extrinsics, events).await,
-        V1_0 => v1_0_300::make_block_details(client, block, extrinsics, events).await,
-        V2_0 => v2_0_0::make_block_details(client, block, extrinsics, events).await,
-        V2_1 => v2_1_100::make_block_details(client, block, extrinsics, events).await,
-        V3_0 => v3_0_0::make_block_details(client, block, extrinsics, events).await,
+    use ProtocolVersion::*;
+    match protocol_version {
+        V0_22(_) => v0_22_0::make_block_details(client, block, ledger, extrinsics, events).await,
+        V1_0(_) => v1_0_300::make_block_details(client, block, ledger, extrinsics, events).await,
+        V2_0(_) => v2_0_0::make_block_details(client, block, ledger, extrinsics, events).await,
+        V2_1(_) => v2_1_100::make_block_details(client, block, ledger, extrinsics, events).await,
+        V3_0(_) => v3_0_0::make_block_details(client, block, ledger, extrinsics, events).await,
     }
 }
 
@@ -169,6 +183,7 @@ pub fn decode_genesis_cnight_registrations(
 /// it failed.
 fn transactions(
     block: BlockRef,
+    ledger_version: LedgerVersion,
     calls: Vec<impl CallExt>,
     events: &[(Phase, EventIndex, impl EventExt + SystemTransaction)],
 ) -> Vec<(Phase, Transaction, Result<Applied, String>)> {
@@ -182,7 +197,7 @@ fn transactions(
         .collect::<BTreeMap<_, _>>();
 
     if block.height == 0 {
-        return genesis_transactions(extrinsics);
+        return genesis_transactions(extrinsics, ledger_version);
     }
 
     let transactions = events
@@ -202,7 +217,7 @@ fn transactions(
             } else if event.is_success() {
                 // The successful dispatch of the extrinsic the event is recorded under, for a
                 // regular transaction no outcome was attributed to.
-                attribute_success(block, &mut extrinsics, *phase)
+                attribute_success(block, ledger_version, &mut extrinsics, *phase)
             } else {
                 // Any other event has nothing to do with transactions.
                 None
@@ -218,11 +233,12 @@ fn transactions(
 /// the body, in body order, taken as applied, with the hash computed from its bytes.
 fn genesis_transactions(
     extrinsics: BTreeMap<ExtrinsicIndex, Transaction>,
+    ledger_version: LedgerVersion,
 ) -> Vec<(Phase, Transaction, Result<Applied, String>)> {
     extrinsics
         .into_iter()
         .map(|(index, transaction)| {
-            let tx_hash = transaction.hash();
+            let tx_hash = transaction.hash(ledger_version);
 
             (
                 Phase::ApplyExtrinsic(index),
@@ -271,6 +287,7 @@ fn attribute_outcome(
 /// indexed as it was before outcomes were followed.
 fn attribute_success(
     block: BlockRef,
+    ledger_version: LedgerVersion,
     extrinsics: &mut BTreeMap<ExtrinsicIndex, Transaction>,
     phase: Phase,
 ) -> Option<(Phase, Transaction, Result<Applied, String>)> {
@@ -287,7 +304,7 @@ fn attribute_success(
                 ),
             );
             extrinsics.remove(&index).map(|transaction| {
-                let tx_hash = transaction.hash();
+                let tx_hash = transaction.hash(ledger_version);
                 (phase, transaction, Ok(Applied::Fully { tx_hash }))
             })
         }
@@ -410,11 +427,9 @@ mod tests {
         let client = OfflineClient::new_with_config(config)
             .at_block(block.height)
             .unwrap();
-        let node_version = ProtocolVersion::try_from(spec_version)
-            .unwrap()
-            .node_version();
+        let protocol_version = ProtocolVersion::try_from(spec_version).unwrap();
 
-        decode_block_details(node_version, &client, block, extrinsics, events).await
+        decode_block_details(protocol_version, &client, block, extrinsics, events).await
     }
 
     fn metadata(metadata_dir: &str) -> Metadata {
@@ -751,27 +766,33 @@ mod tests {
 
     #[test]
     fn genesis_takes_every_transaction_in_body_order_hashed_from_its_bytes() {
-        let transactions = genesis_transactions(BTreeMap::from([
-            (2, Transaction::Regular(bytes(2))),
-            (1, Transaction::System(bytes(1))),
-        ]));
         let hash = |n| <[u8; 32]>::from(Sha256::digest(bytes(n))).into();
+        for ledger_version in LedgerVersion::ALL {
+            let transactions = genesis_transactions(
+                BTreeMap::from([
+                    (2, Transaction::Regular(bytes(2))),
+                    (1, Transaction::System(bytes(1))),
+                ]),
+                ledger_version,
+            );
 
-        assert_eq!(
-            transactions,
-            [
-                (
-                    Phase::ApplyExtrinsic(1),
-                    Transaction::System(bytes(1)),
-                    Ok(Applied::Fully { tx_hash: hash(1) })
-                ),
-                (
-                    Phase::ApplyExtrinsic(2),
-                    Transaction::Regular(bytes(2)),
-                    Ok(Applied::Fully { tx_hash: hash(2) })
-                ),
-            ]
-        );
+            assert_eq!(
+                transactions,
+                [
+                    (
+                        Phase::ApplyExtrinsic(1),
+                        Transaction::System(bytes(1)),
+                        Ok(Applied::Fully { tx_hash: hash(1) })
+                    ),
+                    (
+                        Phase::ApplyExtrinsic(2),
+                        Transaction::Regular(bytes(2)),
+                        Ok(Applied::Fully { tx_hash: hash(2) })
+                    ),
+                ],
+                "{ledger_version}"
+            );
+        }
     }
 
     /// Builds synthetic blocks, with pallet, call and event indices looked up in the metadata so
@@ -1149,7 +1170,10 @@ mod tests {
                 .await
                 .unwrap();
 
-            let tx_hash = Transaction::Regular(bytes(7)).hash();
+            let ledger_version = ProtocolVersion::try_from(spec_version)
+                .unwrap()
+                .ledger_version();
+            let tx_hash = Transaction::Regular(bytes(7)).hash(ledger_version);
             assert_eq!(
                 details.transactions,
                 [regular_item(1, 7, Ok(Applied::Fully { tx_hash }))],

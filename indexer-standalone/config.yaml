@@ -1,3 +1,5 @@
+# Stack of each Tokio thread, and of each decode thread (application.decode_cpu_threads),
+# which deserializes ledger transactions.
 thread_stack_size: "24MiB"
 
 # Cap for the Tokio blocking pool, shared by chain-indexer, wallet-indexer,

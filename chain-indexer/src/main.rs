@@ -102,7 +102,11 @@ fn run() -> anyhow::Result<()> {
             .await
             .context("connect block source")?;
         let decode_pool = Arc::new(
-            CpuPool::new(application_config.decode_cpu_threads).context("create decode pool")?,
+            CpuPool::new(
+                application_config.decode_cpu_threads,
+                thread_stack_size as usize,
+            )
+            .context("create decode pool")?,
         );
 
         let pool = pool::postgres::PostgresPool::new(storage_config)

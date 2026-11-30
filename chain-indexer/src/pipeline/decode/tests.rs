@@ -12,14 +12,19 @@
 // limitations under the License.
 
 use crate::{
-    domain::{DParameter, DustRegistrationEvent, TermsAndConditions, node},
+    domain::{
+        DParameter, DustRegistrationEvent, TermsAndConditions,
+        extrinsic::{Applied, Phase},
+        node,
+    },
     infra::subxt_node::{
         AURA_ENGINE_ID, BABE_ENGINE_ID, ConsensusEngine::*, header::SubstrateHeaderExt, runtimes,
     },
     pipeline::{
         decode::{
-            AuthoritySetError, CpuPool, block_authorities, chunks_in_decode, decode,
-            decode_d_parameter, decode_terms_and_conditions,
+            AuthoritySetError, CpuPool, Decoder, Error, TEST_STACK_SIZE, block_authorities,
+            chunks_in_decode, decode, decode_d_parameter, decode_terms_and_conditions,
+            deserialize::deserialize,
         },
         sourcing::{
             self, Runtime, metadata_spec_version,
@@ -28,12 +33,15 @@ use crate::{
     },
 };
 use futures::{FutureExt, StreamExt, TryStreamExt, stream};
-use indexer_common::domain::{BlockHash, BlockNumber, ByteArray, ByteVec, ProtocolVersion};
+use indexer_common::domain::{
+    BlockHash, BlockNumber, ByteArray, ByteVec, ContractAttributes, LedgerVersion, ProtocolVersion,
+};
 use parity_scale_codec::{Decode, Encode};
+use rayon::prelude::*;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use std::{
     env, fs,
+    hint::black_box,
     num::NonZeroUsize,
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
@@ -220,7 +228,8 @@ async fn cpu_pool_bounds_chunks_in_decode() {
             pulled.fetch_add(1, Ordering::SeqCst);
         }
     });
-    let pool = Arc::new(CpuPool::new(NonZeroUsize::new(threads).unwrap()).unwrap());
+    let pool =
+        Arc::new(CpuPool::new(NonZeroUsize::new(threads).unwrap(), TEST_STACK_SIZE).unwrap());
     let most = decode(in_decode, pool, NonZeroUsize::new(chunk_size).unwrap())
         .try_fold((0, 0), |(yielded, most), _| {
             let pulled = pulled.load(Ordering::SeqCst);
@@ -249,7 +258,7 @@ async fn cpu_pool_decode_in_height_order() {
         .map(|fixture| Ok(vec![sourced_of(&fixture["sourced"])]))
         .collect::<Vec<_>>();
 
-    let pool = Arc::new(CpuPool::new(NonZeroUsize::new(2).unwrap()).unwrap());
+    let pool = Arc::new(CpuPool::new(NonZeroUsize::new(2).unwrap(), TEST_STACK_SIZE).unwrap());
     let decoded = decode(stream::iter(chunks), pool, NonZeroUsize::new(1).unwrap())
         .map_ok(|block| hex(block.hash))
         .try_collect::<Vec<_>>()
@@ -261,7 +270,7 @@ async fn cpu_pool_decode_in_height_order() {
 
 #[tokio::test]
 async fn pool_runs_a_job_on_its_threads() {
-    let pool = CpuPool::new(NonZeroUsize::MIN).unwrap();
+    let pool = CpuPool::new(NonZeroUsize::MIN, TEST_STACK_SIZE).unwrap();
 
     let thread = pool
         .run(|| thread::current().name().map(str::to_owned))
@@ -272,7 +281,7 @@ async fn pool_runs_a_job_on_its_threads() {
 
 #[tokio::test]
 async fn pool_job_panic_is_raised_in_the_caller() {
-    let pool = CpuPool::new(NonZeroUsize::MIN).unwrap();
+    let pool = CpuPool::new(NonZeroUsize::MIN, TEST_STACK_SIZE).unwrap();
 
     let panic = AssertUnwindSafe(pool.run::<()>(|| panic!("job panicked")))
         .catch_unwind()
@@ -281,6 +290,125 @@ async fn pool_job_panic_is_raised_in_the_caller() {
 
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"job panicked"));
     assert_eq!(pool.run(|| 1).await, 1, "the pool runs the next job");
+}
+
+/// A pool thread gets the stack size it is built with: a job holding 4 MiB on its stack overflows a
+/// thread with Rust's default 2 MiB stack, which aborts the test process.
+#[test]
+fn pool_threads_get_the_stack_size() {
+    const ON_STACK: usize = 4 * 1024 * 1024;
+
+    // A default stack as large as the job's would let it pass without the pool's stack size.
+    let default_stack = env::var("RUST_MIN_STACK")
+        .ok()
+        .and_then(|size| size.parse::<usize>().ok());
+    assert!(
+        default_stack.is_none_or(|size| size < ON_STACK),
+        "RUST_MIN_STACK is at least {ON_STACK} bytes"
+    );
+
+    let pool = CpuPool::new(NonZeroUsize::MIN, TEST_STACK_SIZE).expect("pool builds");
+    let sum = pool.0.install(|| {
+        let on_stack = black_box([1u8; ON_STACK]);
+        on_stack.iter().map(|byte| *byte as usize).sum::<usize>()
+    });
+
+    assert_eq!(sum, ON_STACK);
+}
+
+#[test]
+fn deserialization_on_threads() {
+    let transactions = regular_transactions();
+    let on = |threads| {
+        CpuPool::new(NonZeroUsize::new(threads).unwrap(), TEST_STACK_SIZE)
+            .expect("pool builds")
+            .0
+            .install(|| {
+                // Many times over, so that every thread deserializes every transaction.
+                (0..16)
+                    .into_par_iter()
+                    .flat_map_iter(|_| transactions.iter())
+                    .map(|(bytes, ledger_version)| deserialize(bytes, *ledger_version))
+                    .collect::<Result<Vec<_>, _>>()
+                    .expect("transactions deserialize")
+            })
+    };
+
+    let one = on(1);
+    let four = on(4);
+    assert_eq!(four, one);
+    assert!(
+        one.iter()
+            .any(|deserialized| !deserialized.contract_actions.is_empty())
+    );
+}
+
+#[test]
+fn deploy_deserializes_in_the_threads_storage() {
+    let transactions = regular_transactions();
+    for ledger_version in LedgerVersion::ALL {
+        let deploys = transactions
+            .iter()
+            .filter(|(_, version)| *version == ledger_version)
+            .map(|(bytes, ledger_version)| deserialize(bytes, *ledger_version))
+            .collect::<Result<Vec<_>, _>>()
+            .expect("transactions deserialize")
+            .into_iter()
+            .flat_map(|deserialized| deserialized.contract_actions)
+            .filter(|action| matches!(action.attributes, ContractAttributes::Deploy))
+            .count();
+
+        assert!(deploys > 0, "a {ledger_version} fixture deploys a contract");
+    }
+}
+
+#[test]
+fn corrupt_transaction_fails_its_block() {
+    let sourcing::Block::Block {
+        hash,
+        height,
+        header: (header, protocol_version),
+        runtime,
+        ..
+    } = fixture_block("preview-2.1")
+    else {
+        panic!("preview-2.1 is not genesis");
+    };
+    let decoder =
+        Decoder::new(hash, height, header, protocol_version, runtime).expect("decoder is built");
+    let (valid, _) = regular_transactions()
+        .into_iter()
+        .find(|(_, ledger_version)| *ledger_version == LedgerVersion::V9)
+        .expect("a V9 transaction");
+
+    let applied = Ok(Applied::Fully {
+        tx_hash: ByteArray([0; 32]),
+    });
+    let transactions = vec![
+        (
+            Phase::ApplyExtrinsic(1),
+            runtimes::Transaction::Regular(valid.into()),
+            applied.clone(),
+        ),
+        (
+            Phase::ApplyExtrinsic(2),
+            runtimes::Transaction::Regular(vec![0xff; 8].into()),
+            applied,
+        ),
+    ];
+    let error = decoder
+        .transactions(transactions)
+        .expect_err("a corrupt transaction fails");
+
+    assert!(matches!(
+        error,
+        Error::Transaction {
+            hash: error_hash,
+            height: error_height,
+            phase: Phase::ApplyExtrinsic(2),
+            ..
+        } if error_hash == hash && error_height == height
+    ));
 }
 
 fn aura_pre_digest() -> DigestItem {
@@ -417,15 +545,37 @@ fn protocol_versions() -> (ProtocolVersion, ProtocolVersion) {
     )
 }
 
-/// A [node::Block], every byte field in full, except transactions: their SHA-256 hashes.
+/// Regular transaction fixtures in indexer-common, with their ledger versions.
+fn regular_transactions() -> Vec<(Vec<u8>, LedgerVersion)> {
+    [
+        ("block_128537_tx.raw", LedgerVersion::V8),
+        ("block_164460_tx.raw", LedgerVersion::V8),
+        ("block_1788980_tx.raw", LedgerVersion::V8),
+        ("v8_regular_tx_deploy_undeployed.raw", LedgerVersion::V8),
+        ("tx_1_2_2.raw", LedgerVersion::V9),
+        ("tx_1_2_3.raw", LedgerVersion::V9),
+        ("v9_regular_tx_devnet_182048.raw", LedgerVersion::V9),
+        ("v9_regular_tx_devnet_210505.raw", LedgerVersion::V9),
+    ]
+    .into_iter()
+    .map(|(file, ledger_version)| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../indexer-common/tests")
+            .join(file);
+        (fs::read(path).expect("fixture can be read"), ledger_version)
+    })
+    .collect()
+}
+
+/// A [node::Block], every byte field in full, except transactions: their hashes.
 fn render(block: &node::Block) -> Value {
-    use runtimes::Transaction::*;
+    use node::Transaction::*;
     let transactions = block
         .transactions
         .iter()
         .map(|(_, transaction, _)| match transaction {
-            Regular(bytes) => json!({ "regular": hex(Sha256::digest(bytes)) }),
-            System(bytes) => json!({ "system": hex(Sha256::digest(bytes)) }),
+            Regular(transaction) => json!({ "regular": hex(transaction.hash) }),
+            System(transaction) => json!({ "system": hex(transaction.hash) }),
         })
         .collect::<Vec<_>>();
 
