@@ -39,7 +39,7 @@ const ATTEMPTS: usize = 3;
 /// An unshielded address on the dev network.
 const DESTINATION: &str =
     "mn_addr_undeployed1gkasr3z3vwyscy2jpp53nzr37v7n4r3lsfgj6v5g584dakjzt0xqun4d4r";
-/// How long the node may take to serve and author its first blocks.
+/// How long the node may take to serve and finalize its first block.
 const NODE_TIMEOUT: Duration = Duration::from_secs(300);
 /// The dev preset's block beneficiary.
 const SIDECHAIN_BLOCK_BENEFICIARY: &str =
@@ -170,7 +170,8 @@ struct DevNode {
 }
 
 impl DevNode {
-    /// Start the node, and wait until it has authored a few blocks.
+    /// Start the node, and wait until it has finalized a block past genesis, which the toolkit
+    /// needs to generate a transaction.
     async fn start() -> anyhow::Result<Self> {
         let version = latest_node_version()?;
         let image = env::var("NODE_IMAGE")
@@ -213,10 +214,10 @@ impl DevNode {
 
         let http_url = format!("http://localhost:{port}");
         let start = Instant::now();
-        while best_height(&http_url).await.unwrap_or(0) < 2 {
+        while finalized_height(&http_url).await.unwrap_or(0) < 1 {
             ensure!(
                 start.elapsed() < NODE_TIMEOUT,
-                "the node authored no blocks within {NODE_TIMEOUT:?}"
+                "the node finalized no block past genesis within {NODE_TIMEOUT:?}"
             );
             sleep(Duration::from_secs(1)).await;
         }
@@ -232,19 +233,24 @@ impl Drop for DevNode {
     }
 }
 
-/// The height of the node's best block, over HTTP.
-async fn best_height(url: &str) -> anyhow::Result<u64> {
-    let response = reqwest::Client::new()
+/// The height of the node's finalized block, over HTTP.
+async fn finalized_height(url: &str) -> anyhow::Result<u64> {
+    let hash = http_call(url, "chain_getFinalizedHead", json!([])).await?;
+    let header = http_call(url, "chain_getHeader", json!([hash])).await?;
+    let number = header["number"].as_str().context("header has a number")?;
+    u64::from_str_radix(number.trim_start_matches("0x"), 16).context("number is hex")
+}
+
+/// The result of a JSON-RPC call over HTTP.
+async fn http_call(url: &str, method: &str, params: Value) -> anyhow::Result<Value> {
+    let mut response = reqwest::Client::new()
         .post(url)
-        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "chain_getHeader", "params": [] }))
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
         .send()
         .await?
         .json::<Value>()
         .await?;
-    let number = response["result"]["number"]
-        .as_str()
-        .context("header has a number")?;
-    u64::from_str_radix(number.trim_start_matches("0x"), 16).context("number is hex")
+    Ok(response["result"].take())
 }
 
 fn docker(args: &[&str]) -> anyhow::Result<String> {
