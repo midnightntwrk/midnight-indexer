@@ -370,10 +370,13 @@ mod tests {
     use crate::infra::storage::Storage;
     use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
     use futures::poll;
-    use indexer_common::infra::{
-        migrations,
-        pool::sqlite::{self, SqlitePool},
-        pub_sub::in_mem::InMemPubSub,
+    use indexer_common::{
+        domain::ViewingKey,
+        infra::{
+            migrations,
+            pool::sqlite::{self, SqlitePool},
+            pub_sub::in_mem::InMemPubSub,
+        },
     };
     use indoc::indoc;
     use sqlx::types::time::OffsetDateTime;
@@ -388,17 +391,23 @@ mod tests {
         .await?;
         migrations::sqlite::run(&pool).await?;
         let id = Uuid::now_v7();
+        let cipher = ChaCha20Poly1305::new(&[0; 32].into());
+        let key = ViewingKey::from([1; 32]);
         sqlx::query(indoc! {"
-            INSERT INTO wallets (id, viewing_key_hash, viewing_key, last_active, session_id)
-            VALUES ($1, X'00', X'00', $2, $3)
+            INSERT INTO wallets (
+                id, viewing_key_hash, viewing_key, first_indexed_transaction_id,
+                last_indexed_transaction_id, last_active, session_id
+            ) VALUES ($1, $2, $3, 10, 10, $4, $5)
         "})
         .bind(id)
+        .bind(key.hash().as_ref())
+        .bind(key.encrypt(id, &cipher)?)
         .bind(OffsetDateTime::now_utc())
         .bind(Uuid::now_v7())
         .execute(&*pool)
         .await?;
 
-        let storage = Storage::new(ChaCha20Poly1305::new(&[0; 32].into()), pool.clone());
+        let storage = Storage::new(cipher, pool.clone());
         let mut worker = storage.clone();
         let mut publisher = InMemPubSub::default().publisher();
         let mut ids = pin!(active_wallet_ids(
@@ -407,12 +416,12 @@ mod tests {
             &storage
         ));
         let mut next = pin!(ids.try_next());
-        let mut indexing = pin!(index_wallet(
+        let mut indexing = Box::pin(index_wallet(
             id,
             NonZeroUsize::MIN,
             Arc::new(AtomicU64::new(0)),
             &mut publisher,
-            &mut worker
+            &mut worker,
         ));
 
         let held = pool.acquire().await?;
@@ -425,10 +434,26 @@ mod tests {
         assert!(poll!(&mut next).is_pending());
         tokio::time::resume();
         drop(held);
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(5), next).await??,
-            Some(id)
-        );
+        let retried = tokio::time::timeout(Duration::from_secs(5), next)
+            .await??
+            .expect("active wallet");
+        assert_eq!(retried, id);
+        index_wallet(
+            retried,
+            NonZeroUsize::MIN,
+            Arc::new(AtomicU64::new(0)),
+            &mut publisher,
+            &mut worker,
+        )
+        .await?;
+        let cursors = sqlx::query_as::<_, (i64, i64)>(indoc! {"
+            SELECT first_indexed_transaction_id, last_indexed_transaction_id FROM wallets
+            WHERE id = $1
+        "})
+        .bind(id)
+        .fetch_one(&*pool)
+        .await?;
+        assert_eq!(cursors, (0, 10));
 
         // Closing a pool is not temporary contention.
         pool.close().await;

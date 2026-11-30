@@ -303,7 +303,15 @@ impl domain::storage::Storage for Storage {
                     .execute(&*self.pool)
                     .await
                     .map(|_| ())
-                    .or_else(|error| ignore_deadlock_detected(error, || ()))?;
+                    .or_else(|error| match error {
+                        sqlx::Error::PoolTimedOut => {
+                            log::warn!(
+                                "pool timed out clearing expired sessions; deferring cleanup"
+                            );
+                            Ok(())
+                        }
+                        other => ignore_deadlock_detected(other, || ()),
+                    })?;
             }
         }
 
@@ -326,6 +334,11 @@ impl domain::storage::Storage for Storage {
                     .execute(&*self.pool)
                     .await;
                 match result {
+                    Err(sqlx::Error::PoolTimedOut) => {
+                        // The read succeeded. Return the active IDs and retry cleanup next poll.
+                        log::warn!("pool timed out clearing expired sessions; deferring cleanup");
+                        break;
+                    }
                     Err(error) if indexer_common::infra::pool::sqlite::is_busy_error(&error) => {
                         log::warn!("skipping wallet session cleanup, sqlite writer is busy");
                     }
@@ -399,6 +412,58 @@ mod tests {
     use indoc::indoc;
     use sqlx::types::{Uuid, time::OffsetDateTime};
     use std::{error::Error as StdError, num::NonZeroUsize};
+
+    #[tokio::test]
+    async fn cleanup_timeout_preserves_active_wallets() -> anyhow::Result<()> {
+        use futures::poll;
+        use std::{pin::pin, time::Duration};
+
+        let pool = SqlitePool::new(Config {
+            max_connections: 1,
+            ..Default::default()
+        })
+        .await?;
+        migrations::sqlite::run(&pool).await?;
+        let storage = Storage::new(ChaCha20Poly1305::new(&[0; 32].into()), pool.clone());
+        let active = Uuid::now_v7();
+        let expired = Uuid::now_v7();
+        let ttl = Duration::from_secs(60);
+        sqlx::query(indoc! {"
+            INSERT INTO wallets (id, viewing_key_hash, viewing_key, last_active, session_id)
+            VALUES ($1, X'01', X'01', $3, X'01'), ($2, X'02', X'02', $4, X'02')
+        "})
+        .bind(active)
+        .bind(expired)
+        .bind(OffsetDateTime::now_utc())
+        .bind(OffsetDateTime::UNIX_EPOCH)
+        .execute(&*pool)
+        .await?;
+
+        // Queue the SELECT first, then take its connection before the cleanup UPDATE.
+        let held = pool.acquire().await?;
+        let mut ids = pin!(storage.active_wallet_ids(ttl));
+        assert!(poll!(&mut ids).is_pending());
+        let mut competing = pin!(pool.acquire());
+        assert!(poll!(&mut competing).is_pending());
+        drop(held);
+        let held = tokio::select! {
+            result = &mut ids => panic!("cleanup finished before contention: {result:?}"),
+            held = competing => held?,
+        };
+        tokio::time::pause();
+        assert_eq!(ids.await?, [active]);
+        tokio::time::resume();
+        drop(held);
+
+        assert_eq!(storage.active_wallet_ids(ttl).await?, [active]);
+        let cleared =
+            sqlx::query_scalar::<_, bool>("SELECT session_id IS NULL FROM wallets WHERE id = $1")
+                .bind(expired)
+                .fetch_one(&*pool)
+                .await?;
+        assert!(cleared);
+        Ok(())
+    }
 
     // Seed a single block so that transactions can satisfy their FK.
     async fn seed_block(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
