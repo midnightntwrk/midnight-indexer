@@ -72,7 +72,7 @@ all-all:
 coverage:
     ./coverage.sh
 
-# Measure block sourcing from a node, release build: `just source-throughput ws://… [from] [count]`,
+# Measure block sourcing from a node, release build: `just source-throughput <node url> [from] [count]`,
 # by default from genesis to the finalized height. Further settings from env vars, see
 # `chain-indexer/tests/pipelines/source_throughput.rs`. The pipelines don't depend on the feature;
 # standalone is the one that builds without services.
