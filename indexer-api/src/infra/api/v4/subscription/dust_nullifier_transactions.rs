@@ -142,10 +142,10 @@ where
             // Subscribe before reading the tip so blocks committed during the historical
             // scan are buffered. The same height can then appear in both sources.
             let tip = storage
-                .get_latest_block()
+                .get_latest_block_height()
                 .await
-                .map_err_into_server_error(|| "get latest block")?
-                .map(|block| Ok(u64::from(block.height)));
+                .map_err_into_server_error(|| "get latest block height")?
+                .map(|height| Ok(u64::from(height)));
             let heights = stream::iter(tip).chain(block_indexed_stream.map_ok(|block| block.height));
             let mut ranges = pin!(unscanned_blocks(from, to, heights));
             while let Some(range) = ranges
