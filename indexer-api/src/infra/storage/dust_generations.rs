@@ -385,11 +385,26 @@ impl DustGenerationsStorage for Storage {
                         JOIN blocks b ON b.id = dn.block_id
                         WHERE
                     "});
+                    #[cfg(feature = "standalone")]
+                    if prefix.len() == 1 {
+                        // Entries in the SQLite prefix-byte index are ordered by rowid
+                        // within each byte, so the next page can seek straight to its cursor.
+                        query.push(" substr(dn.nullifier, 1, 1) = ").push_bind(prefix.as_slice());
+                    } else {
+                        prefix_range(&mut query, "dn.nullifier", prefix);
+                    }
+                    #[cfg(feature = "cloud")]
                     prefix_range(&mut query, "dn.nullifier", prefix);
-                    query
-                        .push(" AND b.height >= ").push_bind(from_block.min(i64::MAX as u64) as i64)
-                        .push(" AND b.height <= ").push_bind(to_block.min(i64::MAX as u64) as i64)
-                        .push(" AND dn.id > ").push_bind(cursor)
+
+                    let from = from_block.min(i64::MAX as u64) as i64;
+                    let to = to_block.min(i64::MAX as u64) as i64;
+                    if from == to {
+                        query.push(" AND b.height = ").push_bind(from);
+                    } else {
+                        query.push(" AND b.height BETWEEN ").push_bind(from)
+                            .push(" AND ").push_bind(to);
+                    }
+                    query.push(" AND dn.id > ").push_bind(cursor)
                         .push(" ORDER BY dn.id LIMIT ").push_bind(batch_size.get() as i64);
 
                     let rows = query

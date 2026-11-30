@@ -248,6 +248,19 @@ async fn dust_prefix_lookup_handles_trailing_ff_with_pagination_and_block_bounds
 }
 
 #[tokio::test]
+async fn dust_prefix_lookup_pages_within_one_block() {
+    let (_database, storage) = storage().await;
+    let ids = storage
+        .get_dust_nullifier_transactions(&[vec![0xff]], 4, 4, NonZeroU32::MIN)
+        .await
+        .map_ok(|row| row.transaction_id)
+        .try_collect::<Vec<_>>()
+        .await
+        .expect("query DUST nullifiers");
+    assert_eq!(ids, [8, 10]);
+}
+
+#[tokio::test]
 async fn shielded_prefix_lookup_handles_trailing_ff_with_pagination_and_block_bounds() {
     check_prefixes(false).await;
 }
