@@ -12,17 +12,9 @@
 // limitations under the License.
 
 use crate::{
-    domain::{
-        BlockRef, DParameter, DustRegistrationEvent, TermsAndConditions,
-        node::{self, Node},
-    },
+    domain::{DParameter, DustRegistrationEvent, TermsAndConditions, node},
     infra::subxt_node::{
-        AURA_ENGINE_ID, BABE_ENGINE_ID, Config,
-        ConsensusEngine::*,
-        SubxtNode,
-        header::SubstrateHeaderExt,
-        rpc::{NodeRpc, ReconnectPolicy, WsTransport},
-        runtimes,
+        AURA_ENGINE_ID, BABE_ENGINE_ID, ConsensusEngine::*, header::SubstrateHeaderExt, runtimes,
     },
     pipeline::{
         decode::{
@@ -30,7 +22,7 @@ use crate::{
             decode_d_parameter, decode_terms_and_conditions,
         },
         sourcing::{
-            self, MetadataCache, Runtime, metadata_spec_version, resolve,
+            self, Runtime, metadata_spec_version,
             storage::{AURA_AUTHORITIES, BABE_AUTHORITIES},
         },
     },
@@ -45,13 +37,11 @@ use std::{
     num::NonZeroUsize,
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
-    pin::pin,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use subxt::{
     Metadata,
@@ -61,117 +51,6 @@ use subxt::{
     },
     utils::H256,
 };
-
-/// Records decode fixtures: for each `label=height` in `FIXTURE_HEIGHTS`, the block at that
-/// height as the block sourcing pipeline sources it, and the [node::Block] the subxt-based node
-/// adapter makes from the same block. Metadata missing from `.node` is saved alongside.
-#[tokio::test]
-#[ignore = "records fixtures from the node at NODE_URL"]
-async fn record_decode_fixtures() {
-    let url = env::var("NODE_URL").expect("NODE_URL");
-    let name = env::var("FIXTURE_NAME").expect("FIXTURE_NAME");
-    let heights = env::var("FIXTURE_HEIGHTS").expect("FIXTURE_HEIGHTS");
-    // Only the scheme, host and port: a provider's URL may carry an API key.
-    let node_url = url
-        .parse::<http::Uri>()
-        .ok()
-        .and_then(|uri| {
-            let authority = uri.authority()?.as_str().rsplit('@').next()?.to_owned();
-            Some(format!("{}://{authority}", uri.scheme_str()?))
-        })
-        .expect("NODE_URL has a scheme and host");
-
-    let transport = WsTransport::new(url.as_str(), Default::default())
-        .await
-        .expect("node can be reached");
-    let rpc = NodeRpc::new(
-        transport,
-        NonZeroUsize::new(64).unwrap(),
-        NonZeroUsize::new(4).unwrap(),
-        ReconnectPolicy {
-            max_delay: Duration::from_secs(1),
-            max_attempts: 3,
-        },
-    );
-    let metadata = MetadataCache::default();
-    let mut node = SubxtNode::new(Config {
-        url: url.clone(),
-        reconnect_max_delay: Duration::from_secs(1),
-        reconnect_max_attempts: 3,
-        subscription_recovery_timeout: Duration::from_secs(30),
-        fetch_concurrency: 1,
-    })
-    .await
-    .expect("node adapter connects");
-    let genesis_hash = resolve(&rpc, 0..=0).await.expect("genesis resolves")[0];
-
-    fs::create_dir_all(fixtures_dir().join("metadata")).expect("fixtures dir");
-
-    for label_height in heights.split(',') {
-        let (label, height) = label_height.split_once('=').expect("label=height");
-        let height = height.trim().parse::<BlockNumber>().expect("height");
-
-        let (parent, hash) = if height == 0 {
-            (None, genesis_hash)
-        } else {
-            let hashes = resolve(&rpc, height - 1..=height)
-                .await
-                .expect("hashes resolve");
-            (Some(hashes[0]), hashes[1])
-        };
-
-        let sourced = sourcing::source(&rpc, &metadata, height, &[hash], parent, true)
-            .await
-            .expect("block is sourced")
-            .pop()
-            .expect("one block");
-        let made = {
-            let after = parent.map(|parent| BlockRef {
-                hash: parent,
-                height: u64::from(height - 1),
-            });
-            let blocks = node.finalized_blocks(after);
-            let mut blocks = pin!(blocks);
-            blocks
-                .try_next()
-                .await
-                .expect("node adapter makes block")
-                .expect("one block")
-        };
-        assert_eq!(made.hash, hash);
-
-        use sourcing::Block::*;
-        let sourced_metadata = match &sourced {
-            Genesis { runtime, .. } | Block { runtime, .. } => runtime.metadata.clone(),
-        };
-        let metadata_hash = hex(sourced_metadata.hasher().hash());
-        if std::panic::catch_unwind(|| metadata_with_hash(&metadata_hash)).is_err() {
-            // Not in `.node`: keep the node's metadata with the fixtures.
-            let bytes = fetch_metadata_bytes(&rpc, hash).await;
-            let file = format!("{}.scale", metadata_hash.as_str().unwrap());
-            fs::write(fixtures_dir().join("metadata").join(file), bytes)
-                .expect("metadata can be written");
-        }
-
-        let recorded_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time after epoch")
-            .as_secs();
-        let fixture = json!({
-            "provenance": {
-                "node_url": node_url,
-                "genesis_hash": hex(genesis_hash),
-                "height": height,
-                "recorded_at": recorded_at,
-            },
-            "sourced": sourced_json(&sourced),
-            "made": render(&made),
-        });
-        let path = fixtures_dir().join(format!("{name}-{label}.json"));
-        fs::write(&path, serde_json::to_string(&fixture).unwrap()).expect("fixture can be written");
-        println!("recorded {}", path.display());
-    }
-}
 
 #[test]
 fn decode_round_trip() {
@@ -448,27 +327,6 @@ fn bytes(value: &Value) -> ByteVec {
         .into()
 }
 
-/// The SCALE-encoded `RuntimeMetadataPrefixed` the node serves at the given block.
-async fn fetch_metadata_bytes(rpc: &NodeRpc<WsTransport>, at: BlockHash) -> Vec<u8> {
-    use crate::infra::subxt_node::rpc::Batch;
-
-    let batch = Batch::default().call(at, "Metadata_metadata_at_version", &15u32.encode());
-    let result = rpc
-        .batch(batch)
-        .await
-        .expect("metadata call")
-        .pop()
-        .unwrap();
-    let value = result.expect("metadata call succeeds")["value"]
-        .as_str()
-        .expect("value")
-        .to_owned();
-    let bytes = const_hex::decode(value).expect("hex");
-    Option::<Vec<u8>>::decode(&mut &bytes[..])
-        .expect("optional metadata")
-        .expect("metadata v15")
-}
-
 fn fixture_block(name: &str) -> sourcing::Block {
     let (_, fixture) = fixtures()
         .into_iter()
@@ -540,13 +398,6 @@ fn metadata_with_hash(hash: &Value) -> Metadata {
         .map(|bytes| Metadata::decode(&mut &bytes[..]).expect("metadata can be decoded"))
         .find(|metadata| hex(metadata.hasher().hash()) == *hash)
         .unwrap_or_else(|| panic!("no metadata with hash {hash}"))
-}
-
-fn pairs(pairs: &[(ByteVec, ByteVec)]) -> Value {
-    pairs
-        .iter()
-        .map(|(key, value)| json!([hex(key), hex(value)]))
-        .collect()
 }
 
 fn pairs_of(value: &Value) -> Vec<(ByteVec, ByteVec)> {
@@ -686,62 +537,6 @@ fn restamped(block: sourcing::Block, spec_version: u32) -> sourcing::Block {
         authority_set,
         extrinsics,
         events,
-    }
-}
-
-/// A [sourcing::Block] as fixture JSON; its metadata by hash.
-fn sourced_json(block: &sourcing::Block) -> Value {
-    use sourcing::Block::*;
-    match block {
-        Genesis {
-            hash,
-            header,
-            state_key,
-            d_parameter,
-            terms_and_conditions,
-            runtime,
-            ledger_state: _,
-            cnight_mappings,
-            extrinsics,
-            events,
-        } => json!({
-            "kind": "genesis",
-            "extrinsics": extrinsics.iter().map(hex).collect::<Vec<_>>(),
-            "events": hex(events),
-            "hash": hex(hash),
-            "header": hex(header.0.encode()),
-            "state_key": hex(state_key),
-            "d_parameter": hex(d_parameter),
-            "terms_and_conditions": terms_and_conditions.as_ref().map(hex),
-            "metadata_hash": hex(runtime.metadata.hasher().hash()),
-            "cnight_mappings": pairs(cnight_mappings),
-        }),
-        Block {
-            hash,
-            height,
-            header,
-            state_key,
-            d_parameter,
-            terms_and_conditions,
-            runtime,
-            parent,
-            authority_set,
-            extrinsics,
-            events,
-        } => json!({
-            "kind": "block",
-            "hash": hex(hash),
-            "height": height,
-            "header": hex(header.0.encode()),
-            "state_key": hex(state_key),
-            "d_parameter": hex(d_parameter),
-            "terms_and_conditions": terms_and_conditions.as_ref().map(hex),
-            "metadata_hash": hex(runtime.metadata.hasher().hash()),
-            "parent": { "hash": hex(parent) },
-            "authority_set": pairs(authority_set),
-            "extrinsics": extrinsics.iter().map(hex).collect::<Vec<_>>(),
-            "events": hex(events),
-        }),
     }
 }
 

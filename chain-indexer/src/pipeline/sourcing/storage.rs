@@ -524,8 +524,8 @@ mod tests {
 
     #[test]
     fn storage_keys() {
-        // Each key is that of its names, and those of the published `System.Events` and of the
-        // StateKey the subxt-based node reads.
+        // Each key is that of its names, and those of the published `System.Events` and of
+        // `Midnight.StateKey`, which block sourcing reads raw, are as known.
         for StorageItem { pallet, entry, key } in ALL {
             assert_eq!(
                 key,
@@ -562,29 +562,40 @@ mod tests {
         }
 
         for (node_version, metadata) in metadata {
-            let has = |StorageItem { pallet, entry, .. }| {
+            let entry = |StorageItem { pallet, entry, .. }| {
                 metadata
                     .pallet_by_name(pallet)
                     .and_then(|pallet| pallet.storage())
                     .and_then(|storage| storage.entry_by_name(entry))
-                    .is_some()
+            };
+            let has = |item| entry(item).is_some();
+            // A storage item decodes as its value type, to the last byte.
+            let decodes = |item @ StorageItem {
+                               pallet,
+                               entry: name,
+                               ..
+                           },
+                           value: Vec<u8>| {
+                let ty = entry(item).expect("storage item").value_ty();
+                let mut input = &value[..];
+                decode_as_type(&mut input, ty, metadata.types())
+                    .unwrap_or_else(|error| panic!("{node_version}: {pallet}.{name}: {error}"));
+                input.is_empty()
             };
 
             assert!(has(SYSTEM_EVENTS), "{node_version}: System.Events");
-            assert!(has(STATE_KEY), "{node_version}: Midnight.StateKey");
-            // An authority-set item decodes as its value type, to the last byte.
-            let decodes = |StorageItem { pallet, entry, .. }, value: Vec<u8>| {
-                let ty = metadata
-                    .pallet_by_name(pallet)
-                    .and_then(|pallet| pallet.storage())
-                    .and_then(|storage| storage.entry_by_name(entry))
-                    .expect("storage item")
-                    .value_ty();
-                let mut input = &value[..];
-                decode_as_type(&mut input, ty, metadata.types())
-                    .unwrap_or_else(|error| panic!("{node_version}: {pallet}.{entry}: {error}"));
-                input.is_empty()
-            };
+            // Midnight.StateKey is read raw at its prefix: a plain value, not a map, holding the
+            // SCALE-encoded byte vector decode reads.
+            let state_key =
+                entry(STATE_KEY).unwrap_or_else(|| panic!("{node_version}: Midnight.StateKey"));
+            assert!(
+                state_key.keys().len() == 0,
+                "{node_version}: Midnight.StateKey is a plain value"
+            );
+            assert!(
+                decodes(STATE_KEY, vec![1u8, 2, 3].encode()),
+                "{node_version}: Midnight.StateKey is a byte vector"
+            );
 
             // Aura.Authorities holds a sequence of 32-byte keys, as `decode_authorities` reads it.
             assert!(has(AURA_AUTHORITIES), "{node_version}: Aura.Authorities");

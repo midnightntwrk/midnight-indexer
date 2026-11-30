@@ -30,7 +30,7 @@ use tokio::sync::OnceCell;
 /// Runtimes by spec version, their metadata fetched from the node once per spec version. Only
 /// lookups of a spec version being fetched wait for the fetch.
 #[derive(Default)]
-pub(crate) struct MetadataCache(Mutex<HashMap<u32, Arc<OnceCell<Runtime>>>>);
+pub(super) struct MetadataCache(Mutex<HashMap<u32, Arc<OnceCell<Runtime>>>>);
 
 /// A runtime: its metadata, and an offline client decoding against it at any height.
 #[derive(Debug, Clone)]
@@ -62,7 +62,7 @@ impl MetadataCache {
     /// Unless cached, it is fetched from the parent's state, which runs that runtime after a
     /// `set_code` upgrade, else from the block's own state, which runs it after a switch without
     /// one. Fetched metadata must declare the spec version.
-    pub(crate) async fn get<T: Transport>(
+    pub(super) async fn get<T: Transport>(
         &self,
         rpc: &NodeRpc<T>,
         spec_version: u32,

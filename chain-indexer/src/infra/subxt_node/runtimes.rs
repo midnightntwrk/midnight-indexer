@@ -22,12 +22,11 @@ include!(concat!(env!("OUT_DIR"), "/generated_runtime.rs"));
 
 use crate::{
     domain::{
-        BlockRef, DParameter, DustRegistrationEvent, TermsAndConditions,
+        BlockRef, DustRegistrationEvent,
         extrinsic::{Applied, EventIndex, ExtrinsicIndex, Phase, divergence},
     },
-    infra::subxt_node::{ContentSource, OnlineClientAtBlock, SubxtNodeError},
+    infra::subxt_node::SubxtNodeError,
 };
-use futures::future::try_join;
 use indexer_common::{
     domain::{ByteVec, NodeVersion, TransactionHash, bridge::BridgeEvent},
     error::BoxError,
@@ -48,9 +47,6 @@ pub type AtBlock<C> = subxt::client::ClientAtBlock<SubstrateConfig, C>;
 /// Runtime specific block details.
 pub struct BlockDetails {
     pub timestamp: Option<u64>,
-    /// True when this block emitted a `NewSession` event, i.e. the authority set used to
-    /// resolve block authors must be refetched for the next block.
-    pub new_session: bool,
     /// Transactions in execution order, each with its phase and how it was applied or why it
     /// failed.
     pub transactions: Vec<(Phase, Transaction, Result<Applied, String>)>,
@@ -77,59 +73,6 @@ impl Transaction {
         let (Self::Regular(bytes) | Self::System(bytes)) = self;
         <[u8; 32]>::from(Sha256::digest(bytes)).into()
     }
-}
-
-/// Make block details depending on the given protocol version: fetch the block's raw extrinsics
-/// and events, and decode them.
-pub async fn make_block_details(
-    node_version: NodeVersion,
-    block: &OnlineClientAtBlock,
-    content: Option<ContentSource>,
-) -> Result<BlockDetails, SubxtNodeError> {
-    let block_ref = BlockRef {
-        hash: block.block_hash().0.into(),
-        height: block.block_number(),
-    };
-
-    // Enactment block: decode this block's raw extrinsic bytes against the parent (old-runtime)
-    // client. Raw event bytes are metadata-independent, so they are fetched from this block and
-    // re-decoded against the same client. Extrinsics and events are independent requests, so
-    // fetch them concurrently.
-    let fetch_extrinsics = async {
-        match content {
-            Some(ContentSource {
-                client,
-                extrinsic_bodies,
-            }) => Ok((Some(client), extrinsic_bodies)),
-            None => {
-                let extrinsics = block
-                    .extrinsics()
-                    .fetch()
-                    .await
-                    .map_err(|error| SubxtNodeError::FetchExtrinsics(error.into()))?
-                    .iter()
-                    .map(|extrinsic| {
-                        extrinsic
-                            .map(|extrinsic| extrinsic.bytes().to_vec())
-                            .map_err(|error| SubxtNodeError::GetNextExtrinsic(error.into()))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok((None, extrinsics))
-            }
-        }
-    };
-    let fetch_events = async {
-        block
-            .events()
-            .fetch()
-            .await
-            .map(|events| events.bytes().to_vec())
-            .map_err(|error| SubxtNodeError::FetchEvents(error.into()))
-    };
-    let ((client, extrinsics), events) = try_join(fetch_extrinsics, fetch_events).await?;
-    let client = client.as_ref().unwrap_or(block);
-
-    decode_block_details(node_version, client, block_ref, extrinsics, events).await
 }
 
 /// Decode block details from raw extrinsics and events depending on the given protocol version.
@@ -187,37 +130,10 @@ impl From<subxt::events::Phase> for Phase {
     }
 }
 
-/// Fetch authorities depending on the given protocol version.
-pub async fn fetch_authorities(
-    node_version: NodeVersion,
-    block: &OnlineClientAtBlock,
-) -> Result<Vec<[u8; 32]>, SubxtNodeError> {
-    use NodeVersion::*;
-    match node_version {
-        V0_22 => v0_22_0::fetch_authorities(block).await,
-        V1_0 => v1_0_300::fetch_authorities(block).await,
-        V2_0 => v2_0_0::fetch_authorities(block).await,
-        V2_1 => v2_1_100::fetch_authorities(block).await,
-        V3_0 => v3_0_0::fetch_authorities(block).await,
-    }
-}
-
 /// Decode an Aura authority set, a SCALE-encoded sequence of 32-byte public keys. The encoding is
 /// fixed by `sp_consensus_aura`, so it is the same in every runtime.
 pub fn decode_authorities(mut authorities: &[u8]) -> Result<Vec<[u8; 32]>, SubxtNodeError> {
     Ok(Vec::<[u8; 32]>::decode(&mut authorities)?)
-}
-
-/// Fetch the BABE authorities depending on the given node version. Only node 3.0 runs BABE.
-pub async fn fetch_babe_authorities(
-    node_version: NodeVersion,
-    block: &OnlineClientAtBlock,
-) -> Result<Vec<[u8; 32]>, SubxtNodeError> {
-    use NodeVersion::*;
-    match node_version {
-        V0_22 | V1_0 | V2_0 | V2_1 => Err(SubxtNodeError::NoBabeAuthorities(node_version)),
-        V3_0 => v3_0_0::fetch_babe_authorities(block).await,
-    }
 }
 
 /// Decode slot depending on the given protocol version.
@@ -229,38 +145,6 @@ pub fn decode_slot(slot: &[u8], node_version: NodeVersion) -> Result<u64, SubxtN
         V2_0 => v2_0_0::decode_slot(slot),
         V2_1 => v2_1_100::decode_slot(slot),
         V3_0 => v3_0_0::decode_slot(slot),
-    }
-}
-
-/// Get D-Parameter depending on the given protocol version.
-pub async fn get_d_parameter(
-    node_version: NodeVersion,
-    block: &OnlineClientAtBlock,
-) -> Result<DParameter, SubxtNodeError> {
-    use NodeVersion::*;
-    match node_version {
-        V0_22 => v0_22_0::get_d_parameter(block).await,
-        V1_0 => v1_0_300::get_d_parameter(block).await,
-        V2_0 => v2_0_0::get_d_parameter(block).await,
-        V2_1 => v2_1_100::get_d_parameter(block).await,
-        V3_0 => v3_0_0::get_d_parameter(block).await,
-    }
-}
-
-/// Fetch genesis cNight registrations from pallet storage.
-/// At genesis, Substrate does not emit events (Parity PR #5463), so we query
-/// the cNightObservation.Mappings storage directly at block 0.
-pub async fn fetch_genesis_cnight_registrations(
-    node_version: NodeVersion,
-    block: &OnlineClientAtBlock,
-) -> Result<Vec<DustRegistrationEvent>, SubxtNodeError> {
-    use NodeVersion::*;
-    match node_version {
-        V0_22 => v0_22_0::fetch_genesis_cnight_registrations(block).await,
-        V1_0 => v1_0_300::fetch_genesis_cnight_registrations(block).await,
-        V2_0 => v2_0_0::fetch_genesis_cnight_registrations(block).await,
-        V2_1 => v2_1_100::fetch_genesis_cnight_registrations(block).await,
-        V3_0 => v3_0_0::fetch_genesis_cnight_registrations(block).await,
     }
 }
 
@@ -278,21 +162,6 @@ pub fn decode_genesis_cnight_registrations(
         V2_0 => v2_0_0::decode_genesis_cnight_registrations(client, mappings),
         V2_1 => v2_1_100::decode_genesis_cnight_registrations(client, mappings),
         V3_0 => v3_0_0::decode_genesis_cnight_registrations(client, mappings),
-    }
-}
-
-/// Get Terms and Conditions depending on the given protocol version.
-pub async fn get_terms_and_conditions(
-    node_version: NodeVersion,
-    block: &OnlineClientAtBlock,
-) -> Result<Option<TermsAndConditions>, SubxtNodeError> {
-    use NodeVersion::*;
-    match node_version {
-        V0_22 => v0_22_0::get_terms_and_conditions(block).await,
-        V1_0 => v1_0_300::get_terms_and_conditions(block).await,
-        V2_0 => v2_0_0::get_terms_and_conditions(block).await,
-        V2_1 => v2_1_100::get_terms_and_conditions(block).await,
-        V3_0 => v3_0_0::get_terms_and_conditions(block).await,
     }
 }
 
@@ -737,8 +606,6 @@ mod tests {
                 "bridge events: 0",
             ]
         );
-        // `NewSession` from `pallet_session` asks for the authorities to be refetched.
-        assert!(details.new_session);
     }
 
     /// The hash recorded on chain for a transaction, and the one computed from the bytes at
@@ -1030,18 +897,20 @@ mod tests {
         ("3.0.0-c3a556864675", 3_000_000),
     ];
 
-    /// `STATE_KEY_STORAGE_KEY` against the statically typed `Midnight::StateKey` address of every
-    /// generated runtime. The value is a `Vec<u8>`, or in 0.22.0 a `BoundedVec<u8>` around one, as
-    /// the conversions check at compile time, and it decodes from the SCALE-encoded `Vec<u8>` that
-    /// `fetch_state_key` reads.
+    /// The storage key block sourcing reads `Midnight.StateKey` from against the statically typed
+    /// address of every generated runtime. The value is a `Vec<u8>`, or in 0.22.0 a
+    /// `BoundedVec<u8>` around one, as the conversions check at compile time, and it decodes from
+    /// the SCALE-encoded `Vec<u8>` that decode reads.
     #[test]
     fn state_key_storage_key_matches_typed_runtime_apis() {
-        use crate::infra::subxt_node::STATE_KEY_STORAGE_KEY;
+        use crate::pipeline::sourcing::storage::STATE_KEY;
+
+        let state_key_storage_key = STATE_KEY.key;
 
         let state_key = vec![1_u8, 2, 3];
         assert_typed_storage_address_matches(
             runtime_0_22_0::storage().midnight().state_key(),
-            &STATE_KEY_STORAGE_KEY,
+            &state_key_storage_key,
             &state_key,
             |value| value.0,
             "0.22.0",
@@ -1049,7 +918,7 @@ mod tests {
         );
         assert_typed_storage_address_matches(
             runtime_1_0_300::storage().midnight().state_key(),
-            &STATE_KEY_STORAGE_KEY,
+            &state_key_storage_key,
             &state_key,
             |value| value,
             "1.0.400",
@@ -1057,7 +926,7 @@ mod tests {
         );
         assert_typed_storage_address_matches(
             runtime_2_0_0::storage().midnight().state_key(),
-            &STATE_KEY_STORAGE_KEY,
+            &state_key_storage_key,
             &state_key,
             |value| value,
             "2.0.0-rc.4",
@@ -1065,7 +934,7 @@ mod tests {
         );
         assert_typed_storage_address_matches(
             runtime_2_1_100::storage().midnight().state_key(),
-            &STATE_KEY_STORAGE_KEY,
+            &state_key_storage_key,
             &state_key,
             |value| value,
             "2.1.101",
@@ -1073,7 +942,7 @@ mod tests {
         );
         assert_typed_storage_address_matches(
             runtime_3_0_0::storage().midnight().state_key(),
-            &STATE_KEY_STORAGE_KEY,
+            &state_key_storage_key,
             &state_key,
             |value| value,
             "3.0.0-c3a556864675",
