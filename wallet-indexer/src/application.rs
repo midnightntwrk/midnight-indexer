@@ -179,7 +179,14 @@ fn active_wallet_ids(
     try_stream! {
         loop {
             // Query the current active wallet IDs.
-            let wallet_ids = storage.active_wallet_ids(active_wallets_ttl).await?;
+            let wallet_ids = match storage.active_wallet_ids(active_wallets_ttl).await {
+                Err(sqlx::Error::PoolTimedOut) => {
+                    warn!("pool timed out polling active wallets; retrying after the poll delay");
+                    sleep(active_wallets_query_delay).await;
+                    continue;
+                }
+                result => result?,
+            };
 
             if wallet_ids.is_empty() {
                 sleep(active_wallets_query_delay).await;
@@ -212,10 +219,13 @@ async fn index_wallet(
     publisher: &mut impl Publisher,
     storage: &mut impl Storage,
 ) -> anyhow::Result<()> {
-    let tx = storage
-        .acquire_lock(wallet_id)
-        .await
-        .with_context(|| format!("acquire lock for wallet ID {wallet_id}"))?;
+    let tx = match storage.acquire_lock(wallet_id).await {
+        Err(sqlx::Error::PoolTimedOut) => {
+            warn!(wallet_id:%; "pool timed out acquiring wallet lock; deferring wallet");
+            return Ok(());
+        }
+        result => result.with_context(|| format!("acquire lock for wallet ID {wallet_id}"))?,
+    };
 
     let Some(mut tx) = tx else {
         return Ok(());
@@ -352,4 +362,81 @@ async fn index_wallet(
 
 fn concurrency_limit_default() -> NonZeroUsize {
     std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
+}
+
+#[cfg(all(test, feature = "standalone"))]
+mod tests {
+    use super::*;
+    use crate::infra::storage::Storage;
+    use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
+    use futures::poll;
+    use indexer_common::infra::{
+        migrations,
+        pool::sqlite::{self, SqlitePool},
+        pub_sub::in_mem::InMemPubSub,
+    };
+    use indoc::indoc;
+    use sqlx::types::time::OffsetDateTime;
+    use std::pin::pin;
+
+    #[tokio::test]
+    async fn wallet_poll_recovers_after_pool_timeout() -> anyhow::Result<()> {
+        let pool = SqlitePool::new(sqlite::Config {
+            max_connections: 1,
+            ..Default::default()
+        })
+        .await?;
+        migrations::sqlite::run(&pool).await?;
+        let id = Uuid::now_v7();
+        sqlx::query(indoc! {"
+            INSERT INTO wallets (id, viewing_key_hash, viewing_key, last_active, session_id)
+            VALUES ($1, X'00', X'00', $2, $3)
+        "})
+        .bind(id)
+        .bind(OffsetDateTime::now_utc())
+        .bind(Uuid::now_v7())
+        .execute(&*pool)
+        .await?;
+
+        let storage = Storage::new(ChaCha20Poly1305::new(&[0; 32].into()), pool.clone());
+        let mut worker = storage.clone();
+        let mut publisher = InMemPubSub::default().publisher();
+        let mut ids = pin!(active_wallet_ids(
+            Duration::from_millis(10),
+            Duration::from_secs(60),
+            &storage
+        ));
+        let mut next = pin!(ids.try_next());
+        let mut indexing = pin!(index_wallet(
+            id,
+            NonZeroUsize::MIN,
+            Arc::new(AtomicU64::new(0)),
+            &mut publisher,
+            &mut worker
+        ));
+
+        let held = pool.acquire().await?;
+        tokio::time::pause();
+        assert!(poll!(&mut next).is_pending());
+        assert!(poll!(&mut indexing).is_pending());
+        tokio::time::advance(pool.options().get_acquire_timeout() + Duration::from_secs(1)).await;
+        // No transaction was started. The wallet can be picked up on the next poll.
+        indexing.await?;
+        assert!(poll!(&mut next).is_pending());
+        tokio::time::resume();
+        drop(held);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), next).await??,
+            Some(id)
+        );
+
+        // Closing a pool is not temporary contention.
+        pool.close().await;
+        let closed = active_wallet_ids(Duration::ZERO, Duration::from_secs(60), &storage);
+        assert!(matches!(
+            pin!(closed).try_next().await,
+            Err(sqlx::Error::PoolClosed)
+        ));
+        Ok(())
+    }
 }
