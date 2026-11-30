@@ -26,6 +26,7 @@ use crate::{
         should_bump_first_regular_tblock,
         storage::Storage,
     },
+    infra::subxt_node::runtimes,
 };
 use anyhow::{Context, bail};
 use async_stream::stream;
@@ -33,8 +34,8 @@ use fastrace::{Span, future::FutureExt, prelude::SpanContext, trace};
 use futures::{Stream, StreamExt, TryStreamExt, future::ok, stream};
 use indexer_common::{
     domain::{
-        BlockIndexed, BridgeEventIndexed, LedgerVersion, NetworkId, Publisher,
-        SerializedLedgerStateKey, UnshieldedUtxoIndexed,
+        BlockIndexed, BridgeEventIndexed, ByteVec, LedgerVersion, NetworkId, ProtocolVersion,
+        Publisher, SerializedLedgerStateKey, UnshieldedUtxoIndexed, ledger,
     },
     infra::ledger_db,
     startup::{CancellationToken, sequential, task},
@@ -351,7 +352,6 @@ pub async fn run(
                     &mut stored_system_parameters,
                     &publisher,
                     metrics.as_ref(),
-                    &node,
                 )
                 .in_span(Span::root("get-and-index-block", SpanContext::random()))
                 .await?;
@@ -526,7 +526,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 #[trace]
-async fn get_and_index_block<E, N>(
+async fn get_and_index_block<E>(
     caught_up_max_distance: u32,
     caught_up_leeway: u32,
     blocks: &mut (impl Stream<Item = Result<node::Block, E>> + Unpin),
@@ -539,11 +539,9 @@ async fn get_and_index_block<E, N>(
     stored_system_parameters: &mut SystemParameters,
     publisher: &impl Publisher,
     metrics: Option<&Metrics>,
-    node: &N,
 ) -> anyhow::Result<(LedgerState, SerializedLedgerStateKey)>
 where
     E: StdError + Send + Sync + 'static,
-    N: Node,
 {
     let index_wait_started = Instant::now();
     let block = get_next_block(blocks).await?;
@@ -564,7 +562,6 @@ where
         stored_system_parameters,
         publisher,
         metrics,
-        node,
     )
     .await?;
 
@@ -587,7 +584,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 #[trace]
-async fn index_block<N>(
+async fn index_block(
     caught_up_max_distance: u32,
     caught_up_leeway: u32,
     mut block: node::Block,
@@ -600,11 +597,7 @@ async fn index_block<N>(
     stored_system_parameters: &mut SystemParameters,
     publisher: &impl Publisher,
     metrics: Option<&Metrics>,
-    node: &N,
-) -> anyhow::Result<(LedgerState, SerializedLedgerStateKey)>
-where
-    N: Node,
-{
+) -> anyhow::Result<(LedgerState, SerializedLedgerStateKey)> {
     let index_block_started = Instant::now();
 
     // `block.into()` drops the state key, so move it out rather than copy it.
@@ -614,8 +607,21 @@ where
     let d_parameter = block.d_parameter.take();
     let terms_and_conditions = block.terms_and_conditions.take();
 
+    // The genesis ledger state rides on block 0; take it before the conversion consumes the block.
+    let genesis_ledger_state = block.genesis_ledger_state.take();
+
     let index_convert_started = Instant::now();
     let (mut block, transactions) = block.into();
+    let protocol_version = block.protocol_version;
+    let transactions = stream::iter(transactions)
+        .then(|(phase, transaction, outcome)| async move {
+            make_transaction(transaction, protocol_version)
+                .await
+                .map(|transaction| (phase, transaction, outcome))
+        })
+        .try_collect::<Vec<_>>()
+        .await
+        .context("make transactions")?;
     if let Some(metrics) = metrics {
         metrics.record_index_convert(index_convert_started.elapsed());
     }
@@ -673,10 +679,8 @@ where
     let (mut transactions, ledger_parameters) = if block.height == 0 {
         // At genesis compare the state keys of genesis and block from node to detect whether
         // genesis already includes transactions (post-block-0) or not (pre-block-0).
-        let genesis_ledger_state = node
-            .fetch_genesis_ledger_state()
-            .await
-            .context("fetch genesis ledger state")?;
+        let genesis_ledger_state =
+            genesis_ledger_state.context("genesis ledger state missing on block 0")?;
         let genesis_ledger_state = LedgerState::from_genesis(
             genesis_ledger_state,
             block.protocol_version.ledger_version(),
@@ -1055,6 +1059,69 @@ fn determine_system_parameters_change(
     }
 }
 
+/// Deserialize a serialized transaction into a [node::Transaction]. Deserializing allocates in the
+/// ledger arena.
+pub async fn make_transaction(
+    transaction: runtimes::Transaction,
+    protocol_version: ProtocolVersion,
+) -> Result<node::Transaction, ledger::Error> {
+    match transaction {
+        runtimes::Transaction::Regular(transaction) => {
+            make_regular_transaction(transaction, protocol_version).await
+        }
+
+        runtimes::Transaction::System(transaction) => {
+            make_system_transaction(transaction, protocol_version).await
+        }
+    }
+}
+
+async fn make_regular_transaction(
+    transaction: ByteVec,
+    protocol_version: ProtocolVersion,
+) -> Result<node::Transaction, ledger::Error> {
+    let ledger_transaction =
+        ledger::Transaction::deserialize(&transaction, protocol_version.ledger_version())?;
+
+    let hash = ledger_transaction.hash();
+
+    let identifiers = ledger_transaction.identifiers()?;
+
+    let contract_actions = ledger_transaction
+        .contract_actions()?
+        .into_iter()
+        .map(Into::into)
+        .collect();
+
+    let transaction = node::RegularTransaction {
+        hash,
+        protocol_version,
+        identifiers,
+        contract_actions,
+        raw: transaction,
+    };
+
+    Ok(node::Transaction::Regular(transaction))
+}
+
+async fn make_system_transaction(
+    transaction: ByteVec,
+    protocol_version: ProtocolVersion,
+) -> Result<node::Transaction, ledger::Error> {
+    let ledger_transaction =
+        ledger::SystemTransaction::deserialize(&transaction, protocol_version.ledger_version())?;
+
+    let hash = ledger_transaction.hash();
+
+    let transaction = node::SystemTransaction {
+        hash,
+        protocol_version,
+        raw: transaction,
+    };
+
+    Ok(node::Transaction::System(transaction))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{
@@ -1406,9 +1473,12 @@ mod tests {
         let _ledger_db = init_ledger_db().await?;
 
         let network_id = NetworkId::try_from("undeployed".to_string())?;
-        let node = GenesisNode::undeployed()?;
+        let genesis = ByteVec::from(fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../indexer-common/tests/v8_genesis_undeployed_0_22_0.raw"),
+        )?);
         let genesis_state_key =
-            LedgerState::from_genesis(&node.genesis, LedgerVersion::V8)?.state_key()?;
+            LedgerState::from_genesis(&genesis, LedgerVersion::V8)?.state_key()?;
         let wrong_state_key = ByteVec::from(vec![0; genesis_state_key.as_ref().len()]);
         let mut storage = MockStorage::default();
 
@@ -1429,7 +1499,6 @@ mod tests {
                 },
                 &NoopPublisher,
                 None,
-                &node,
             )
             .await
         };
@@ -1447,6 +1516,7 @@ mod tests {
         // Genesis, node key unknown to the indexer: pre-block-0 path, then the guard bails.
         let block_0 = node::Block {
             state_key: wrong_state_key.clone(),
+            genesis_ledger_state: Some(genesis.clone()),
             ..BLOCK_0.to_owned()
         };
         assert_mismatch(index(block_0, fresh_ledger_state()?, &mut storage).await);
@@ -1455,6 +1525,7 @@ mod tests {
         // Genesis, node key equal to the genesis state's: post-block-0 path, the guard passes.
         let block_0 = node::Block {
             state_key: genesis_state_key.clone(),
+            genesis_ledger_state: Some(genesis.clone()),
             ..BLOCK_0.to_owned()
         };
         let (ledger_state, _) = index(block_0, fresh_ledger_state()?, &mut storage).await?;
@@ -1474,10 +1545,10 @@ mod tests {
         // cannot also match the genesis state and select the post-block-0 path.
         let block_0 = node::Block {
             timestamp: 1_000,
+            genesis_ledger_state: Some(genesis.clone()),
             ..BLOCK_0.to_owned()
         };
-        let mut expected_ledger_state =
-            LedgerState::from_genesis(&node.genesis, LedgerVersion::V8)?;
+        let mut expected_ledger_state = LedgerState::from_genesis(&genesis, LedgerVersion::V8)?;
         expected_ledger_state.apply_transactions(
             [],
             BlockRef {
@@ -1513,10 +1584,14 @@ mod tests {
             num_permissioned_candidates: 1,
             num_registered_candidates: 1,
         };
-        let node = GenesisNode::undeployed()?;
+        let genesis = ByteVec::from(fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../indexer-common/tests/v8_genesis_undeployed_0_22_0.raw"),
+        )?);
         let block_0 = node::Block {
-            state_key: LedgerState::from_genesis(&node.genesis, LedgerVersion::V8)?.state_key()?,
+            state_key: LedgerState::from_genesis(&genesis, LedgerVersion::V8)?.state_key()?,
             d_parameter: Some(d_parameter.clone()),
+            genesis_ledger_state: Some(genesis),
             ..BLOCK_0.to_owned()
         };
         let mut stored_system_parameters = SystemParameters {
@@ -1539,7 +1614,6 @@ mod tests {
                 stored_system_parameters,
                 &NoopPublisher,
                 None,
-                &node,
             )
             .await
         };
@@ -1567,47 +1641,6 @@ mod tests {
         assert_eq!(stored_system_parameters.d_parameter, Some(d_parameter));
 
         Ok(())
-    }
-
-    /// A node serving the given genesis ledger state and no blocks.
-    #[derive(Clone)]
-    struct GenesisNode {
-        genesis: ByteVec,
-    }
-
-    impl GenesisNode {
-        /// Serves the undeployed network's genesis ledger state.
-        fn undeployed() -> Result<Self, BoxError> {
-            let genesis = fs::read(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../indexer-common/tests/v8_genesis_undeployed_0_22_0.raw"),
-            )?;
-
-            Ok(Self {
-                genesis: genesis.into(),
-            })
-        }
-    }
-
-    impl Node for GenesisNode {
-        type Error = Infallible;
-
-        async fn highest_blocks(
-            &self,
-        ) -> Result<impl Stream<Item = Result<BlockRef, Self::Error>>, Self::Error> {
-            Ok(stream::empty())
-        }
-
-        fn finalized_blocks(
-            &mut self,
-            _highest_block: Option<BlockRef>,
-        ) -> impl Stream<Item = Result<node::Block, Self::Error>> {
-            stream::empty()
-        }
-
-        async fn fetch_genesis_ledger_state(&self) -> Result<ByteVec, Self::Error> {
-            Ok(self.genesis.clone())
-        }
     }
 
     /// An empty storage counting saved blocks and keeping their system parameters changes, failing
@@ -1763,6 +1796,7 @@ mod tests {
         bridge_events: Default::default(),
         d_parameter: None,
         terms_and_conditions: None,
+        genesis_ledger_state: None,
     });
 
     static BLOCK_1: LazyLock<node::Block> = LazyLock::new(|| node::Block {
@@ -1778,6 +1812,7 @@ mod tests {
         bridge_events: Default::default(),
         d_parameter: None,
         terms_and_conditions: None,
+        genesis_ledger_state: None,
     });
 
     static BLOCK_2: LazyLock<node::Block> = LazyLock::new(|| node::Block {
@@ -1793,6 +1828,7 @@ mod tests {
         bridge_events: Default::default(),
         d_parameter: None,
         terms_and_conditions: None,
+        genesis_ledger_state: None,
     });
 
     static BLOCK_3: LazyLock<node::Block> = LazyLock::new(|| node::Block {
@@ -1808,6 +1844,7 @@ mod tests {
         bridge_events: Default::default(),
         d_parameter: None,
         terms_and_conditions: None,
+        genesis_ledger_state: None,
     });
 
     const ZERO_HASH: BlockHash = ByteArray([0; 32]);

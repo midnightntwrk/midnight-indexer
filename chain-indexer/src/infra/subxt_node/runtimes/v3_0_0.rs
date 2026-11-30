@@ -20,7 +20,8 @@ use crate::{
     infra::subxt_node::{
         OnlineClientAtBlock, SubxtNodeError,
         runtimes::{
-            AtBlock, BlockDetails, CallExt, EventExt, SystemTransaction, Transaction, transactions,
+            AtBlock, BlockDetails, CallExt, EventExt, SystemTransaction, Transaction,
+            decode_storage_key, decode_storage_value, transactions,
         },
     },
 };
@@ -400,6 +401,39 @@ pub async fn fetch_genesis_cnight_registrations(
                 .value()
                 .decode()
                 .map_err(|error| SubxtNodeError::DecodeGenesisCnightRegistrations(error.into()))?;
+
+            let cardano_stake_key = cardano_reward_address.0.into();
+            let dust_address = DustPublicKey::from(dust_public_key.0.0);
+            let utxo_index = utxo_id.index.0.into();
+            let utxo_id = utxo_id.tx_hash.0.as_ref().into();
+
+            events.push(DustRegistrationEvent::Registration {
+                cardano_stake_key,
+                dust_address: dust_address.clone(),
+            });
+            events.push(DustRegistrationEvent::MappingAdded {
+                cardano_stake_key,
+                dust_address,
+                utxo_id,
+                utxo_index,
+            });
+
+            Ok(events)
+        })
+}
+
+pub fn decode_genesis_cnight_registrations(
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    mappings: &[(Vec<u8>, Vec<u8>)],
+) -> Result<Vec<DustRegistrationEvent>, SubxtNodeError> {
+    let address = runtime::storage().c_night_observation().mapping();
+    mappings
+        .iter()
+        .try_fold(vec![], |mut events, (key, value)| {
+            let (cardano_reward_address, utxo_id) =
+                decode_storage_key(client, &address, key).map_err(SubxtNodeError::DecodeStorage)?;
+            let dust_public_key = decode_storage_value(client, &address, value)
+                .map_err(SubxtNodeError::DecodeStorage)?;
 
             let cardano_stake_key = cardano_reward_address.0.into();
             let dust_address = DustPublicKey::from(dust_public_key.0.0);

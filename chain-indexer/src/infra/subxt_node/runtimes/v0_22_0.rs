@@ -20,7 +20,8 @@ use crate::{
     infra::subxt_node::{
         OnlineClientAtBlock, SubxtNodeError,
         runtimes::{
-            AtBlock, BlockDetails, CallExt, EventExt, SystemTransaction, Transaction, transactions,
+            AtBlock, BlockDetails, CallExt, EventExt, SystemTransaction, Transaction,
+            decode_storage_value, transactions,
         },
     },
 };
@@ -289,6 +290,48 @@ pub async fn fetch_genesis_cnight_registrations(
                 .value()
                 .decode()
                 .map_err(|error| SubxtNodeError::DecodeGenesisCnightRegistrations(error.into()))?;
+
+            let these_events = mapping
+                .first()
+                .map(|mapping| {
+                    let cardano_stake_key = mapping.cardano_reward_address.0.into();
+                    let dust_address = DustPublicKey::from(mapping.dust_public_key.0.0.clone());
+                    let utxo_id = mapping.utxo_tx_hash.0.as_ref().into();
+                    let utxo_index = mapping.utxo_index.into();
+
+                    let events = vec![
+                        DustRegistrationEvent::Registration {
+                            cardano_stake_key,
+                            dust_address: dust_address.clone(),
+                        },
+                        DustRegistrationEvent::MappingAdded {
+                            cardano_stake_key,
+                            dust_address,
+                            utxo_id,
+                            utxo_index,
+                        },
+                    ];
+
+                    events
+                })
+                .unwrap_or_default();
+
+            events.extend(these_events);
+
+            Ok(events)
+        })
+}
+
+pub fn decode_genesis_cnight_registrations(
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    mappings: &[(Vec<u8>, Vec<u8>)],
+) -> Result<Vec<DustRegistrationEvent>, SubxtNodeError> {
+    let address = runtime::storage().c_night_observation().mappings();
+    mappings
+        .iter()
+        .try_fold(vec![], |mut events, (_, mapping)| {
+            let mapping = decode_storage_value(client, &address, mapping)
+                .map_err(SubxtNodeError::DecodeStorage)?;
 
             let these_events = mapping
                 .first()

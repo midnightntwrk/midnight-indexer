@@ -28,10 +28,19 @@ use crate::{
     infra::subxt_node::{ContentSource, OnlineClientAtBlock, SubxtNodeError},
 };
 use futures::future::try_join;
-use indexer_common::domain::{ByteVec, NodeVersion, TransactionHash, bridge::BridgeEvent};
+use indexer_common::{
+    domain::{ByteVec, NodeVersion, TransactionHash, bridge::BridgeEvent},
+    error::BoxError,
+};
+use parity_scale_codec::Decode;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use subxt::{SubstrateConfig, client::OfflineClientAtBlockT};
+use subxt::{
+    SubstrateConfig,
+    client::OfflineClientAtBlockT,
+    ext::{frame_decode, scale_decode::IntoVisitor},
+    storage::Address,
+};
 
 /// A client at a block, online or offline.
 pub type AtBlock<C> = subxt::client::ClientAtBlock<SubstrateConfig, C>;
@@ -55,6 +64,7 @@ pub struct BlockDetails {
 
 /// Runtime specific (serialized) transaction.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub enum Transaction {
     Regular(ByteVec),
     System(ByteVec),
@@ -192,6 +202,12 @@ pub async fn fetch_authorities(
     }
 }
 
+/// Decode an Aura authority set, a SCALE-encoded sequence of 32-byte public keys. The encoding is
+/// fixed by `sp_consensus_aura`, so it is the same in every runtime.
+pub fn decode_authorities(mut authorities: &[u8]) -> Result<Vec<[u8; 32]>, SubxtNodeError> {
+    Ok(Vec::<[u8; 32]>::decode(&mut authorities)?)
+}
+
 /// Fetch the BABE authorities depending on the given node version. Only node 3.0 runs BABE.
 pub async fn fetch_babe_authorities(
     node_version: NodeVersion,
@@ -245,6 +261,23 @@ pub async fn fetch_genesis_cnight_registrations(
         V2_0 => v2_0_0::fetch_genesis_cnight_registrations(block).await,
         V2_1 => v2_1_100::fetch_genesis_cnight_registrations(block).await,
         V3_0 => v3_0_0::fetch_genesis_cnight_registrations(block).await,
+    }
+}
+
+/// Decode genesis cNight registrations from the serialized key-value pairs of the cNight
+/// observation pallet's mapping storage.
+pub fn decode_genesis_cnight_registrations(
+    node_version: NodeVersion,
+    client: &AtBlock<impl OfflineClientAtBlockT<SubstrateConfig>>,
+    mappings: &[(Vec<u8>, Vec<u8>)],
+) -> Result<Vec<DustRegistrationEvent>, SubxtNodeError> {
+    use NodeVersion::*;
+    match node_version {
+        V0_22 => v0_22_0::decode_genesis_cnight_registrations(client, mappings),
+        V1_0 => v1_0_300::decode_genesis_cnight_registrations(client, mappings),
+        V2_0 => v2_0_0::decode_genesis_cnight_registrations(client, mappings),
+        V2_1 => v2_1_100::decode_genesis_cnight_registrations(client, mappings),
+        V3_0 => v3_0_0::decode_genesis_cnight_registrations(client, mappings),
     }
 }
 
@@ -407,6 +440,49 @@ fn unaccounted(block: BlockRef, extrinsics: BTreeMap<ExtrinsicIndex, Transaction
                 format_args!("Midnight extrinsic {index} has no outcome"),
             )
         });
+}
+
+/// Decode a serialized storage value of the given storage entry against the client's metadata.
+fn decode_storage_value<A: Address, C: OfflineClientAtBlockT<SubstrateConfig>>(
+    client: &AtBlock<C>,
+    address: &A,
+    mut value: &[u8],
+) -> Result<A::Value, BoxError> {
+    let metadata = client.metadata_ref();
+    let value = frame_decode::storage::decode_storage_value(
+        address.pallet_name(),
+        address.entry_name(),
+        &mut value,
+        metadata,
+        metadata.types(),
+        A::Value::into_visitor(),
+    )
+    .map_err(|error| format!("{error:?}"))?;
+
+    Ok(value)
+}
+
+/// Decode the key parts of a serialized storage key of the given storage entry against the
+/// client's metadata.
+fn decode_storage_key<A: Address, C: OfflineClientAtBlockT<SubstrateConfig>>(
+    client: &AtBlock<C>,
+    address: &A,
+    key: &[u8],
+) -> Result<A::KeyParts, BoxError> {
+    let metadata = client.metadata_ref();
+    let decoded_key = frame_decode::storage::decode_storage_key(
+        address.pallet_name(),
+        address.entry_name(),
+        &mut &*key,
+        metadata,
+        metadata.types(),
+    )
+    .map_err(|error| format!("{error:?}"))?;
+    let key_parts =
+        frame_decode::storage::decode_storage_key_values(key, &decoded_key, metadata.types())
+            .map_err(|error| format!("{error:?}"))?;
+
+    Ok(key_parts)
 }
 
 #[cfg(test)]
