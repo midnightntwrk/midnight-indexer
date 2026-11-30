@@ -15,6 +15,7 @@
 
 import fs from 'fs';
 import log from '@utils/logging/logger';
+import { parseFlavour, type Flavour } from '@utils/undeployed/flavour';
 import { resolveHosts } from './hosts';
 
 export enum EnvironmentName {
@@ -147,6 +148,7 @@ export class Environment {
   private readonly nodeHost: string;
   private readonly nodeTag: string;
   private readonly nodeToolkitTag: string;
+  private readonly flavour: Flavour;
 
   constructor() {
     // Setting up environment with error checking
@@ -163,6 +165,10 @@ export class Environment {
 
     // Setting up the rest of the properties
     this.isUndeployed = this.envName === 'undeployed';
+    // FLAVOUR only describes the local stack; deployed environments are always
+    // the cloud shape, so the variable (and its standalone default) is ignored
+    // there rather than validated.
+    this.flavour = this.isUndeployed ? parseFlavour(process.env.FLAVOUR) : 'cloud';
     if (this.isUndeployed) {
       this.wsProtocol = 'ws';
       this.httpProtocol = 'http';
@@ -201,6 +207,24 @@ export class Environment {
 
   isUndeployedEnv(): boolean {
     return this.isUndeployed;
+  }
+
+  /**
+   * The shape of the indexer under test: `cloud` (separate services, Postgres,
+   * NATS) or `standalone` (single container, SQLite). Selected with `FLAVOUR`
+   * on the undeployed environment, where it defaults to `standalone`; always
+   * `cloud` on deployed ones.
+   */
+  getFlavour(): Flavour {
+    return this.flavour;
+  }
+
+  /**
+   * True when the undeployed stack is the standalone flavour. Use it to skip
+   * tests that depend on cloud-only infrastructure, e.g. the indexer Postgres.
+   */
+  isStandalone(): boolean {
+    return this.flavour === 'standalone';
   }
 
   // Revisit the isMainnetEnv() skips across the suite if mainnet ever gets
