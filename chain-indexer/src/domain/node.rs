@@ -12,52 +12,17 @@
 // limitations under the License.
 
 use crate::domain::{
-    self, BlockRef, ContractAction, DustRegistrationEvent, SystemParametersChange,
+    self, BlockRef, ContractAction, DParameter, DustRegistrationEvent, TermsAndConditions,
     extrinsic::{Applied, EventIndex, Phase},
 };
-use futures::Stream;
 use indexer_common::domain::{
-    BlockAuthor, BlockHash, ByteVec, NodeVersion, ProtocolVersion, SerializedTransaction,
+    BlockAuthor, BlockHash, ByteVec, ProtocolVersion, SerializedTransaction,
     SerializedTransactionIdentifier, TransactionHash, bridge::BridgeEvent,
 };
-use std::{error::Error as StdError, fmt::Debug};
+use std::fmt::Debug;
 
-/// Node abstraction.
-#[trait_variant::make(Send)]
-pub trait Node
-where
-    Self: Clone + Send + Sync + 'static,
-{
-    /// Error type for items of the stream of finalized [Block]s.
-    type Error: StdError + Send + Sync + 'static;
-
-    /// A stream of the latest/highest finalized blocks.
-    async fn highest_blocks(
-        &self,
-    ) -> Result<impl Stream<Item = Result<BlockRef, Self::Error>> + Send, Self::Error>;
-
-    /// A stream of finalized [Block]s in natural parent-child order without duplicates but possibly
-    /// with gaps, starting after the given block.
-    fn finalized_blocks(
-        &mut self,
-        after: Option<BlockRef>,
-    ) -> impl Stream<Item = Result<Block, Self::Error>>;
-
-    /// Fetch system parameters (D-Parameter and Terms & Conditions) at a given block.
-    async fn fetch_system_parameters(
-        &self,
-        block_hash: BlockHash,
-        block_height: u64,
-        timestamp: u64,
-        node_version: NodeVersion,
-    ) -> Result<SystemParametersChange, Self::Error>;
-
-    /// Fetch serialized genesis ledger state from the chain spec's system properties.
-    /// Returns the raw bytes of the genesis `LedgerState`, errs if unavailable.
-    async fn fetch_genesis_ledger_state(&self) -> Result<ByteVec, Self::Error>;
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Block {
     pub hash: BlockHash,
     pub height: u64,
@@ -74,6 +39,13 @@ pub struct Block {
     pub dust_registration_events: Vec<(Phase, EventIndex, DustRegistrationEvent)>,
     /// c2m-bridge events in execution order, each with its phase and event index.
     pub bridge_events: Vec<(Phase, EventIndex, BridgeEvent)>,
+    /// D-parameter in this block's state.
+    pub d_parameter: Option<DParameter>,
+    /// Terms and conditions in this block's state, if set and read: at genesis, at a run's first
+    /// block and where they changed; `None` otherwise.
+    pub terms_and_conditions: Option<TermsAndConditions>,
+    /// Serialized genesis ledger state; present at height 0.
+    pub genesis_ledger_state: Option<ByteVec>,
 }
 
 impl From<Block>
