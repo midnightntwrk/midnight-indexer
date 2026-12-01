@@ -104,16 +104,16 @@ fn needs_reload(cached_height: Option<u32>, height: u32) -> bool {
     cached_height.is_none_or(|cached_height| height > cached_height)
 }
 
-/// Wrapper around LedgerState from indexer_common.
+/// Wrapper around LedgerState from indexer_common, on the read-only ledger arena.
 #[derive(Debug, Clone, From, Deref)]
-pub struct LedgerState(ledger::LedgerState);
+pub struct LedgerState(crate::LedgerState);
 
 impl LedgerState {
     pub fn load(
         key: &SerializedLedgerStateKey,
         ledger_version: LedgerVersion,
     ) -> Result<Self, indexer_common::domain::ledger::Error> {
-        indexer_common::domain::ledger::LedgerState::load(key, ledger_version).map(Into::into)
+        crate::LedgerState::load(key, ledger_version).map(Into::into)
     }
 
     /// Whether the root node of a previously persisted ledger state is still present in the
