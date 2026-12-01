@@ -12,16 +12,20 @@
 // limitations under the License.
 
 use anyhow::Context;
+use futures::StreamExt;
 use nix::{
     sys::signal::{self, Signal},
     unistd::Pid,
 };
 use std::{
     env, fs,
+    io::Read,
     net::TcpListener,
     path::Path,
-    process::{Child, Command},
+    pin::pin,
+    process::{Child, Command, ExitStatus, Stdio},
     sync::LazyLock,
+    thread,
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -34,6 +38,10 @@ use tokio::time::sleep;
 use walkdir::WalkDir;
 
 const API_READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// The supervisor's `SHUTDOWN_GRACE` plus a margin for the process to exit.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60 + 5);
+/// An address nothing listens on.
+const UNREACHABLE_URL: &str = "ws://127.0.0.1:9";
 
 // The `NODE_IMAGE` environment variable overrides the default.
 static NODE_IMAGE: LazyLock<String> = LazyLock::new(|| {
@@ -153,8 +161,128 @@ async fn main() -> anyhow::Result<()> {
     )
     .await;
 
+    // Keep a `blocks` subscription open across the shutdown: axum waits for open connections, so
+    // the API is the straggler the supervisor aborts once the shutdown grace has passed.
+    let blocks = indexer_tests::graphql_ws_client::subscribe_raw(
+        &format!("ws://localhost:{api_port}/api/v4/graphql/ws"),
+        "Blocks",
+        "subscription Blocks { blocks { height } }",
+        serde_json::json!({}),
+    )
+    .await
+    .context("subscribe to blocks")?;
+    let mut blocks = pin!(blocks);
+    blocks
+        .next()
+        .await
+        .context("blocks subscription ended before its first block")?
+        .context("receive first block")?;
+
     // Terminate Indexer using SIGTERM and wait which is imporant for coverage data to be written
     // and to avoid zombie processes.
+    let shutdown_started = Instant::now();
+    signal::kill(
+        Pid::from_raw(indexer_standalone.id() as i32),
+        Signal::SIGTERM,
+    )
+    .context("terminate Indexer")?;
+    let status = wait_with_timeout(&mut indexer_standalone, SHUTDOWN_TIMEOUT).await?;
+
+    result?;
+    anyhow::ensure!(
+        status.code() == Some(0),
+        "Indexer exited with {status} on SIGTERM"
+    );
+    println!(
+        "Indexer exited 0 on SIGTERM after {:?}",
+        shutdown_started.elapsed()
+    );
+
+    Ok(())
+}
+
+/// A chain-indexer that cannot index from its node is fatal: the process exits 1. A node without
+/// the archive RPC methods is one, as the chain-indexer refuses to start against it; an unreachable
+/// node is not, as the chain-indexer waits for it.
+#[tokio::test]
+async fn exits_1_on_node_without_archive_methods() -> anyhow::Result<()> {
+    let node_url = start_node_without_archive_methods().await?;
+    let data_dir = tempfile::tempdir().context("cannot create tempdir")?;
+    let indexer_standalone = indexer_standalone_command(&node_url, data_dir.path())?
+        .0
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("spawn indexer-standalone process")?;
+
+    let (status, output) = wait_for_output(indexer_standalone, Duration::from_secs(60)).await?;
+    anyhow::ensure!(status.code() == Some(1), "expected exit 1, got {status}");
+    anyhow::ensure!(
+        output.contains("chain-indexer exited with ERROR")
+            && output.contains("lacks the required RPC methods"),
+        "expected the chain-indexer to fail on the missing methods, got: {output}"
+    );
+
+    Ok(())
+}
+
+/// A retention that does not exceed `max_snapshot_age` is a configuration error: exit 1 with an
+/// error message, not a panic.
+#[tokio::test]
+async fn invalid_retention_config_exits_1() -> anyhow::Result<()> {
+    let data_dir = tempfile::tempdir().context("cannot create tempdir")?;
+    let indexer_standalone = indexer_standalone_command(UNREACHABLE_URL, data_dir.path())?
+        .0
+        .env("APP__APPLICATION__LEDGER_STATE_RETENTION", "10")
+        .env(
+            "APP__INFRA__API__SUBSCRIPTION__DUST_GENERATIONS__MAX_SNAPSHOT_AGE",
+            "500",
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("spawn indexer-standalone process")?;
+
+    let (status, output) = wait_for_output(indexer_standalone, Duration::from_secs(60)).await?;
+    anyhow::ensure!(status.code() == Some(1), "expected exit 1, got {status}");
+    anyhow::ensure!(
+        output.contains("ledger_state_retention (10) must exceed"),
+        "expected the retention error, got: {output}"
+    );
+    anyhow::ensure!(
+        !output.contains("panicked"),
+        "expected no panic, got: {output}"
+    );
+
+    Ok(())
+}
+
+/// A failing spo-indexer is restarted without stopping chain indexing: the API becomes ready, the
+/// restarted spo-indexer runs (and fails again, so a second restart is counted), and the
+/// chain-indexer indexes a new block meanwhile.
+#[tokio::test]
+async fn spo_failure_restarts_without_stopping_indexing() -> anyhow::Result<()> {
+    let node_handle = start_node().await?;
+    let data_dir = tempfile::tempdir().context("cannot create tempdir")?;
+    let metrics_port = find_free_port()?;
+    let (mut command, api_port) =
+        indexer_standalone_command(&node_handle.node_url, data_dir.path())?;
+    let mut indexer_standalone = command
+        .env("APP__INFRA__SPO_NODE__URL", UNREACHABLE_URL)
+        .env("APP__INFRA__SPO_NODE__RECONNECT_MAX_ATTEMPTS", "1")
+        .env("APP__TELEMETRY__METRICS__ENABLED", "true")
+        .env("APP__TELEMETRY__METRICS__PORT", metrics_port.to_string())
+        .spawn()
+        .context("spawn indexer-standalone process")?;
+
+    let result = async {
+        wait_for_api_ready(api_port, API_READY_TIMEOUT).await?;
+        wait_for_spo_restarts(metrics_port, 2, Duration::from_secs(60)).await?;
+        let height = indexed_height(api_port).await?;
+        wait_for_indexed_height_above(api_port, height, Duration::from_secs(60)).await
+    }
+    .await;
+
     let _ = signal::kill(
         Pid::from_raw(indexer_standalone.id() as i32),
         Signal::SIGTERM,
@@ -162,6 +290,52 @@ async fn main() -> anyhow::Result<()> {
     let _ = indexer_standalone.wait();
 
     result
+}
+
+/// A WebSocket JSON-RPC server answering every call, alone or in a batch, as `rpc_methods` of a
+/// node that is not an archive node: it serves no method at all. Returns its URL.
+async fn start_node_without_archive_methods() -> anyhow::Result<String> {
+    use futures::SinkExt;
+    use serde_json::{Value, json};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    fn answer(call: &Value) -> Value {
+        json!({ "jsonrpc": "2.0", "id": call["id"], "result": { "methods": [] } })
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .context("bind fake node")?;
+    let address = listener.local_addr().context("get fake node address")?;
+
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let Ok(mut socket) = accept_async(stream).await else {
+                    return;
+                };
+                while let Some(Ok(Message::Text(text))) = socket.next().await {
+                    let Ok(request) = serde_json::from_str::<Value>(&text) else {
+                        return;
+                    };
+                    let response = match request {
+                        Value::Array(calls) => Value::Array(calls.iter().map(answer).collect()),
+                        call => answer(&call),
+                    };
+                    if socket
+                        .send(Message::Text(response.to_string().into()))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    Ok(format!("ws://{address}"))
 }
 
 struct NodeHandle {
@@ -240,11 +414,21 @@ async fn start_node() -> anyhow::Result<NodeHandle> {
 }
 
 fn start_indexer_standalone(node_url: &str, data_dir: &Path) -> anyhow::Result<(Child, u16)> {
+    let (mut command, api_port) = indexer_standalone_command(node_url, data_dir)?;
+    command
+        .spawn()
+        .context("spawn indexer-standalone process")
+        .map(|child| (child, api_port))
+}
+
+/// The indexer-standalone command for the given node and data directory, with a free API port.
+fn indexer_standalone_command(node_url: &str, data_dir: &Path) -> anyhow::Result<(Command, u16)> {
     let api_port = find_free_port()?;
     let sqlite_file = data_dir.join("indexer.sqlite").display().to_string();
     let sqlite_ledger_db_file = data_dir.join("ledger-db.sqlite").display().to_string();
 
-    Command::new(format!("{}/debug/indexer-standalone", *TARGET_DIR))
+    let mut command = Command::new(format!("{}/debug/indexer-standalone", *TARGET_DIR));
+    command
         .env(
             "RUST_LOG",
             "indexer_standalone=info,chain_indexer=info,indexer_api=info,wallet_indexer=debug,fastrace_opentelemetry=off,error",
@@ -259,10 +443,122 @@ fn start_indexer_standalone(node_url: &str, data_dir: &Path) -> anyhow::Result<(
         .env("APP__INFRA__SPO_NODE__BLOCKFROST_ID", "e2e-test-dummy")
         .env("APP__INFRA__STORAGE__CNN_URL", sqlite_file)
         .env("APP__INFRA__LEDGER_DB__CNN_URL", sqlite_ledger_db_file)
-        .env("APP__TELEMETRY__TRACING__ENABLED", "true")
-        .spawn()
-        .context("spawn indexer-standalone process")
-        .map(|child| (child, api_port))
+        .env("APP__TELEMETRY__TRACING__ENABLED", "true");
+
+    Ok((command, api_port))
+}
+
+/// Wait for the process to exit, failing (after killing it) if it has not within `timeout`.
+async fn wait_with_timeout(child: &mut Child, timeout: Duration) -> anyhow::Result<ExitStatus> {
+    let start_time = Instant::now();
+    while start_time.elapsed() < timeout {
+        if let Some(status) = child.try_wait().context("poll indexer-standalone")? {
+            return Ok(status);
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    anyhow::bail!("indexer-standalone has not exited within {timeout:?}")
+}
+
+/// Wait for the process, spawned with piped stdout and stderr, to exit within `timeout`, and
+/// return its exit status and its stdout and stderr together. On timeout the process is killed
+/// and reaped, as by [wait_with_timeout].
+async fn wait_for_output(
+    mut child: Child,
+    timeout: Duration,
+) -> anyhow::Result<(ExitStatus, String)> {
+    // Drained while waiting, so the process never blocks on a full pipe. Its exit closes both,
+    // which ends the readers.
+    let stdout = drain(child.stdout.take().context("stdout is not piped")?);
+    let stderr = drain(child.stderr.take().context("stderr is not piped")?);
+
+    let status = wait_with_timeout(&mut child, timeout).await?;
+    let text = [stdout, stderr]
+        .map(|reader| String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned())
+        .concat();
+    Ok((status, text))
+}
+
+/// Read `pipe` to its end on a thread of its own.
+fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = pipe.read_to_end(&mut output);
+        output
+    })
+}
+
+/// The height of the latest block the API serves.
+async fn indexed_height(api_port: u16) -> anyhow::Result<u64> {
+    let response = reqwest::Client::new()
+        .post(format!("http://localhost:{api_port}/api/v4/graphql"))
+        .json(&serde_json::json!({ "query": "{ block { height } }" }))
+        .send()
+        .await
+        .context("query the latest block")?
+        .json::<serde_json::Value>()
+        .await
+        .context("read the latest block")?;
+    response["data"]["block"]["height"]
+        .as_u64()
+        .with_context(|| format!("no block height in {response}"))
+}
+
+/// Wait until the API serves a block above `height`.
+async fn wait_for_indexed_height_above(
+    api_port: u16,
+    height: u64,
+    timeout: Duration,
+) -> anyhow::Result<()> {
+    let start_time = Instant::now();
+    while start_time.elapsed() < timeout {
+        if indexed_height(api_port)
+            .await
+            .is_ok_and(|indexed| indexed > height)
+        {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+
+    anyhow::bail!("no block above height {height} indexed within {timeout:?}")
+}
+
+/// Wait until the metrics endpoint counts at least `restarts` spo-indexer restarts.
+async fn wait_for_spo_restarts(
+    metrics_port: u16,
+    restarts: u64,
+    timeout: Duration,
+) -> anyhow::Result<()> {
+    let client = reqwest::Client::new();
+    let metrics_url = format!("http://localhost:{metrics_port}/metrics");
+
+    let start_time = Instant::now();
+    while start_time.elapsed() < timeout {
+        if let Ok(response) = client.get(&metrics_url).send().await
+            && let Ok(body) = response.text().await
+            && spo_restarts(&body) >= restarts
+        {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+
+    anyhow::bail!("fewer than {restarts} spo-indexer restarts counted within {timeout:?}")
+}
+
+/// The value of `component_restarts_total{component="spo-indexer"}` in a Prometheus text body.
+fn spo_restarts(body: &str) -> u64 {
+    body.lines()
+        .filter_map(|line| {
+            line.strip_prefix(r#"component_restarts_total{component="spo-indexer"} "#)
+        })
+        .filter_map(|value| value.trim().parse().ok())
+        .next()
+        .unwrap_or_default()
 }
 
 async fn wait_for_api_ready(api_port: u16, timeout: Duration) -> anyhow::Result<()> {
