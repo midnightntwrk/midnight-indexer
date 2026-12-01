@@ -171,18 +171,7 @@ where
             // ledger_state_retention blocks loadable (older ones are garbage collected), so
             // reject stale snapshots up front with a re-subscribe hint instead of failing
             // mid-stream on culled state.
-            let latest_height = storage
-                .get_latest_block()
-                .await
-                .map_err_into_server_error(|| "get latest block")?
-                .map(|block| block.height)
-                .unwrap_or_default();
-            (latest_height.saturating_sub(snapshot_height) <= max_snapshot_age)
-                .then_some(())
-                .some_or_client_error(|| {
-                    "block hash is older than the snapshot freshness window, re-subscribe with \
-                     a more recent block hash"
-                })?;
+            ensure_fresh(latest_height(storage).await?, snapshot_height, max_snapshot_age)?;
 
             // Verify the root node is still in the ledger DB before loading: loading culled
             // state panics inside storage-core rather than returning an error, so this check is
@@ -265,6 +254,13 @@ where
                 .await
                 .map_err_into_server_error(|| "get next dust generation entry")?
             {
+                // A slow consumer can keep the stream open until the snapshot block leaves the
+                // freshness window, and garbage collection then reclaims the nodes a walk would
+                // load: loading one panics. So every walk first checks the snapshot is still
+                // fresh, which with ledger_state_retention exceeding max_snapshot_age keeps its
+                // root persisted. `root_loadable` cannot stand in: the API's arena answers it
+                // from its cache, where the root is since the load above.
+                ensure_fresh(latest_height(storage).await?, snapshot_height, max_snapshot_age)?;
                 let collapsed_merkle_tree = {
                     let _ledger_permit = ledger_query_limiter.acquire().await;
                     make_collapsed_update(
@@ -296,6 +292,7 @@ where
             let final_update = if end_index == 0 {
                 None
             } else {
+                ensure_fresh(latest_height(storage).await?, snapshot_height, max_snapshot_age)?;
                 let _ledger_permit = ledger_query_limiter.acquire().await;
                 make_final_collapsed_update(&ledger_state, cursor, last_index, protocol_version)?
             };
@@ -306,6 +303,26 @@ where
             });
         }
     }
+}
+
+/// The height of the latest indexed block, `0` before the first.
+async fn latest_height(storage: &impl Storage) -> ApiResult<u32> {
+    let latest_block = storage
+        .get_latest_block()
+        .await
+        .map_err_into_server_error(|| "get latest block")?;
+    Ok(latest_block.map(|block| block.height).unwrap_or_default())
+}
+
+/// Fail with a re-subscribe hint unless the snapshot at `snapshot_height` is at most
+/// `max_snapshot_age` blocks behind `latest_height`.
+fn ensure_fresh(latest_height: u32, snapshot_height: u32, max_snapshot_age: u32) -> ApiResult<()> {
+    (latest_height.saturating_sub(snapshot_height) <= max_snapshot_age)
+        .then_some(())
+        .some_or_client_error(|| {
+            "block hash is older than the snapshot freshness window, re-subscribe with a more \
+             recent block hash"
+        })
 }
 
 /// Compute a collapsed Merkle tree update to fill the gap between `cursor` and `entry_index`,
@@ -356,5 +373,25 @@ fn dtime_update_item(update: DustGenerationDtimeUpdateEntry) -> DustGenerationDt
         transaction_id: update.transaction_id,
         transaction_hash: update.transaction_hash.hex_encode(),
         tree_insertion_path: update.tree_insertion_path.hex_encode(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::infra::api::{ApiError, v4::subscription::dust_generations::ensure_fresh};
+
+    /// A snapshot is served up to `max_snapshot_age` blocks behind the tip, also when the tip is
+    /// behind it; one block more is a client error telling the wallet to re-subscribe.
+    #[test]
+    fn ensure_fresh_bounds_the_snapshot_age() {
+        assert!(ensure_fresh(1_500, 1_000, 500).is_ok());
+        assert!(ensure_fresh(1_000, 1_000, 500).is_ok());
+        assert!(ensure_fresh(900, 1_000, 500).is_ok());
+
+        let error = ensure_fresh(1_501, 1_000, 500).unwrap_err();
+        assert!(
+            matches!(&error, ApiError::Client(inner) if inner.0.contains("re-subscribe")),
+            "{error:?}"
+        );
     }
 }

@@ -23,10 +23,10 @@
 //! time-to-*idle*: a state that keeps being asked for is never evicted for age.
 
 use super::{ApiError, ApiResult, OptionExt, ResultExt};
-use crate::{ContractZswapState, LedgerState};
+use crate::{ContractZswapState, LedgerDbContractState, LedgerState};
 use indexer_common::domain::{
     SerializedContractState, SerializedContractStateKey, SerializedZswapState,
-    SerializedZswapStateKey, ledger::LedgerDbContractState,
+    SerializedZswapStateKey,
 };
 use log::debug;
 use metrics::{Counter, Histogram, counter, histogram};
@@ -264,7 +264,7 @@ mod tests {
     }
 
     /// A contended arena lock must not occupy every runtime worker: its holder can need async
-    /// work to finish before releasing it, as garbage collection does through the SQLx adapter.
+    /// work to finish before releasing it, as another load does through the SQLx adapter.
     #[test]
     fn contended_arena_loads_leave_the_runtime_responsive() {
         use indexer_common::{domain::SerializedZswapStateKey, infra::ledger_db};
@@ -277,12 +277,16 @@ mod tests {
             .build()
             .unwrap();
         let directory = tempfile::tempdir().unwrap();
+        let ledger_db_config = ledger_db::Config {
+            cache_max_nodes: 1_024,
+            cnn_url: directory.path().join("ledger.sqlite").display().to_string(),
+            ..Default::default()
+        };
         runtime
-            .block_on(ledger_db::init(ledger_db::Config {
-                cache_max_nodes: 1_024,
-                cnn_url: directory.path().join("ledger.sqlite").display().to_string(),
-                ..Default::default()
-            }))
+            .block_on(ledger_db::init(ledger_db_config.clone()))
+            .unwrap();
+        runtime
+            .block_on(ledger_db::init_read_only(ledger_db_config))
             .unwrap();
 
         let responsive = [false, true].map(|zswap| {
@@ -304,7 +308,7 @@ mod tests {
                 let (locked_tx, locked_rx) = mpsc::channel();
                 let (progress_tx, progress_rx) = mpsc::channel();
                 let holder = scope.spawn(move || {
-                    default_storage::<ledger_db::v1_1::LedgerDb>().with_backend(|_| {
+                    default_storage::<ledger_db::v1_1::LedgerDbRo>().with_backend(|_| {
                         locked_tx.send(()).unwrap();
                         // Release on failure too, so the regression fails instead of hanging.
                         progress_rx.recv_timeout(Duration::from_secs(5)).is_ok()
