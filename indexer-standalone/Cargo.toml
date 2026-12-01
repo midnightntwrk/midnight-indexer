@@ -18,12 +18,16 @@ humantime-serde = { workspace = true }
 indexer-api     = { path = "../indexer-api" }
 indexer-common  = { path = "../indexer-common" }
 log             = { workspace = true, features = [ "kv" ] }
+metrics         = { workspace = true }
 secrecy         = { workspace = true }
 serde           = { workspace = true, features = [ "derive" ] }
 spo-indexer     = { path = "../spo-indexer" }
-tokio           = { workspace = true, features = [ "macros", "rt-multi-thread", "signal", "time" ] }
+tokio           = { workspace = true, features = [ "macros", "rt-multi-thread", "signal", "sync", "time" ] }
 wallet-indexer  = { path = "../wallet-indexer" }
 
 [features]
 # Local trial runs only: stop at the first divergence from the chain.
 divergence-halt = [ "chain-indexer/divergence-halt" ]
+
+[dev-dependencies]
+tokio = { workspace = true, features = [ "test-util" ] }
