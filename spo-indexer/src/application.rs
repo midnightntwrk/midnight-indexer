@@ -27,6 +27,7 @@ use serde::Deserialize;
 use std::{
     cmp,
     collections::{HashMap, hash_map::Entry},
+    pin::pin,
     time::{Duration, Instant},
 };
 use subxt::utils::to_hex;
@@ -59,20 +60,13 @@ pub async fn run(
     storage: impl Storage,
     mut sigterm: Signal,
 ) -> anyhow::Result<()> {
-    let st_cfg = config.stake_refresh.clone();
-    let storage_bg = storage.clone();
-    let client_bg = client.clone();
-    tokio::spawn(async move {
-        let mut ticker = interval(Duration::from_secs(st_cfg.period_secs.max(60)));
-        // Initial delay to avoid hammering on startup.
-        ticker.tick().await;
-        loop {
-            ticker.tick().await;
-            if let Err(error) = refresh_stake_snapshots(&client_bg, &storage_bg, &st_cfg).await {
-                error!("stake refresh failed: {error:?}");
-            }
-        }
-    });
+    // Owned by this component rather than spawned, so that it ends with it and a panic in it
+    // reaches the supervisor.
+    let mut stake_refresh = pin!(refresh_stake_periodically(
+        &client,
+        &storage,
+        &config.stake_refresh
+    ));
 
     let poll_interval = Duration::from_secs(config.interval.into());
 
@@ -81,10 +75,29 @@ pub async fn run(
             result = process_next_epoch(poll_interval, &client, &storage) => {
                 result?;
             }
+            result = &mut stake_refresh => return result,
             _ = sigterm.recv() => {
                 warn!("SIGTERM received");
                 return Ok(());
             }
+        }
+    }
+}
+
+/// Refresh the stake snapshots every `period_secs` (at least 60 s), the first time one period
+/// after the start. A failed refresh is logged and retried at the next period.
+async fn refresh_stake_periodically(
+    client: &SPOClient,
+    storage: &impl Storage,
+    config: &StakeRefreshConfig,
+) -> anyhow::Result<()> {
+    let mut ticker = interval(Duration::from_secs(config.period_secs.max(60)));
+    // Initial delay to avoid hammering on startup.
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        if let Err(error) = refresh_stake_snapshots(client, storage, config).await {
+            error!("stake refresh failed: {error:?}");
         }
     }
 }
