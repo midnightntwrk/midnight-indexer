@@ -4166,6 +4166,7 @@ pub(super) mod tests {
             ledger_db::init(ledger_db::Config {
                 cache_max_nodes: 1_024,
                 cnn_url: sqlite_ledger_db_file,
+                ..Default::default()
             })
             .await
             .expect("ledger DB can be initialized");
@@ -4297,6 +4298,7 @@ pub(super) mod tests {
             ledger_db::init(ledger_db::Config {
                 cache_max_nodes: 1_024,
                 cnn_url: sqlite_ledger_db_file,
+                ..Default::default()
             })
             .await
             .expect("ledger DB can be initialized");
@@ -4389,6 +4391,7 @@ pub(super) mod tests {
             ledger_db::init(ledger_db::Config {
                 cache_max_nodes: 1_024,
                 cnn_url: sqlite_ledger_db_file,
+                ..Default::default()
             })
             .await
             .expect("ledger DB can be initialized");
@@ -4961,6 +4964,7 @@ pub(super) mod tests {
         ledger_db::init(ledger_db::Config {
             cache_max_nodes: 1_024,
             cnn_url: sqlite_ledger_db_file,
+            ..Default::default()
         })
         .await
         .context("init ledger db")?;
@@ -5774,6 +5778,7 @@ mod root_count_repair_tests {
         ledger_db::init(ledger_db::Config {
             cache_max_nodes: 1_024,
             cnn_url,
+            ..Default::default()
         })
         .await
         .context("init ledger DB")?;

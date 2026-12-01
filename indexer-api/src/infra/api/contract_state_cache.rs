@@ -281,6 +281,7 @@ mod tests {
             .block_on(ledger_db::init(ledger_db::Config {
                 cache_max_nodes: 1_024,
                 cnn_url: directory.path().join("ledger.sqlite").display().to_string(),
+                ..Default::default()
             }))
             .unwrap();
 
