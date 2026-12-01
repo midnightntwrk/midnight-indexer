@@ -23,10 +23,10 @@
 //! time-to-*idle*: a state that keeps being asked for is never evicted for age.
 
 use super::{ApiError, ApiResult, OptionExt, ResultExt};
+use crate::{ContractZswapState, LedgerState};
 use indexer_common::domain::{
     SerializedContractState, SerializedContractStateKey, SerializedZswapState,
-    SerializedZswapStateKey,
-    ledger::{ContractZswapState, LedgerDbContractState, LedgerState},
+    SerializedZswapStateKey, ledger::LedgerDbContractState,
 };
 use log::debug;
 use metrics::{Counter, Histogram, counter, histogram};

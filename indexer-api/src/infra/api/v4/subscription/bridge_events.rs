@@ -287,7 +287,7 @@ where
                     .map_err_into_server_error(|| "get highest ledger state")?
                 {
                     Some((_, protocol_version, ledger_state_key)) => {
-                        indexer_common::domain::ledger::LedgerState::load(
+                        crate::LedgerState::load(
                             &ledger_state_key,
                             protocol_version.ledger_version(),
                         )
@@ -321,7 +321,7 @@ where
                         .map_err_into_server_error(|| "get highest ledger state (live)")?
                     {
                         Some((_, protocol_version, ledger_state_key)) => {
-                            indexer_common::domain::ledger::LedgerState::load(
+                            crate::LedgerState::load(
                                 &ledger_state_key,
                                 protocol_version.ledger_version(),
                             )

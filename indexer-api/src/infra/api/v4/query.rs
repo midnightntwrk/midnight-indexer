@@ -1030,7 +1030,7 @@ where
             .map_err_into_server_error(|| "get highest ledger state")?
         {
             Some((_, protocol_version, ledger_state_key)) => {
-                ledger::LedgerState::load(&ledger_state_key, protocol_version.ledger_version())
+                crate::LedgerState::load(&ledger_state_key, protocol_version.ledger_version())
                     .map_err_into_server_error(|| "load ledger state")?
                     .bridge_receiving(address)
             }

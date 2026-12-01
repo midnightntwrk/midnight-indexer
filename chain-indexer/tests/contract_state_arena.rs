@@ -97,7 +97,7 @@ use anyhow::{Context, bail};
 use indexer_common::{
     domain::{
         ByteVec, LedgerVersion, ProtocolVersion, SerializedContractAddress,
-        SerializedLedgerStateKey, ledger::LedgerState,
+        SerializedLedgerStateKey, ledger,
     },
     infra::{
         ledger_db::{self, v1_1},
@@ -121,6 +121,8 @@ use std::{
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
+
+type LedgerState = ledger::LedgerState<v1_1::LedgerDb>;
 
 /// One candidate action: everything needed to reproduce its state from the arena and compare.
 #[derive(Debug, Clone)]

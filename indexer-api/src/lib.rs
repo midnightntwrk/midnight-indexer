@@ -17,3 +17,11 @@
 pub mod application;
 pub mod domain;
 pub mod infra;
+
+use indexer_common::{domain::ledger, infra::ledger_db::v1_1::LedgerDb};
+
+/// The ledger state as the API reads it, on the ledger arena it reads through.
+pub(crate) type LedgerState = ledger::LedgerState<LedgerDb>;
+
+/// A contract's zswap state as the API reads it, on the ledger arena it reads through.
+pub(crate) type ContractZswapState = ledger::ContractZswapState<LedgerDb>;

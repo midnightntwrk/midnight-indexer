@@ -262,7 +262,7 @@ impl DefaultContractState {
     }
 }
 
-impl LedgerDbContractState {
+impl<D: DB> ContractState<D> {
     /// Load the contract state at the given arena key, faulting in nodes only as they are
     /// touched. Use this for reads of individual fields, e.g. the maintenance authority.
     ///
@@ -287,9 +287,9 @@ impl LedgerDbContractState {
     }
 
     fn load_with_prefetch(key: &SerializedContractStateKey, prefetch: bool) -> Result<Self, Error> {
-        let storage = default_storage::<v1_1::LedgerDb>();
+        let storage = default_storage::<D>();
 
-        match ContractStateArenaKey::deserialize(key)? {
+        match ContractStateArenaKey::<D>::deserialize(key)? {
             ContractStateArenaKey::V3(arena_key) => {
                 if prefetch {
                     storage.with_backend(|b| b.pre_fetch(arena_key.key.hash(), None, true));
@@ -323,12 +323,12 @@ impl LedgerDbContractState {
 /// no version tag and the two layouts are not compatible — `ContractMaintenanceAuthority` went
 /// from `Vec<VerifyingKey>` to `Vec<ContractMaintenanceVerifyingKey>`, an enum with a discriminant
 /// byte.
-pub(super) enum ContractStateArenaKey {
-    V3(TypedArenaKey<ContractStateV3<v1_1::LedgerDb>, Hasher>),
-    V4(TypedArenaKey<ContractStateV4<v1_1::LedgerDb>, Hasher>),
+pub(super) enum ContractStateArenaKey<D: DB = v1_1::LedgerDb> {
+    V3(TypedArenaKey<ContractStateV3<D>, D::Hasher>),
+    V4(TypedArenaKey<ContractStateV4<D>, D::Hasher>),
 }
 
-impl ContractStateArenaKey {
+impl<D: DB> ContractStateArenaKey<D> {
     pub(super) fn deserialize(key: &SerializedContractStateKey) -> Result<Self, Error> {
         if key.starts_with(V3_TAG.as_bytes()) {
             let arena_key = tagged_deserialize(&mut key.as_ref())
@@ -345,7 +345,7 @@ impl ContractStateArenaKey {
         }
     }
 
-    pub(super) fn hash(&self) -> &ArenaHash<Hasher> {
+    pub(super) fn hash(&self) -> &ArenaHash<D::Hasher> {
         match self {
             Self::V3(arena_key) => arena_key.key.hash(),
             Self::V4(arena_key) => arena_key.key.hash(),
@@ -358,7 +358,9 @@ impl TryFrom<&SerializedContractStateKey> for ArenaHash<Hasher> {
     type Error = Error;
 
     fn try_from(key: &SerializedContractStateKey) -> Result<Self, Error> {
-        Ok(ContractStateArenaKey::deserialize(key)?.hash().to_owned())
+        Ok(ContractStateArenaKey::<v1_1::LedgerDb>::deserialize(key)?
+            .hash()
+            .to_owned())
     }
 }
 
@@ -381,9 +383,7 @@ where
 mod tests {
     use crate::domain::{
         ByteArray, ContractBalance, LedgerVersion, TokenType,
-        ledger::{
-            DefaultContractState, TaggedSerializableExt, contract_state::ContractStateArenaKey,
-        },
+        ledger::{DefaultContractState, TaggedSerializableExt},
     };
     use midnight_base_crypto_v1::hash::HashOutput;
     use midnight_coin_structure_v2::coin::{
@@ -397,6 +397,9 @@ mod tests {
     use midnight_onchain_runtime_v4::state::ContractState as ContractStateV4;
     use midnight_storage_core_v1::{DefaultDB, arena::Sp};
     use std::fmt::Debug;
+
+    type ContractStateArenaKey =
+        super::ContractStateArenaKey<crate::infra::ledger_db::v1_1::LedgerDb>;
 
     #[test]
     fn test_balances_v8() {
