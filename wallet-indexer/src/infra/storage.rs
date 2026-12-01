@@ -304,6 +304,29 @@ pub struct Wallet {
     pub last_indexed_transaction_id: u64,
 }
 
+impl TryFrom<(Wallet, &ChaCha20Poly1305)> for domain::Wallet {
+    type Error = DecryptViewingKeyError;
+
+    fn try_from((wallet, cipher): (Wallet, &ChaCha20Poly1305)) -> Result<Self, Self::Error> {
+        let Wallet {
+            id,
+            viewing_key,
+            wanted_start_index,
+            first_indexed_transaction_id,
+            last_indexed_transaction_id,
+        } = wallet;
+
+        let viewing_key = ViewingKey::decrypt(&viewing_key, id, cipher)?;
+
+        Ok(domain::Wallet {
+            viewing_key,
+            wanted_start_index,
+            first_indexed_transaction_id,
+            last_indexed_transaction_id,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{
@@ -590,28 +613,5 @@ mod tests {
         assert_eq!(relevant_count, 0);
 
         Ok(())
-    }
-}
-
-impl TryFrom<(Wallet, &ChaCha20Poly1305)> for domain::Wallet {
-    type Error = DecryptViewingKeyError;
-
-    fn try_from((wallet, cipher): (Wallet, &ChaCha20Poly1305)) -> Result<Self, Self::Error> {
-        let Wallet {
-            id,
-            viewing_key,
-            wanted_start_index,
-            first_indexed_transaction_id,
-            last_indexed_transaction_id,
-        } = wallet;
-
-        let viewing_key = ViewingKey::decrypt(&viewing_key, id, cipher)?;
-
-        Ok(domain::Wallet {
-            viewing_key,
-            wanted_start_index,
-            first_indexed_transaction_id,
-            last_indexed_transaction_id,
-        })
     }
 }
