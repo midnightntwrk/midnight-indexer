@@ -121,6 +121,24 @@ pub struct Config {
     /// operators; tests shorten it to exercise the busy paths quickly.
     #[serde(skip, default = "default_busy_timeout")]
     pub busy_timeout: Duration,
+
+    /// What the pool may do with the database file. Not exposed to operators: set in code for
+    /// the pools that only read.
+    #[serde(skip)]
+    pub access: Access,
+}
+
+/// How a [SqlitePool] may use its database file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Access {
+    /// Reads and writes; the file is created if missing.
+    #[default]
+    ReadWrite,
+    /// Every connection runs `PRAGMA query_only = ON`, so any write fails with
+    /// `SQLITE_READONLY`; for a pool beside the writers' on the same file.
+    QueryOnly,
+    /// The file is opened read-only and never created; for a file another pool writes.
+    ReadOnlyFile,
 }
 
 impl Config {
@@ -146,6 +164,16 @@ impl TryFrom<Config> for SqliteConnectOptions {
     type Error = sqlx::Error;
 
     fn try_from(config: Config) -> Result<Self, Self::Error> {
+        // A pool that only reads exists to see what another pool writes, which it cannot do on
+        // a database only that other pool can see.
+        if config.access != Access::ReadWrite && is_private_in_memory(&config.cnn_url) {
+            return Err(sqlx::Error::Configuration(
+                "a read-only pool cannot use `:memory:`, a database private to each pool; use a \
+                 file"
+                    .into(),
+            ));
+        }
+
         // WAL lets readers run concurrent with a single writer; without it the
         // default `DELETE` journal mode serializes all access on a single file.
         // `busy_timeout` lets SQLite itself retry on lock contention instead of
@@ -171,8 +199,22 @@ impl TryFrom<Config> for SqliteConnectOptions {
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(synchronous)
             .busy_timeout(config.busy_timeout);
+        let options = match config.access {
+            Access::ReadWrite => options,
+            Access::QueryOnly => options.pragma("query_only", "ON"),
+            Access::ReadOnlyFile => options.read_only(true).create_if_missing(false),
+        };
         Ok(options)
     }
+}
+
+/// Whether `cnn_url` names the anonymous in-memory database: sqlx gives every pool that parses
+/// it a fresh, empty database of its own.
+fn is_private_in_memory(cnn_url: &str) -> bool {
+    let database = cnn_url
+        .trim_start_matches("sqlite://")
+        .trim_start_matches("sqlite:");
+    database.split('?').next() == Some(":memory:")
 }
 
 impl Default for Config {
@@ -182,15 +224,17 @@ impl Default for Config {
             max_connections: default_max_connections(),
             synchronous_full: false,
             busy_timeout: default_busy_timeout(),
+            access: Access::default(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::infra::pool::sqlite::{Config, SqlitePool};
-    use std::{ops::Deref, path::Path};
-    use tokio::fs;
+    use crate::infra::pool::sqlite::{Access, Config, Error, SqlitePool};
+    use futures::TryStreamExt;
+    use std::{ops::Deref, path::Path, time::Duration};
+    use tokio::{fs, time::timeout};
 
     #[tokio::test]
     async fn test_sqlite_pool_file_creation() {
@@ -287,5 +331,118 @@ mod tests {
             .await
             .expect("count rows");
         assert_eq!(rows as usize, WRITERS * WRITES_PER_WRITER);
+    }
+
+    /// A write through a `QueryOnly` pool fails with `SQLITE_READONLY`.
+    #[tokio::test]
+    async fn query_only_pool_rejects_writes() -> Result<(), sqlx::Error> {
+        assert_read_pool_rejects_writes(Access::QueryOnly).await
+    }
+
+    /// A write through a `ReadOnlyFile` pool fails with `SQLITE_READONLY`.
+    #[tokio::test]
+    async fn readonly_file_pool_rejects_writes() -> Result<(), sqlx::Error> {
+        assert_read_pool_rejects_writes(Access::ReadOnlyFile).await
+    }
+
+    /// With every connection of a `QueryOnly` pool in the middle of a `SELECT` that reads the
+    /// file, a writer on its own pool still begins at once: the readers hold WAL read snapshots,
+    /// which writers do not wait for, and they do not take the writers' connections.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn writer_begin_not_blocked_by_query_only_readers() -> Result<(), sqlx::Error> {
+        let temp_dir = tempfile::tempdir().expect("create tempdir");
+        let cnn_url = temp_dir.path().join("read.sqlite").display().to_string();
+        let writer = SqlitePool::new(Config::with_url(cnn_url.clone()))
+            .await
+            .expect("create writer pool");
+        sqlx::query("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            .execute(writer.deref())
+            .await?;
+        let reader = SqlitePool::new(Config {
+            access: Access::QueryOnly,
+            max_connections: 2,
+            ..Config::with_url(cnn_url)
+        })
+        .await
+        .expect("create reader pool");
+
+        // An unbounded statement whose every row reads `t`, held after its first row: the
+        // connection stays inside the SELECT, with its read snapshot open.
+        let query = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) \
+                     SELECT x + (SELECT count(*) FROM t) FROM c";
+        let mut first = sqlx::query_scalar::<_, i64>(query).fetch(reader.deref());
+        let mut second = sqlx::query_scalar::<_, i64>(query).fetch(reader.deref());
+        first.try_next().await?;
+        second.try_next().await?;
+
+        let write_tx = timeout(Duration::from_millis(100), writer.begin())
+            .await
+            .expect("writer begin must not wait for the readers")?;
+        write_tx.rollback().await?;
+
+        drop(first);
+        drop(second);
+        Ok(())
+    }
+
+    /// A read-only pool on `:memory:` would read an empty database of its own, so it is refused.
+    #[tokio::test]
+    async fn read_pools_refuse_private_in_memory() {
+        for access in [Access::QueryOnly, Access::ReadOnlyFile] {
+            for cnn_url in [
+                "sqlite::memory:",
+                "sqlite://:memory:",
+                ":memory:?cache=shared",
+            ] {
+                let config = Config {
+                    access,
+                    ..Config::with_url(cnn_url)
+                };
+                assert!(
+                    matches!(
+                        SqlitePool::new(config).await,
+                        Err(Error::ConvertConfig(sqlx::Error::Configuration(_)))
+                    ),
+                    "{access:?} pool on {cnn_url}"
+                );
+            }
+        }
+
+        assert!(SqlitePool::new(Config::default()).await.is_ok());
+    }
+
+    async fn assert_read_pool_rejects_writes(access: Access) -> Result<(), sqlx::Error> {
+        let temp_dir = tempfile::tempdir().expect("create tempdir");
+        let cnn_url = temp_dir.path().join("read.sqlite").display().to_string();
+        let writer = SqlitePool::new(Config::with_url(cnn_url.clone()))
+            .await
+            .expect("create writer pool");
+        sqlx::query("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            .execute(writer.deref())
+            .await?;
+        let reader = SqlitePool::new(Config {
+            access,
+            ..Config::with_url(cnn_url)
+        })
+        .await
+        .expect("create reader pool");
+
+        let error = sqlx::query("INSERT INTO t (id) VALUES (1)")
+            .execute(reader.deref())
+            .await
+            .expect_err("write through a read pool");
+        let code = match &error {
+            sqlx::Error::Database(db) => db.code().and_then(|code| code.parse::<i32>().ok()),
+            _ => None,
+        };
+        // SQLITE_READONLY is 8; extended codes carry it in the low byte.
+        assert_eq!(code.map(|code| code & 0xff), Some(8), "{error}");
+
+        let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM t")
+            .fetch_one(reader.deref())
+            .await?;
+        assert_eq!(count, 0);
+
+        Ok(())
     }
 }
