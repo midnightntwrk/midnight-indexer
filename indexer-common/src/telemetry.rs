@@ -43,7 +43,7 @@ use logforth::{
     append::{FastraceEvent, Stdout},
     diagnostic::FastraceDiagnostic,
     filter::{FilterResult, RustLogFilter, rustlog::RustLogFilterBuilder},
-    layout::JsonLayout,
+    layout::{JsonLayout, TextLayout},
     record::{FilterCriteria, Level},
 };
 use metrics_exporter_prometheus::PrometheusBuilder;
@@ -51,7 +51,11 @@ use opentelemetry::InstrumentationScope;
 use opentelemetry_otlp::{SpanExporter, WithExportConfig};
 use opentelemetry_sdk::Resource;
 use serde::Deserialize;
-use std::{borrow::Cow, net::IpAddr};
+use std::{
+    borrow::Cow,
+    io::{self, IsTerminal},
+    net::IpAddr,
+};
 use tracing_subscriber::layer::SubscriberExt;
 
 /// Telemetry (tracing, metrics) configuration.
@@ -101,7 +105,9 @@ pub struct MetricsConfig {
 /// Initialize logging with [Logforth](https://github.com/fast/logforth).
 ///
 /// Log levels are filtered based on the `RUST_LOG` environment variable and log records are
-/// formatted as JSON. Regardless of `RUST_LOG`, the `tungstenite` and `tokio_tungstenite` targets
+/// written to stdout in the format set by the `LOG_FORMAT` environment variable: `json`, the
+/// default, or `text`.
+/// Regardless of `RUST_LOG`, the `tungstenite` and `tokio_tungstenite` targets
 /// never log below INFO, because their DEBUG and TRACE records contain WebSocket payloads, which
 /// carry session IDs and viewing keys.
 ///
@@ -111,17 +117,48 @@ pub struct MetricsConfig {
 ///
 /// # Panics
 ///
-/// If logging has already been initialized.
+/// If logging has already been initialized or `LOG_FORMAT` is set to neither `json` nor `text`.
 pub fn init_logging() {
+    let format = LogFormat::from_spec(std::env::var("LOG_FORMAT").ok().as_deref())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let stdout = Stdout::default();
+    use LogFormat::*;
+    let stdout = match format {
+        Json => stdout.with_layout(JsonLayout::default()),
+        Text if io::stdout().is_terminal() => stdout.with_layout(TextLayout::default()),
+        Text => stdout.with_layout(TextLayout::default().no_color()),
+    };
+
     logforth::starter_log::builder()
         .dispatch(|dispatch| {
             dispatch
                 .filter(log_filter(std::env::var("RUST_LOG").ok().as_deref()))
                 .diagnostic(FastraceDiagnostic::default())
-                .append(Stdout::default().with_layout(JsonLayout::default()))
+                .append(stdout)
                 .append(FastraceEvent::default())
         })
         .apply();
+}
+
+/// How log records are written to stdout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogFormat {
+    /// One JSON object per line, for log collection; the default.
+    Json,
+    /// One line of text per record, with colored levels on a terminal, for reading.
+    Text,
+}
+
+impl LogFormat {
+    /// The format named by the given `LOG_FORMAT` specification: `json` or `text`, `json` if
+    /// unset or empty.
+    fn from_spec(spec: Option<&str>) -> Result<Self, String> {
+        match spec.unwrap_or_default() {
+            "" | "json" => Ok(Self::Json),
+            "text" => Ok(Self::Text),
+            other => Err(format!("LOG_FORMAT must be json or text, not {other:?}")),
+        }
+    }
 }
 
 /// Log targets whose DEBUG and TRACE records contain WebSocket payloads.
@@ -261,7 +298,7 @@ fn package_version() -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::telemetry::log_filter;
+    use crate::telemetry::{LogFormat, log_filter};
     use logforth::{
         Filter,
         filter::FilterResult,
@@ -337,6 +374,15 @@ mod tests {
             Level::Debug,
             "tokio_tungstenite_ext::compat"
         ));
+    }
+
+    #[test]
+    fn test_log_format_from_spec() {
+        assert_eq!(LogFormat::from_spec(None), Ok(LogFormat::Json));
+        assert_eq!(LogFormat::from_spec(Some("")), Ok(LogFormat::Json));
+        assert_eq!(LogFormat::from_spec(Some("json")), Ok(LogFormat::Json));
+        assert_eq!(LogFormat::from_spec(Some("text")), Ok(LogFormat::Text));
+        assert!(LogFormat::from_spec(Some("console")).is_err());
     }
 
     // `init_metrics` installs the global recorder, which can be done once per process, so this is

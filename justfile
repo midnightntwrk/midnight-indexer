@@ -89,6 +89,7 @@ build-docker-image package profile="dev":
 
 run-indexer-standalone node="ws://localhost:9944" network_id="undeployed":
     mkdir -p target/data
+    LOG_FORMAT=text \
     RUST_LOG=indexer=debug,chain_indexer=debug,wallet_indexer=debug,spo_indexer=debug,indexer_api=debug,indexer_common=debug,fastrace_opentelemetry=off,info \
         CONFIG_FILE=indexer-standalone/config.yaml \
         APP__APPLICATION__NETWORK_ID={{network_id}} \

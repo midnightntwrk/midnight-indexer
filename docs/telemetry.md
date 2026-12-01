@@ -8,7 +8,7 @@ every executable calls `init_logging`, `init_tracing` and `init_metrics` at star
 
 | Concern | Crates | Output |
 |---|---|---|
-| Logging | `log` (kv feature) + `logforth` | JSON lines on stdout, filtered by `RUST_LOG` |
+| Logging | `log` (kv feature) + `logforth` | JSON lines on stdout (text with `LOG_FORMAT=text`), filtered by `RUST_LOG` |
 | Tracing | `fastrace` + `fastrace-opentelemetry` | OTLP gRPC to `telemetry.tracing.otlp_exporter_endpoint` |
 | Metrics | `metrics` + `metrics-exporter-prometheus` | Prometheus scrape endpoint on `telemetry.metrics.address:port` |
 
@@ -74,6 +74,9 @@ OTLP.
 
 ## Gotchas
 
+- `LOG_FORMAT=text` writes readable lines instead of JSON, with colored levels on a terminal;
+  `just run-midnight-indexer` sets it. Leave it unset (`json`) wherever logs are collected. Any
+  other value fails at startup.
 - Keep `fastrace_opentelemetry=off` in `RUST_LOG` (the justfile and deployments already do),
   otherwise the exporter logs its own export activity.
 - `tungstenite` and `tokio_tungstenite` never log below INFO, whatever `RUST_LOG` says: their
