@@ -22,7 +22,7 @@ import { IndexerWsClient } from '@utils/indexer/websocket-client';
 import { ToolkitWrapper } from '@utils/toolkit/toolkit-wrapper';
 import dataProvider from '@utils/testdata-provider';
 import { retry } from '@utils/retry-helper';
-import { getWalletLastActiveEpochMicros } from '@utils/undeployed/indexer-postgres';
+import { getWalletLastActiveEpochMicros } from '@utils/undeployed/indexer-db';
 import { deriveAddresses, deriveViewingKey } from '@utils/moth/moth-addresses';
 
 // Server-side polling parameters under test (midnight-indexer/config.yaml:
@@ -63,7 +63,7 @@ interface ProgressSample {
 }
 
 // The asserted timing bounds are only trustworthy against a dedicated local
-// stack, and the keep-alive check reads the stack's Postgres directly.
+// stack, and the keep-alive check reads the indexer's SQLite database directly.
 describe.skipIf(!env.isUndeployedEnv())('subscription polling', () => {
   let toolkit: ToolkitWrapper;
 
