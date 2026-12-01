@@ -1,6 +1,6 @@
 [package]
 name          = "chain-indexer"
-description   = "Chain Indexer"
+description   = { workspace = true }
 version       = { workspace = true }
 edition       = { workspace = true }
 license       = { workspace = true }

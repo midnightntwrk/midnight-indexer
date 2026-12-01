@@ -37,7 +37,7 @@ updates:
       - "bot:dependencies"
     # Each component keeps its Dockerfile in its own directory; "/" alone matches none of them.
     directories:
-      - "/indexer-standalone"
+      - "/midnight-indexer"
       - "/qa/tests/utils/compact"
     schedule:
       interval: "weekly"
