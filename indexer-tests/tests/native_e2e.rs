@@ -12,8 +12,6 @@
 // limitations under the License.
 
 use anyhow::Context;
-#[cfg(feature = "cloud")]
-use indexer_common::testing::POSTGRES_IMAGE_TAG;
 use nix::{
     sys::signal::{self, Signal},
     unistd::Pid,
@@ -32,8 +30,6 @@ use testcontainers::{
     core::{Mount, WaitFor},
     runners::AsyncRunner,
 };
-#[cfg(feature = "cloud")]
-use testcontainers_modules::postgres::Postgres;
 use tokio::time::sleep;
 use walkdir::WalkDir;
 
@@ -63,68 +59,6 @@ static WS_DIR: LazyLock<String> = LazyLock::new(|| format!("{}/..", env!("CARGO_
 static TARGET_DIR: LazyLock<String> = LazyLock::new(|| {
     env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| format!("{}/target", *WS_DIR))
 });
-
-/// Setup for e2e testing using workspace executables built by cargo. Sets up the Indexer with the
-/// "cloud" architecture, i.e. as three separate processes and also PostgreSQL and NATS as Docker
-/// containers. This is intended to be executed locally (`just test`) as well as on CI. This setup
-/// is also intended to be used for test coverage measurements using `cargo llvm-cov`.
-#[cfg(feature = "cloud")]
-#[tokio::test]
-async fn main() -> anyhow::Result<()> {
-    // Start PostgreSQL and NATS.
-    let (_postgres_container, postgres_port) = start_postgres().await?;
-    println!("PostgreSQL started");
-    let (_nats_container, nats_url) = start_nats().await?;
-    println!("NATS started");
-    // Give PostgreSQL and NATS some headstart.
-    sleep(Duration::from_millis(3_000)).await;
-
-    // Start node.
-    let node_handle = start_node().await?;
-    println!("Node started");
-
-    // Start Indexer components.
-    let mut chain_indexer = start_chain_indexer(postgres_port, &nats_url, &node_handle.node_url)?;
-    println!("Chain Indexer started");
-    let mut wallet_indexer = start_wallet_indexer(postgres_port, &nats_url).await?;
-    println!("Wallet Indexer started");
-    let (mut indexer_api, api_port) = start_indexer_api(postgres_port, &nats_url).await?;
-    println!("Indexer API started");
-
-    // Terminate Chain Indexer, then start it again.
-    sleep(Duration::from_millis(1_000)).await;
-    signal::kill(Pid::from_raw(chain_indexer.id() as i32), Signal::SIGTERM)
-        .context("terminate Chain Indexer")?;
-    chain_indexer
-        .wait()
-        .context("wait for Chain Indexer termination")?;
-    chain_indexer = start_chain_indexer(postgres_port, &nats_url, &node_handle.node_url)?;
-    println!("Indexer API started again");
-
-    // Wait for Indexer API to become ready.
-    wait_for_api_ready(api_port, API_READY_TIMEOUT).await?;
-    println!("Indexer API ready");
-
-    // Run the tests.
-    let result = indexer_tests::e2e::run(
-        "undeployed".try_into().unwrap(),
-        "localhost",
-        api_port,
-        false,
-    )
-    .await;
-
-    // Terminate Indexer components using SIGTERM and wait which is imporant for coverage data to be
-    // written and to avoid zombie processes.
-    let _ = signal::kill(Pid::from_raw(indexer_api.id() as i32), Signal::SIGTERM);
-    let _ = signal::kill(Pid::from_raw(wallet_indexer.id() as i32), Signal::SIGTERM);
-    let _ = signal::kill(Pid::from_raw(chain_indexer.id() as i32), Signal::SIGTERM);
-    let _ = indexer_api.wait();
-    let _ = wallet_indexer.wait();
-    let _ = chain_indexer.wait();
-
-    result
-}
 
 /// Setup for e2e testing using workspace executables built by cargo. Sets up the Indexer with the
 /// "standalone" architecture, i.e. as a single process. This is intended to be executed locally
@@ -306,129 +240,6 @@ async fn start_node() -> anyhow::Result<NodeHandle> {
         _temp_dir: temp_dir,
         _node_container: node_container,
     })
-}
-
-#[cfg(feature = "cloud")]
-async fn start_postgres() -> anyhow::Result<(ContainerAsync<Postgres>, u16)> {
-    use Postgres;
-    use testcontainers::{ImageExt, runners::AsyncRunner};
-
-    let postgres_container = Postgres::default()
-        .with_db_name("indexer")
-        .with_user("indexer")
-        .with_password(env!("APP__INFRA__STORAGE__PASSWORD"))
-        .with_tag(POSTGRES_IMAGE_TAG)
-        .start()
-        .await
-        .context("start Postgres container")?;
-
-    let postgres_port = postgres_container
-        .get_host_port_ipv4(5432)
-        .await
-        .context("get Postgres port")?;
-
-    Ok((postgres_container, postgres_port))
-}
-
-#[cfg(feature = "cloud")]
-async fn start_nats() -> anyhow::Result<(ContainerAsync<GenericImage>, String)> {
-    use testcontainers::{ImageExt, core::WaitFor, runners::AsyncRunner};
-
-    let nats_container = GenericImage::new("nats", "2.12.3")
-        .with_wait_for(WaitFor::message_on_stderr("Server is ready"))
-        .with_cmd([
-            "--user",
-            "indexer",
-            "--pass",
-            env!("APP__INFRA__PUB_SUB__PASSWORD"),
-            "-js",
-        ])
-        .start()
-        .await
-        .context("start NATS container")?;
-
-    // In spite of the above "WaitFor" NATS stubbornly rejects connections.
-    let start = Instant::now();
-    while reqwest::get("localhost:8222/healthz")
-        .await
-        .and_then(|r| r.error_for_status())
-        .is_err()
-        && Instant::now() - start < Duration::from_millis(1_500)
-    {
-        sleep(Duration::from_millis(100)).await;
-    }
-
-    let nats_port = nats_container
-        .get_host_port_ipv4(4222)
-        .await
-        .context("get NATS port")?;
-    let nats_url = format!("localhost:{nats_port}");
-
-    Ok((nats_container, nats_url))
-}
-
-#[cfg(feature = "cloud")]
-fn start_chain_indexer(
-    postgres_port: u16,
-    nats_url: &str,
-    node_url: &str,
-) -> anyhow::Result<Child> {
-    Command::new(format!("{}/debug/chain-indexer", *TARGET_DIR))
-        .env(
-            "RUST_LOG",
-            "chain_indexer=info,fastrace_opentelemetry=off,error",
-        )
-        .env(
-            "CONFIG_FILE",
-            format!("{}/chain-indexer/config.yaml", *WS_DIR),
-        )
-        .env("APP__INFRA__NODE__URL", node_url)
-        .env("APP__INFRA__PUB_SUB__URL", nats_url)
-        .env("APP__INFRA__STORAGE__PORT", postgres_port.to_string())
-        .env("APP__TELEMETRY__TRACING__ENABLED", "true")
-        .spawn()
-        .context("spawn chain-indexer process")
-}
-
-#[cfg(feature = "cloud")]
-async fn start_wallet_indexer(postgres_port: u16, nats_url: &str) -> anyhow::Result<Child> {
-    Command::new(format!("{}/debug/wallet-indexer", *TARGET_DIR))
-        .env(
-            "RUST_LOG",
-            "wallet_indexer=debug,fastrace_opentelemetry=off,error",
-        )
-        .env(
-            "CONFIG_FILE",
-            format!("{}/wallet-indexer/config.yaml", *WS_DIR),
-        )
-        .env("APP__INFRA__PUB_SUB__URL", nats_url)
-        .env("APP__INFRA__STORAGE__PORT", postgres_port.to_string())
-        .env("APP__TELEMETRY__TRACING__ENABLED", "true")
-        .spawn()
-        .context("spawn wallet-indexer process")
-}
-
-#[cfg(feature = "cloud")]
-async fn start_indexer_api(postgres_port: u16, nats_url: &str) -> anyhow::Result<(Child, u16)> {
-    let api_port = find_free_port()?;
-
-    Command::new(format!("{}/debug/indexer-api", *TARGET_DIR))
-        .env(
-            "RUST_LOG",
-            "indexer_api=info,fastrace_opentelemetry=off,error",
-        )
-        .env(
-            "CONFIG_FILE",
-            format!("{}/indexer-api/config.yaml", *WS_DIR),
-        )
-        .env("APP__INFRA__API__PORT", api_port.to_string())
-        .env("APP__INFRA__API__MAX_COMPLEXITY", "600")
-        .env("APP__INFRA__PUB_SUB__URL", nats_url)
-        .env("APP__INFRA__STORAGE__PORT", postgres_port.to_string())
-        .env("APP__TELEMETRY__TRACING__ENABLED", "true")
-        .spawn()
-        .context("spawn indexer-api process")
-        .map(|child| (child, api_port))
 }
 
 #[cfg(feature = "standalone")]

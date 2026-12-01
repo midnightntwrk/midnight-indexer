@@ -332,8 +332,3 @@ fn handle_exit(task_name: &str, result: Result<anyhow::Result<()>, tokio::task::
         }
     }
 }
-
-#[cfg(not(feature = "standalone"))]
-fn main() -> anyhow::Result<()> {
-    unimplemented!()
-}
