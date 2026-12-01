@@ -11,31 +11,38 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use derive_more::derive::{Deref, From};
+use derive_more::derive::Deref;
 use indexer_common::domain::{
-    ByteVec, LedgerVersion, ProtocolVersion, SerializedLedgerStateKey, ledger,
+    ByteVec, LedgerVersion, ProtocolVersion, SerializedLedgerStateKey,
+    ledger::{self, ArenaHash, Lease, Leases},
 };
 use log::debug;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
 /// Cache for the latest ledger state, together with the height and protocol version of the block
-/// it belongs to.
+/// it belongs to, leasing the ledger states it serves, see [Leases].
 ///
 /// Generic over the cached value only to unit-test the reloading without a real [LedgerState].
 #[derive(Debug)]
-pub struct LedgerStateCache<T = LedgerState>(RwLock<Option<(Arc<T>, u32, ProtocolVersion)>>);
+pub struct LedgerStateCache<T = LedgerState>(
+    RwLock<Option<(Arc<T>, u32, ProtocolVersion)>>,
+    Leases,
+);
 
-impl<T> Default for LedgerStateCache<T> {
-    fn default() -> Self {
-        Self(RwLock::default())
+impl<T> LedgerStateCache<T> {
+    /// An empty cache, leasing the ledger states it serves through the given leases.
+    pub fn new(leases: Leases) -> Self {
+        Self(RwLock::default(), leases)
     }
 }
 
 impl LedgerStateCache {
     /// Return a ledger state at least as new as the one of the block at `height`: the cached one,
     /// first replaced with the one stored under `key` if that is newer, together with the protocol
-    /// version of the returned ledger state, which may be newer than `protocol_version`.
+    /// version of the returned ledger state, which may be newer than `protocol_version`, and a
+    /// lease on it for the caller's walk. The one stored under `key` is leased before it is loaded.
+    /// `None` once the returned one, or the one to load, is no longer persisted.
     ///
     /// Freshness is decided by `height`, because a different `key` does not tell which ledger
     /// state is newer. The cache never moves back, so a caller that read `height` before a new
@@ -46,15 +53,43 @@ impl LedgerStateCache {
         height: u32,
         key: &SerializedLedgerStateKey,
         protocol_version: ProtocolVersion,
-    ) -> Result<(Arc<LedgerState>, ProtocolVersion), ledger::Error> {
+    ) -> Result<Option<(Arc<LedgerState>, ProtocolVersion, Lease)>, ledger::Error> {
+        let ledger_version = protocol_version.ledger_version();
+        let ledger_state_root = LedgerState::arena_root_hash(key, ledger_version)?;
+
+        // The ledger state stored under `key` is only loaded, so only leased, if the cache is not
+        // yet current for `height`: it never moves back, so a newer cached one is served instead.
+        let is_current = async || {
+            let cached_height = self.0.read().await.as_ref().map(|(_, height, _)| *height);
+            !needs_reload(cached_height, height)
+        };
+        let lease = if !is_current().await {
+            match self.1.lease(&ledger_state_root).await? {
+                Some(lease) => Some(lease),
+                // Another caller may have cached a newer one meanwhile.
+                None if is_current().await => None,
+                None => return Ok(None),
+            }
+        } else {
+            None
+        };
+
         // Off the worker: a load can wait on the read-only arena's lock, held by another walk for
         // a whole ledger DB round trip.
-        self.load_if_stale(height, protocol_version, || {
-            tokio::task::block_in_place(|| {
-                LedgerState::load(key, protocol_version.ledger_version())
+        let (ledger_state, protocol_version) = self
+            .load_if_stale(height, protocol_version, || {
+                tokio::task::block_in_place(|| LedgerState::load(key, ledger_version))
             })
-        })
-        .await
+            .await?;
+
+        // A newer cached ledger state, possibly loaded by another caller meanwhile, is served
+        // instead: lease that one, as the one stored under `key` is not walked.
+        let lease = match lease {
+            Some(lease) if ledger_state.root == ledger_state_root => Some(lease),
+            _ => self.1.lease(&ledger_state.root).await?,
+        };
+
+        Ok(lease.map(|lease| (ledger_state, protocol_version, lease)))
     }
 }
 
@@ -108,25 +143,43 @@ fn needs_reload(cached_height: Option<u32>, height: u32) -> bool {
     cached_height.is_none_or(|cached_height| height > cached_height)
 }
 
-/// Wrapper around LedgerState from indexer_common, on the read-only ledger arena.
-#[derive(Debug, Clone, From, Deref)]
-pub struct LedgerState(crate::LedgerState);
+/// Wrapper around LedgerState from indexer_common, on the read-only ledger arena, with its arena
+/// root hash.
+#[derive(Debug, Clone, Deref)]
+pub struct LedgerState {
+    #[deref]
+    ledger_state: crate::LedgerState,
+    root: ArenaHash,
+}
 
 impl LedgerState {
     pub fn load(
         key: &SerializedLedgerStateKey,
         ledger_version: LedgerVersion,
     ) -> Result<Self, indexer_common::domain::ledger::Error> {
-        crate::LedgerState::load(key, ledger_version).map(Into::into)
+        let root = Self::arena_root_hash(key, ledger_version)?;
+        let ledger_state = crate::LedgerState::load(key, ledger_version)?;
+        Ok(Self { ledger_state, root })
     }
 
-    /// Whether the root node of a previously persisted ledger state is still present in the
-    /// ledger DB, i.e. the state is loadable and has not been garbage collected.
-    pub fn root_loadable(
+    /// Lease the persisted ledger state with the given key for a walk, see [Leases]. `None` once it
+    /// is no longer persisted.
+    pub async fn lease(
+        leases: &Leases,
         key: &SerializedLedgerStateKey,
         ledger_version: LedgerVersion,
-    ) -> Result<bool, indexer_common::domain::ledger::Error> {
-        crate::LedgerState::root_loadable(key, ledger_version)
+    ) -> Result<Option<Lease>, ledger::Error> {
+        leases
+            .lease(&Self::arena_root_hash(key, ledger_version)?)
+            .await
+    }
+
+    /// The arena root hash of the persisted ledger state with the given key, e.g. to lease it.
+    pub fn arena_root_hash(
+        key: &SerializedLedgerStateKey,
+        ledger_version: LedgerVersion,
+    ) -> Result<ArenaHash, indexer_common::domain::ledger::Error> {
+        crate::LedgerState::arena_root_hash(key, ledger_version)
     }
 
     /// Create a zswap state Merkle tree collapsed update.
@@ -138,7 +191,9 @@ impl LedgerState {
     ) -> Result<MerkleTreeCollapsedUpdate, ledger::Error> {
         debug!(start_index, end_index; "creating zswap collapsed update");
 
-        let update = self.0.make_zswap_collapsed_update(start_index, end_index)?;
+        let update = self
+            .ledger_state
+            .make_zswap_collapsed_update(start_index, end_index)?;
 
         Ok(MerkleTreeCollapsedUpdate {
             start_index,
@@ -158,7 +213,7 @@ impl LedgerState {
         debug!(start_index, end_index; "creating dust generations collapsed update");
 
         let update = self
-            .0
+            .ledger_state
             .dust_generations_collapsed_update(start_index, end_index)?;
 
         Ok(MerkleTreeCollapsedUpdate {
@@ -179,7 +234,7 @@ impl LedgerState {
         debug!(start_index, end_index; "creating dust commitments collapsed update");
 
         let update = self
-            .0
+            .ledger_state
             .dust_commitments_collapsed_update(start_index, end_index)?;
 
         Ok(MerkleTreeCollapsedUpdate {
@@ -202,9 +257,11 @@ pub struct MerkleTreeCollapsedUpdate {
 #[cfg(test)]
 mod tests {
     use crate::domain::ledger_state::{LedgerStateCache, needs_reload};
-    use indexer_common::domain::ProtocolVersion;
+    use indexer_common::{
+        domain::{ProtocolVersion, ledger::Leases},
+        infra::pool::sqlite::SqlitePool,
+    };
     use std::{cell::Cell, convert::Infallible, sync::Arc};
-    use tokio::sync::RwLock;
 
     const V1: ProtocolVersion = ProtocolVersion::V1_0(1_000_000);
     const V2: ProtocolVersion = ProtocolVersion::V2_0(2_000_000);
@@ -234,21 +291,26 @@ mod tests {
         assert!(!needs_reload(Some(43), 42));
     }
 
-    fn cache_with(
+    async fn cache_with(
         value: &'static str,
         height: u32,
         protocol_version: ProtocolVersion,
     ) -> LedgerStateCache<&'static str> {
-        LedgerStateCache(RwLock::new(Some((
-            Arc::new(value),
-            height,
-            protocol_version,
-        ))))
+        let cache = empty_cache().await;
+        *cache.0.write().await = Some((Arc::new(value), height, protocol_version));
+        cache
+    }
+
+    async fn empty_cache() -> LedgerStateCache<&'static str> {
+        let pool = SqlitePool::new(Default::default())
+            .await
+            .expect("in-memory pool can be created");
+        LedgerStateCache::new(Leases::new(pool))
     }
 
     #[tokio::test]
     async fn test_load_if_stale_nothing_cached() {
-        let cache = LedgerStateCache::<&str>::default();
+        let cache = empty_cache().await;
         let loads = Cell::new(0);
 
         let cached = cache
@@ -266,7 +328,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_if_stale_same_or_older() {
-        let cache = cache_with("state-42", 42, V2);
+        let cache = cache_with("state-42", 42, V2).await;
         let loads = Cell::new(0);
 
         for height in [42, 41] {
@@ -287,7 +349,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_if_stale_newer() {
-        let cache = cache_with("state-42", 42, V1);
+        let cache = cache_with("state-42", 42, V1).await;
         let loads = Cell::new(0);
 
         let cached = cache
@@ -305,7 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_if_stale_error_keeps_cached() {
-        let cache = cache_with("state-42", 42, V1);
+        let cache = cache_with("state-42", 42, V1).await;
 
         let result = cache.load_if_stale(43, V2, || Err("cannot load")).await;
         assert_eq!(result.err(), Some("cannot load"));

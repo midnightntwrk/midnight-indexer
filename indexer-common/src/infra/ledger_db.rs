@@ -74,7 +74,10 @@ pub async fn init(config: Config) -> Result<(), Error> {
 /// for code that only loads (the API), so its loads use neither the writer's single connection
 /// nor its cache. Call it after [init]: the file is opened read-only and is never created or
 /// migrated here, so if it does not exist yet this fails rather than creating an empty one.
-pub async fn init_read_only(config: Config) -> Result<(), Error> {
+///
+/// Returns the registered read-only ledger DB, e.g. to use it
+/// [with leases](v1_1::LedgerDbRo::with_leases).
+pub async fn init_read_only(config: Config) -> Result<v1_1::LedgerDbRo, Error> {
     use crate::infra::pool::sqlite;
 
     let Config {
@@ -94,10 +97,10 @@ pub async fn init_read_only(config: Config) -> Result<(), Error> {
 
     let db = v1_1::LedgerDbRo::new(pool);
     let _ = midnight_storage_core_v1::storage::set_default_storage(|| {
-        midnight_storage_core_v1::Storage::new(read_cache_max_nodes, db)
+        midnight_storage_core_v1::Storage::new(read_cache_max_nodes, db.clone())
     });
 
-    Ok(())
+    Ok(db)
 }
 
 /// A second handle on the ledger DB, held only for observability: storage-core keeps its own `DB`

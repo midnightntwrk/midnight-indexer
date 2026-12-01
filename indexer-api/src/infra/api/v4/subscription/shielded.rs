@@ -21,6 +21,7 @@ use crate::{
         ApiError, ApiResult, ContextExt, OptionExt, ResultExt,
         ledger_query_limit::LedgerQueryLimiter,
         v4::{
+            LEDGER_STATE_UNAVAILABLE,
             merkle_tree_collapsed_update::{CollapsedMerkleTree, MerkleTreeCollapsedUpdate},
             session_id::SessionId,
             transaction::RegularTransaction,
@@ -372,10 +373,11 @@ where
             .map_err_into_server_error(|| "get highest ledger state")?
             .some_or_server_error(|| "no ledger state available")?;
 
-        let (ledger_state, _) = ledger_state_cache
+        let (ledger_state, _protocol_version, _lease) = ledger_state_cache
             .at_least(height, &key, protocol_version)
             .await
-            .map_err_into_server_error(|| "load ledger state")?;
+            .map_err_into_server_error(|| "load ledger state")?
+            .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
         let zswap_collapsed_update = tokio::task::block_in_place(|| {
             ledger_state.make_zswap_collapsed_update(
                 index,

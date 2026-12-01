@@ -13,6 +13,7 @@
 
 mod contract_state;
 mod contract_zswap_state;
+mod lease;
 mod ledger_state;
 mod pinning;
 mod secret_key;
@@ -24,6 +25,7 @@ mod zswap_state;
 
 pub use contract_state::*;
 pub use contract_zswap_state::*;
+pub use lease::*;
 pub use ledger_state::*;
 pub use pinning::*;
 pub use secret_key::*;
@@ -118,6 +120,9 @@ pub enum Error {
 
     #[error(transparent)]
     ByteArrayLen(ByteArrayLenError),
+
+    #[error("cannot read root count from ledger DB")]
+    RootCount(#[source] BoxError),
 
     #[error("invalid Merkle tree collapsed update")]
     InvalidUpdate(#[source] BoxError),

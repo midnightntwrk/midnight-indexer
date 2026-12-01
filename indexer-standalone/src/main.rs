@@ -216,17 +216,22 @@ fn run() -> anyhow::Result<()> {
             .await
             .context("initialize ledger db")?;
         // After `init`, which creates and migrates the file the read-only storage opens.
-        ledger_db::init_read_only(ledger_db_config.clone())
+        // With the leases the API takes on the ledger states it reads through its read-only arena,
+        // so that the chain-indexer's gc keeps them until the API has finished reading them.
+        let leases = ledger_db::init_read_only(ledger_db_config.clone())
             .await
-            .context("initialize read-only ledger db")?;
+            .context("initialize read-only ledger db")?
+            .with_leases();
 
         // Move the node connection setup *inside* each spawned task so a slow
         // or unreachable URL only blocks its own component, not the whole
         // runtime startup. The previous shape `task::spawn({ ... .await? ... })`
         // ran the .await synchronously in the outer block_on, holding back the
         // indexer-api and wallet-indexer spawns until the node was reachable.
+
         let chain_indexer = {
             let storage = chain_storage::Storage::new(pool.clone());
+            let leases = leases.clone();
             let publisher = pub_sub.publisher();
             let application_config = application_config.clone();
             // Before connecting, which can take a while, so a SIGTERM meanwhile ends it.
@@ -253,6 +258,7 @@ fn run() -> anyhow::Result<()> {
                     blocks,
                     storage,
                     publisher,
+                    leases,
                     sigterm,
                 )
                 .await
@@ -282,6 +288,7 @@ fn run() -> anyhow::Result<()> {
                 wallet_storage,
                 subscriber.clone(),
                 ledger_query_limiter,
+                leases,
             );
 
             api_app::run(application_config.clone().into(), api, subscriber)

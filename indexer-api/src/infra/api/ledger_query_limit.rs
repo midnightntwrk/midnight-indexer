@@ -61,15 +61,14 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 /// only real user is the `block_in_place` core handoff of a ledger walk.
 pub const DEFAULT_MAX_BLOCKING_THREADS: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
-/// Fraction of the ledger DB's connection pool that *all* arena work may occupy by default. It
-/// gets half; the rest stays available to every other resolver sharing that pool, so an arena
-/// storm degrades into latency for arena work rather than connection starvation for the whole API
-/// — readiness probes included.
+/// Fraction of the read-only ledger DB's connection pool that *all* arena work may occupy by
+/// default. It gets half; the rest stays free for the leases' root count reads
+/// ([Leases](indexer_common::domain::ledger::Leases)), so an arena storm cannot starve them.
 ///
 /// The budget is shared, not per-limiter: [`ContractStateCache`](super::contract_state_cache)
-/// bounds its own arena loads with a second semaphore, and the connection pool and the blocking
-/// pool see the sum. [`default_permits`] therefore subtracts that cache's allowance rather than
-/// claiming the whole half for ledger queries.
+/// bounds its own arena loads with a second semaphore, and the blocking pool sees the sum.
+/// [`default_permits`] therefore subtracts that cache's allowance rather than claiming the whole
+/// half for ledger queries.
 const ARENA_POOL_SHARE: usize = 2;
 
 /// Blocking threads left outside the ledger-query budget when the connection pool would otherwise

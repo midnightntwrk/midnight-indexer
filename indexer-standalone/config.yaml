@@ -61,7 +61,9 @@ infra:
     cache_max_nodes: 100000
     cnn_url: "/data/ledger-db.sqlite"
     # The API's read-only storage on the same file: its cache, in nodes (0 = unbounded; each
-    # load's pre_fetch bounds what it pulls in), and its pool, one connection per concurrent load.
+    # load's pre_fetch bounds what it pulls in), and its pool, which the default ledger query
+    # concurrency is derived from and the leases' root checks also use. The loads issue their
+    # DB calls one at a time, on the storage's lock.
     read_cache_max_nodes: 100000
     read_max_connections: 16
 

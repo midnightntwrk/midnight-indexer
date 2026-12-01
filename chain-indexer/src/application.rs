@@ -30,7 +30,7 @@ use futures::{Stream, TryStreamExt, future};
 use indexer_common::{
     domain::{
         BlockIndexed, BlockNumber, BridgeEventIndexed, LedgerVersion, NetworkId, Publisher,
-        SerializedLedgerStateKey, UnshieldedUtxoIndexed,
+        SerializedLedgerStateKey, UnshieldedUtxoIndexed, ledger::Leases,
     },
     infra::ledger_db,
     startup::{CancellationToken, sequential, task},
@@ -118,6 +118,7 @@ pub async fn run<S, E>(
     blocks: impl FnOnce(Option<BlockRef>) -> (S, watch::Receiver<Option<BlockRef<BlockNumber>>>),
     mut storage: impl Storage,
     publisher: impl Publisher,
+    leases: Leases,
     mut sigterm: Signal,
 ) -> anyhow::Result<()>
 where
@@ -359,7 +360,9 @@ where
                     // not, so run the whole pass via `block_in_place` to keep other tasks on this
                     // worker, e.g. indexer-api's in standalone, from stalling behind it.
                     let started = Instant::now();
-                    let nodes_culled = task::block_in_place(|| LedgerState::gc(budget));
+                    // Marks from the ledger states readers lease too, see `Leases`.
+                    let nodes_culled =
+                        task::block_in_place(|| LedgerState::gc(budget, leases.leased()));
                     let elapsed = started.elapsed();
                     blocks_since_gc = 0;
 
@@ -992,9 +995,10 @@ mod tests {
         domain::{
             BlockHash, ByteArray, ByteVec, LedgerVersion, Message, NetworkId, ProtocolVersion,
             Publisher, SerializedContractStateKey, SerializedLedgerStateKey,
-            SerializedZswapStateKey,
+            SerializedZswapStateKey, ledger::Leases,
         },
         error::BoxError,
+        infra::pool::sqlite::SqlitePool,
         startup::{Entry, Journal, Value},
         testing::init_ledger_db,
     };
@@ -1336,6 +1340,7 @@ mod tests {
             blocks,
             MockStorage::default(),
             published.clone(),
+            Leases::new(SqlitePool::new(Default::default()).await?),
             sigterm,
         )
         .await
@@ -1384,6 +1389,7 @@ mod tests {
             blocks,
             MockStorage::default(),
             NoopPublisher,
+            Leases::new(SqlitePool::new(Default::default()).await?),
             sigterm,
         )
         .await

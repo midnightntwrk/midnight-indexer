@@ -125,7 +125,7 @@ use midnight_serialize_v1::{Deserializable, tagged_deserialize};
 /// The hash a ledger DB node is stored under, such as a gc root's.
 pub use midnight_storage_core_v1::arena::ArenaHash;
 use midnight_storage_core_v1::{
-    Storage,
+    DefaultHasher, Storage,
     arena::{Sp, TypedArenaKey},
     backend::StorageBackend,
     db::DB,
@@ -791,7 +791,8 @@ impl LedgerState<v1_1::LedgerDb> {
 }
 
 impl<D: DB> LedgerState<D> {
-    pub(super) fn arena_root_hash(
+    /// The arena root hash of the persisted ledger state with the given key.
+    pub fn arena_root_hash(
         key: &SerializedLedgerStateKey,
         ledger_version: LedgerVersion,
     ) -> Result<ArenaHash<D::Hasher>, Error> {
@@ -834,11 +835,21 @@ impl LedgerState<v1_1::LedgerDb> {
     /// Returns the number of nodes culled. The bound is observed best-effort:
     /// gc() checks the budget between batches and stops when exceeded.
     ///
-    /// Marks from the unpinned roots only: what a pinned root reaches is pinned, and the sweep
-    /// never scans pinned nodes.
-    pub fn gc(bound: std::time::Duration) -> usize {
-        default_storage::<v1_1::LedgerDb>()
-            .with_backend(|b| b.gc_override_gc_roots(bound, |db| db.unpinned_roots()))
+    /// Marks from the unpinned roots, and from the given `leased` arena roots as if they were
+    /// persisted: a reader may still be reading a state unpersisted meanwhile, see
+    /// [Leases](super::Leases). What a pinned root reaches is pinned, and the sweep never scans
+    /// pinned nodes.
+    pub fn gc(
+        bound: std::time::Duration,
+        leased: impl IntoIterator<Item = ArenaHash<DefaultHasher>>,
+    ) -> usize {
+        default_storage::<v1_1::LedgerDb>().with_backend(|b| {
+            b.gc_override_gc_roots(bound, |db| {
+                let mut roots = db.unpinned_roots();
+                roots.extend(leased);
+                roots
+            })
+        })
     }
 
     /// Apply the given serialized regular transaction to this ledger state and return the
