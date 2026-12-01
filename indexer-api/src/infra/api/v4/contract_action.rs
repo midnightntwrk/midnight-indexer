@@ -365,18 +365,7 @@ where
                 )
             })?;
 
-        let deploy = match ContractAction::from(action) {
-            ContractAction::Deploy(deploy) => Some(deploy),
-            _ => None,
-        }
-        .some_or_server_error(|| {
-            format!(
-                "expected ContractDeploy variant for contract call address {}",
-                self.raw_address
-            )
-        })?;
-
-        Ok(deploy)
+        into_deploy(action, &self.raw_address)
     }
 
     /// Unshielded token balances held by this contract.
@@ -530,4 +519,58 @@ where
         .some_or_server_error(|| format!("transaction with id {id} not found"))?;
 
     Ok(transaction.into())
+}
+
+/// The contract deploy for a contract call address from the address's first contract action, a
+/// server error if that is not a deploy.
+fn into_deploy<S: Storage>(
+    action: domain::ContractAction,
+    address: &SerializedContractAddress,
+) -> ApiResult<ContractDeploy<S>> {
+    match ContractAction::from(action) {
+        ContractAction::Deploy(deploy) => Some(deploy),
+        _ => None,
+    }
+    .some_or_server_error(|| {
+        format!("expected ContractDeploy variant for contract call address {address}")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        domain::{self, storage::NoopStorage},
+        infra::api::v4::contract_action::into_deploy,
+    };
+    use indexer_common::domain::ContractAttributes;
+
+    fn action(attributes: ContractAttributes) -> domain::ContractAction {
+        domain::ContractAction {
+            id: 1,
+            address: vec![1].into(),
+            state_key: None,
+            attributes,
+            zswap_state_key: None,
+            transaction_id: 1,
+            translated_at: None,
+        }
+    }
+
+    #[test]
+    fn into_deploy_accepts_a_deploy() {
+        let address = vec![1].into();
+        let deploy = into_deploy::<NoopStorage>(action(ContractAttributes::Deploy), &address);
+        assert!(deploy.is_ok());
+    }
+
+    /// A first contract action that is not a deploy is a server error, not a panic.
+    #[test]
+    fn into_deploy_rejects_a_non_deploy() {
+        let address = vec![1].into();
+        let call = ContractAttributes::Call {
+            entry_point: "ep".to_owned(),
+        };
+        assert!(into_deploy::<NoopStorage>(action(call), &address).is_err());
+        assert!(into_deploy::<NoopStorage>(action(ContractAttributes::Update), &address).is_err());
+    }
 }
