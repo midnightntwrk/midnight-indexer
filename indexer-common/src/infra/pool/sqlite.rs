@@ -117,6 +117,11 @@ pub struct Config {
     /// other files (the ledger DB; see `infra::ledger_db::init`).
     #[serde(skip)]
     pub synchronous_full: bool,
+
+    /// How long SQLite waits on a lock before returning `SQLITE_BUSY`. Not exposed to
+    /// operators; tests shorten it to exercise the busy paths quickly.
+    #[serde(skip, default = "default_busy_timeout")]
+    pub busy_timeout: Duration,
 }
 
 impl Config {
@@ -132,6 +137,10 @@ impl Config {
 
 fn default_max_connections() -> u32 {
     8
+}
+
+fn default_busy_timeout() -> Duration {
+    Duration::from_secs(30)
 }
 
 impl TryFrom<Config> for SqliteConnectOptions {
@@ -162,7 +171,7 @@ impl TryFrom<Config> for SqliteConnectOptions {
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(synchronous)
-            .busy_timeout(Duration::from_secs(30));
+            .busy_timeout(config.busy_timeout);
         Ok(options)
     }
 }
@@ -173,6 +182,7 @@ impl Default for Config {
             cnn_url: "sqlite::memory:".to_string(),
             max_connections: default_max_connections(),
             synchronous_full: false,
+            busy_timeout: default_busy_timeout(),
         }
     }
 }
