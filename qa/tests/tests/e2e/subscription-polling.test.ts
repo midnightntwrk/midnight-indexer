@@ -25,7 +25,7 @@ import { retry } from '@utils/retry-helper';
 import { getWalletLastActiveEpochMicros } from '@utils/undeployed/indexer-postgres';
 import { deriveAddresses, deriveViewingKey } from '@utils/moth/moth-addresses';
 
-// Server-side polling parameters under test (indexer-api/config.yaml:
+// Server-side polling parameters under test (midnight-indexer/config.yaml:
 // progress_update_interval 30s, keep_wallet_alive_interval 10m; polling.rs:
 // JITTER_FRACTION 0.2, IDLE_BACKOFF_MAX_MULTIPLE 8; progress cache TTL 5s).
 const BASE_INTERVAL_MS = 30_000;

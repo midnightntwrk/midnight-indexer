@@ -37,7 +37,7 @@ import { ToolkitWrapper } from '@utils/toolkit/toolkit-wrapper';
 import { sleep } from '@utils/retry-helper';
 import { env } from '../../environment/model';
 
-// chain-indexer/config.yaml: a gc pass runs every gc_interval (25) blocks once caught up. The
+// midnight-indexer/config.yaml: a gc pass runs every gc_interval (25) blocks once caught up. The
 // newest checked state must be followed by two whole intervals, plus a margin for the pass
 // that starts right after the state is written and for indexing lag.
 const GC_INTERVAL_BLOCKS = 25;
