@@ -47,9 +47,9 @@ pub struct Component {
 /// What the supervisor does when a component fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
-    /// An error ends the process.
+    /// An error, or stopping before shutdown, ends the process.
     Fatal,
-    /// An error restarts the component after a backoff.
+    /// An error, or stopping before shutdown, restarts the component after a backoff.
     Restartable,
 }
 
@@ -92,8 +92,6 @@ fn is_child_panic(error: &anyhow::Error) -> bool {
 pub enum Decision {
     /// Exit the process with the given code.
     Exit(i32),
-    /// Shut down: let the other components finish, then exit 0.
-    Shutdown,
     /// Restart the component after the given delay.
     Restart(Duration),
     /// Do not run the component again; the others keep running.
@@ -104,18 +102,19 @@ pub enum Decision {
 /// restart, given whether shutdown has begun.
 pub fn decide(policy: Policy, outcome: &Outcome, attempt: u32, shutting_down: bool) -> Decision {
     use {Decision::*, Outcome::*, Policy::*};
+    // A component stops without an error only when told to shut down, so stopping before is unexpected.
     match (policy, outcome) {
         (_, Panicked) => Exit(1),
         (Fatal, Failed(_)) => Exit(1),
-        (Fatal, Completed) => Shutdown,
-        (Restartable, Failed(_)) if shutting_down => Stop,
-        (Restartable, Failed(_)) => Restart(backoff(attempt)),
-        (Restartable, Completed) => Stop,
+        (Fatal, Completed) if shutting_down => Stop,
+        (Fatal, Completed) => Exit(1),
+        (Restartable, Failed(_) | Completed) if shutting_down => Stop,
+        (Restartable, Failed(_) | Completed) => Restart(backoff(attempt)),
     }
 }
 
-/// Run the components until the process must end: `Ok` for a shutdown, after `shutdown_signal`
-/// or a fatal component completing, `Err` for a panic or a fatal component failing. Every
+/// Run the components until the process must end: `Ok` for a shutdown after `shutdown_signal`,
+/// `Err` for a panic or a fatal component failing or stopping before shutdown. Every
 /// component handles SIGTERM itself; `shutdown_signal` only marks shutdown as begun, so that no
 /// component is restarted from then on and the components still running at [SHUTDOWN_GRACE]
 /// after it are aborted.
@@ -142,7 +141,10 @@ pub async fn supervise(
             }
         };
 
+        // Biased so that a SIGTERM is registered before a component's run ending on it is handled.
         select! {
+            biased;
+
             _ = &mut shutdown_signal, if deadline.is_none() => {
                 info!("received SIGTERM, shutting down");
                 shutting_down.send_replace(true);
@@ -176,11 +178,6 @@ pub async fn supervise(
                 match decide(component.policy, &outcome, attempts[index], deadline.is_some()) {
                     Exit(code) => {
                         return Err(anyhow!("{name} ended the process with exit code {code}"));
-                    }
-                    Shutdown => {
-                        info!(component = name; "shutting down");
-                        shutting_down.send_replace(true);
-                        deadline.get_or_insert(Instant::now() + SHUTDOWN_GRACE);
                     }
                     Restart(backoff) => {
                         let attempt = attempts[index];
@@ -337,13 +334,15 @@ mod tests {
     }
 
     #[test]
-    fn fatal_completed_shuts_down() {
-        for shutting_down in [false, true] {
-            assert_eq!(
-                decide(Policy::Fatal, &Outcome::Completed, 0, shutting_down),
-                Decision::Shutdown
-            );
-        }
+    fn fatal_completed_stops_when_shutting_down_and_exits_1_otherwise() {
+        assert_eq!(
+            decide(Policy::Fatal, &Outcome::Completed, 0, true),
+            Decision::Stop
+        );
+        assert_eq!(
+            decide(Policy::Fatal, &Outcome::Completed, 0, false),
+            Decision::Exit(1)
+        );
     }
 
     #[test]
@@ -373,13 +372,15 @@ mod tests {
     }
 
     #[test]
-    fn restartable_completed_stops() {
-        for shutting_down in [false, true] {
-            assert_eq!(
-                decide(Policy::Restartable, &Outcome::Completed, 0, shutting_down),
-                Decision::Stop
-            );
-        }
+    fn restartable_completed_stops_when_shutting_down_and_restarts_otherwise() {
+        assert_eq!(
+            decide(Policy::Restartable, &Outcome::Completed, 0, true),
+            Decision::Stop
+        );
+        assert_eq!(
+            decide(Policy::Restartable, &Outcome::Completed, 3, false),
+            Decision::Restart(Duration::from_secs(8))
+        );
     }
 
     #[test]
@@ -446,10 +447,11 @@ mod tests {
     }
 
     /// A failing restartable is restarted after backoffs of 1 s, 2 s and 4 s while the fatal
-    /// component runs; the fatal component completing shuts down, which ends the restartable's
-    /// pending backoff instead of restarting it.
+    /// component runs; the shutdown signal at 10 s ends the restartable's pending backoff instead
+    /// of restarting it, and the fatal component completing on it at the same instant is a
+    /// shutdown, not a failure.
     #[tokio::test(start_paused = true)]
-    async fn restartable_failure_restarts_until_fatal_completion_shuts_down() {
+    async fn restartable_failure_restarts_until_shutdown() {
         let runs = Arc::new(AtomicU32::new(0));
         let components = vec![
             component("fatal", Policy::Fatal, || {
@@ -470,9 +472,47 @@ mod tests {
             }),
         ];
 
-        assert!(supervise(components, pending()).await.is_ok());
+        let result = supervise(components, sleep(Duration::from_secs(10))).await;
+
+        assert!(result.is_ok());
         // Runs at 0 s, 1 s, 3 s and 7 s; the run due at 15 s never starts.
         assert_eq!(runs.load(Ordering::SeqCst), 4);
+    }
+
+    /// A restartable stopping before shutdown is restarted like a failing one.
+    #[tokio::test(start_paused = true)]
+    async fn restartable_stopping_before_shutdown_restarts() {
+        let runs = Arc::new(AtomicU32::new(0));
+        let components = vec![
+            component("fatal", Policy::Fatal, || Box::pin(pending())),
+            component("completing", Policy::Restartable, {
+                let runs = runs.clone();
+                move || {
+                    let runs = runs.clone();
+                    Box::pin(async move {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                }
+            }),
+        ];
+
+        let result = supervise(components, sleep(Duration::from_secs(10))).await;
+
+        assert!(result.is_ok());
+        // Runs at 0 s, 1 s, 3 s and 7 s; the run due at 15 s never starts.
+        assert_eq!(runs.load(Ordering::SeqCst), 4);
+    }
+
+    /// A fatal component stopping before shutdown ends supervise with `Err`.
+    #[tokio::test(start_paused = true)]
+    async fn fatal_stopping_before_shutdown_ends_supervise_with_err() {
+        let components = vec![
+            component("fatal", Policy::Fatal, || Box::pin(async { Ok(()) })),
+            component("other", Policy::Restartable, || Box::pin(pending())),
+        ];
+
+        assert!(supervise(components, pending()).await.is_err());
     }
 
     /// After the shutdown signal, a component that does not finish is aborted once the grace
