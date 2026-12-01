@@ -123,7 +123,7 @@ async fn process_next_epoch(
     let raw_spos = client.get_spo_registrations(epoch.epoch_no).await?;
     let membership = committee_to_membership(client, &committee);
 
-    let entries = attributable_registrations(&raw_spos);
+    let entries = attributable_registrations(&raw_spos)?;
 
     let mut blocks_produced: HashMap<String, u32> = HashMap::new();
     let mut val_to_registration: HashMap<String, CandidateRegistration> = HashMap::new();
@@ -179,7 +179,7 @@ async fn process_next_epoch(
                 let raw_spo = val_to_registration
                     .get(&spo_sk)
                     .expect("validator should have registration");
-                let cardano_id = get_cardano_id(&raw_spo.mainchain_pub_key);
+                let cardano_id = get_cardano_id(&raw_spo.mainchain_pub_key)?;
 
                 let spo_performance = SPOEpochPerformance {
                     spo_sk,
@@ -454,22 +454,22 @@ fn elapsed_ms(t: Instant) -> u64 {
 /// Registrations that provably belong to the pool they name, keyed by that pool's Cardano ID.
 fn attributable_registrations(
     response: &SPORegistrationResponse,
-) -> Vec<(String, &CandidateRegistration)> {
+) -> anyhow::Result<Vec<(String, &CandidateRegistration)>> {
     response
         .candidate_registrations
         .values()
         .flatten()
         .filter(|reg| reg.is_attributable())
-        .map(|reg| (get_cardano_id(&reg.mainchain_pub_key), reg))
+        .map(|reg| get_cardano_id(&reg.mainchain_pub_key).map(|cardano_id| (cardano_id, reg)))
         .collect()
 }
 
-fn get_cardano_id(mainchain_pk: &str) -> String {
-    let mainchain_pk = hex_to_bytes(mainchain_pk);
+fn get_cardano_id(mainchain_pk: &str) -> anyhow::Result<String> {
+    let mainchain_pk = hex_to_bytes(mainchain_pk).context("decode mainchain public key")?;
     let hash = Blake2b::<U28>::digest(&mainchain_pk);
     let hex_hash = to_hex(hash);
 
-    remove_hex_prefix(&hex_hash).to_owned()
+    Ok(remove_hex_prefix(&hex_hash).to_owned())
 }
 
 #[cfg(test)]
@@ -523,6 +523,7 @@ mod tests {
         .expect("response can be deserialized");
 
         let mut sidechain_keys = attributable_registrations(&response)
+            .expect("mainchain public keys are valid hex")
             .into_iter()
             .map(|(_, reg)| reg.sidechain_pub_key.as_str())
             .collect::<Vec<_>>();
@@ -537,11 +538,13 @@ mod tests {
         let expected = "8f63e953a61da4860de78f58c44ba7af7121726b5c21cc2d157e9f89";
 
         let cardano_id =
-            get_cardano_id("aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
+            get_cardano_id("aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
+                .expect("valid hex");
         assert_eq!(cardano_id, expected);
 
         let cardano_id =
-            get_cardano_id("0xaabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
+            get_cardano_id("0xaabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
+                .expect("valid hex");
         assert_eq!(cardano_id, expected);
     }
 }
