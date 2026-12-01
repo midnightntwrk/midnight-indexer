@@ -56,6 +56,8 @@ impl Display for ChainInfo {
 pub struct SPORegistrationResponse {
     pub d_parameter: DParameter,
     pub permissioned_candidates: serde_json::Value,
+    /// Nodes that no longer query Cardano registrations send `{}` or may omit the field.
+    #[serde(default)]
     pub candidate_registrations: HashMap<String, Vec<CandidateRegistration>>,
 }
 
@@ -304,7 +306,7 @@ pub struct TimestampExtrinsic {
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::rpc::{CandidateRegistration, InvalidReasons};
+    use crate::domain::rpc::{CandidateRegistration, InvalidReasons, SPORegistrationResponse};
     use serde_json::{Value, json};
 
     fn registration(keys: Value, invalid_reasons: Option<Value>) -> Value {
@@ -438,6 +440,25 @@ mod tests {
 
             assert_eq!(registration.keys.gran.as_deref(), gran, "gran for {keys}");
             assert_eq!(registration.keys.aura.as_deref(), aura, "aura for {keys}");
+        }
+    }
+
+    #[test]
+    fn test_candidate_registrations_missing_or_empty() {
+        for response in [
+            json!({
+                "dParameter": { "numPermissionedCandidates": 1, "numRegisteredCandidates": 0 },
+                "permissionedCandidates": []
+            }),
+            json!({
+                "dParameter": { "numPermissionedCandidates": 1, "numRegisteredCandidates": 0 },
+                "permissionedCandidates": [],
+                "candidateRegistrations": {}
+            }),
+        ] {
+            let response = serde_json::from_value::<SPORegistrationResponse>(response)
+                .expect("response can be deserialized");
+            assert!(response.candidate_registrations.is_empty());
         }
     }
 }
