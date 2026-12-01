@@ -178,6 +178,20 @@ runs:
         NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
       run: bun run test integration
 
+    # The only test of the SQLite helper that reads the local indexer's database (`indexer-db.ts`);
+    # it needs the undeployed stack this action started, and skips itself on other targets.
+    - name: Run subscription polling tests
+      if: inputs.target_env == 'undeployed'
+      shell: bash
+      working-directory: qa/tests
+      env:
+        TARGET_ENV: ${{ inputs.target_env }}
+        LOG_LEVEL: DEBUG
+        NODE_IMAGE: ${{ inputs.node_image }}
+        NODE_TAG: ${{ inputs.node_tag }}
+        NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
+      run: bun run test subscription-polling
+
     - name: Generate API coverage report (non-blocking)
       if: always()
       shell: bash
