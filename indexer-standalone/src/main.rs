@@ -210,9 +210,13 @@ fn run() -> anyhow::Result<()> {
 
         let pub_sub = pub_sub::in_mem::InMemPubSub::default();
 
-        ledger_db::init(ledger_db_config)
+        ledger_db::init(ledger_db_config.clone())
             .await
             .context("initialize ledger db")?;
+        // After `init`, which creates and migrates the file the read-only storage opens.
+        ledger_db::init_read_only(ledger_db_config.clone())
+            .await
+            .context("initialize read-only ledger db")?;
 
         // Move the node connection setup *inside* each spawned task so a slow
         // or unreachable URL only blocks its own component, not the whole

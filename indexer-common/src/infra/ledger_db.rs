@@ -26,6 +26,7 @@ pub async fn init(config: Config) -> Result<(), Error> {
     let Config {
         cache_max_nodes,
         cnn_url,
+        ..
     } = config;
 
     // storage-core assumes a single writer: `flush_*` reads root counts and
@@ -55,6 +56,36 @@ pub async fn init(config: Config) -> Result<(), Error> {
     let db = v1_1::LedgerDb::new(pool);
     let _ = midnight_storage_core_v1::storage::set_default_storage(|| {
         midnight_storage_core_v1::Storage::new(cache_max_nodes, db)
+    });
+
+    Ok(())
+}
+
+/// Register a second, read-only storage-core `Storage<LedgerDbRo>` on the same ledger DB file,
+/// for code that only loads (the API), so its loads use neither the writer's single connection
+/// nor its cache. Call it after [init]: the file is opened read-only and is never created or
+/// migrated here, so if it does not exist yet this fails rather than creating an empty one.
+pub async fn init_read_only(config: Config) -> Result<(), Error> {
+    use crate::infra::pool::sqlite;
+
+    let Config {
+        cnn_url,
+        read_cache_max_nodes,
+        read_max_connections,
+        ..
+    } = config;
+
+    let pool = sqlite::SqlitePool::new(sqlite::Config {
+        cnn_url,
+        max_connections: read_max_connections,
+        access: sqlite::Access::ReadOnlyFile,
+        ..Default::default()
+    })
+    .await?;
+
+    let db = v1_1::LedgerDbRo::new(pool);
+    let _ = midnight_storage_core_v1::storage::set_default_storage(|| {
+        midnight_storage_core_v1::Storage::new(read_cache_max_nodes, db)
     });
 
     Ok(())
@@ -92,6 +123,35 @@ pub struct Config {
     pub cache_max_nodes: usize,
 
     pub cnn_url: String,
+
+    /// Like `cache_max_nodes`, for the read-only storage of [init_read_only]. `0` means unbounded;
+    /// the reader's own `pre_fetch` bounds what a single load pulls in.
+    #[serde(default = "default_read_cache_max_nodes")]
+    pub read_cache_max_nodes: usize,
+
+    /// Connections of the read-only storage's pool. Unlike the writer's, which is pinned at
+    /// [MAX_CONNECTIONS], concurrent loads each take one.
+    #[serde(default = "default_read_max_connections")]
+    pub read_max_connections: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            cache_max_nodes: default_read_cache_max_nodes(),
+            cnn_url: "sqlite::memory:".to_string(),
+            read_cache_max_nodes: default_read_cache_max_nodes(),
+            read_max_connections: default_read_max_connections(),
+        }
+    }
+}
+
+fn default_read_cache_max_nodes() -> usize {
+    100_000
+}
+
+fn default_read_max_connections() -> u32 {
+    8
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -101,4 +161,25 @@ pub enum Error {
 
     #[error("cannot run migrations for SQLite")]
     RunMigrations(#[from] crate::infra::migrations::sqlite::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::infra::ledger_db::{Config, init_read_only};
+
+    /// The read-only storage never creates the file it opens: on a missing file it fails.
+    #[tokio::test]
+    async fn init_read_only_refuses_a_missing_file() {
+        let temp_dir = tempfile::tempdir().expect("create tempdir");
+        let cnn_url = temp_dir.path().join("ledger-db.sqlite");
+
+        let result = init_read_only(Config {
+            cnn_url: cnn_url.display().to_string(),
+            ..Default::default()
+        })
+        .await;
+
+        assert!(result.is_err());
+        assert!(!cnn_url.exists(), "the file must not have been created");
+    }
 }

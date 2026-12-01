@@ -94,6 +94,7 @@ async fn persisting_ledger_states_does_not_grow_the_heap() -> anyhow::Result<()>
     ledger_db::init(ledger_db::Config {
         cache_max_nodes: 1_024,
         cnn_url,
+        ..Default::default()
     })
     .await
     .context("init ledger DB")?;

@@ -61,6 +61,10 @@ infra:
   ledger_db:
     cache_max_nodes: 100000
     cnn_url: "/data/ledger-db.sqlite"
+    # The API's read-only storage on the same file: its cache, in nodes (0 = unbounded; each
+    # load's pre_fetch bounds what it pulls in), and its pool, one connection per concurrent load.
+    read_cache_max_nodes: 100000
+    read_max_connections: 8
 
   node:
     url: "ws://localhost:9944"

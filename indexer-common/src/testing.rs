@@ -229,15 +229,17 @@ pub async fn dust_registration(
 /// Returns an error if the directory or the ledger DB cannot be created.
 pub async fn init_ledger_db() -> Result<impl Sized, BoxError> {
     let temp_dir = tempdir()?;
-    ledger_db::init(ledger_db::Config {
+    let config = ledger_db::Config {
         cache_max_nodes: 1_024,
         cnn_url: temp_dir
             .path()
             .join("ledger-db.sqlite")
             .display()
             .to_string(),
-    })
-    .await?;
+        ..Default::default()
+    };
+    ledger_db::init(config.clone()).await?;
+    ledger_db::init_read_only(config).await?;
 
     Ok(temp_dir)
 }
