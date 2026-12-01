@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version       = "4.5.0-alpha.1"
+version       = "4.5.0-alpha.0"
 description   = "Reference implementation of a Midnight indexer; not hardened, public-facing infrastructure."
 edition       = "2024"
 license       = "Apache-2.0"
