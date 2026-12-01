@@ -26,7 +26,6 @@ export async function setup(): Promise<void> {
 
   manager = new UndeployedEnvironmentManager({
     withData: false,
-    flavour: process.env.FLAVOUR,
   });
   await manager.ensureRunning();
 }
