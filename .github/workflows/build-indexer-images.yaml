@@ -539,5 +539,3 @@ jobs:
                  secrets.NODE_IMAGE_TOKEN) || '' }}
           node_image_username: ${{ vars.NODE_IMAGE_USERNAME }}
           app_infra_secret: ${{ secrets.APP__INFRA__SECRET }}
-          storage_password: ${{ secrets.APP__INFRA__STORAGE__PASSWORD }}
-          pub_sub_password: ${{ secrets.APP__INFRA__PUB_SUB__PASSWORD }}

@@ -35,7 +35,7 @@ cd ../.. && source .envrc
 #     NODE_TAG must be one of the values listed in NODE_VERSIONS (repo root);
 #     INDEXER_TAG must be an indexer version compatible with that node version.
 cd qa/tests
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:smoke
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 TARGET_ENV=undeployed bun run test:smoke
 
 # 3b) Or run against a DEPLOYED environment (versions are fixed by the env — do NOT set NODE_TAG/INDEXER_TAG).
 #     Deployed environments have no built-in hosts: supply them.
@@ -79,9 +79,8 @@ Before running the QA tests, make sure your local environment is configured acco
 Define the build/runtime secrets (sourced via `~/.midnight-indexer.envrc` or `./.envrc.local`):
 
 ```bash
-export APP__INFRA__STORAGE__PASSWORD=postgres
-export APP__INFRA__PUB_SUB__PASSWORD=nats
 export APP__INFRA__SECRET=303132333435363738393031323334353637383930313233343536373839303132  # hex-encoded 32-byte value
+export APP__INFRA__SPO_NODE__BLOCKFROST_ID=<your-blockfrost-api-key>  # any non-empty value if not testing SPO features
 ```
 
 #### Step 2 — [Required Configuration for Private Repositories](../../README.md#required-configuration-for-private-repositories)
@@ -184,12 +183,12 @@ When running against undeployed (local) environments, you may override Node, Ind
 
 ```bash
 # Set desired versions of Indexer + Node + Toolkit (must be done BEFORE running the startup scripts)
-export NODE_TAG=1.0.0
-export INDEXER_TAG=4.3.2
-export NODE_TOOLKIT_TAG=1.0.0
+export NODE_TAG=2.1.101
+export INDEXER_TAG=4.5.0
+export NODE_TOOLKIT_TAG=2.1.101
 ```
 
-> ⚠️ **`NODE_TAG` must be one of the versions listed in [`NODE_VERSIONS`](../../NODE_VERSIONS)** (in the repo root) — only those node versions have published images and prepared chain data. The chosen **`INDEXER_TAG` must be an indexer version compatible with the selected node version**; an incompatible pair will fail to index.
+> ⚠️ **`NODE_TAG` must be one of the versions listed in [`NODE_VERSIONS`](../../NODE_VERSIONS)** (in the repo root) — only those node versions have published images and prepared chain data. The chosen **`INDEXER_TAG` must be an indexer version compatible with the selected node version**; an incompatible pair will fail to index. It must also be published as the `midnight-indexer` image, which releases before 4.5.0 are not.
 
 Note: if you need to match a particular toolkit version:
 
@@ -275,7 +274,7 @@ suite finishes. **No manual script invocation is required.**
 > and `INDEXER_TAG` must be an indexer version compatible with that node
 > version. `NODE_TOOLKIT_TAG` defaults to `latest-main` if unset.
 
-Stack flavour by suite:
+Stack by suite:
 
 | Suite         | Provisioning script invoked                   | Chain state                                |
 | ------------- | --------------------------------------------- | ------------------------------------------ |
@@ -283,7 +282,7 @@ Stack flavour by suite:
 | `integration` | `qa/scripts/startup-localenv-with-data.sh`    | pre-seeded from `.node/<NODE_TAG>/`        |
 | `e2e`         | `qa/scripts/startup-localenv-from-genesis.sh` | fresh (toolkit generates data dynamically) |
 
-> ℹ️ **`.node/<NODE_TAG>/` must exist** for the with-data flavour. Generate it
+> ℹ️ **`.node/<NODE_TAG>/` must exist** for the with-data stack. Generate it
 > via `./generate_node_data.sh <NODE_TAG>` from the repo root if it isn't there.
 > The script needs `docker` and the `compact` CLI. For compactc versions with no
 > final release (e.g. `0.33.0-rc.2`, used for node `2.1.*`), it also needs an
@@ -296,8 +295,8 @@ Stack flavour by suite:
 
 ```bash
 cd qa/tests
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:smoke
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:integration
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 TARGET_ENV=undeployed bun run test:smoke
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 TARGET_ENV=undeployed bun run test:integration
 ```
 
 Smoke uses the same with-data stack as integration, so a smoke pass is a
@@ -312,7 +311,7 @@ cache). Start it once before running:
 bash qa/scripts/start-toolkit-postgres.sh
 
 cd qa/tests
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:e2e
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 TARGET_ENV=undeployed bun run test:e2e
 ```
 
 #### Transaction backend: toolkit or moth
@@ -357,14 +356,14 @@ to manage the stack yourself (e.g. to keep it up across many `bun run test:*`
 runs, or for debugging):
 
 ```bash
-# pre-seeded data flavour
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 bash qa/scripts/startup-localenv-with-data.sh
+# pre-seeded data
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 bash qa/scripts/startup-localenv-with-data.sh
 
-# fresh-from-genesis flavour
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 bash qa/scripts/startup-localenv-from-genesis.sh
+# fresh from genesis
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 bash qa/scripts/startup-localenv-from-genesis.sh
 
 # teardown
-docker compose --profile cloud down
+docker compose down --remove-orphans
 ```
 
 See the individual project README files for detailed information about each test suite.
@@ -497,15 +496,12 @@ TARGET_ENV=<env> INDEXER_HOST=<indexer host> NODE_HOST=<node host> INDEXER_API_V
 | Variable              | Required | Default         | Description                                                                                              |
 | --------------------- | -------- | --------------- | -------------------------------------------------------------------------------------------------------- |
 | `SYNC_INDEXER_TAG`    | Yes      | —               | Indexer image tag under test. Separate from `INDEXER_TAG`, which must not be set for deployed envs.       |
-| `SYNC_TOPOLOGY`       | No       | `cloud`         | `cloud` (the deployed shape) or `standalone` (single container; markedly slower, see the suite README).   |
-| `SYNC_IMAGE_REGISTRY` | No       | `midnightntwrk` | Image registry for the indexer images.                                                                   |
+| `SYNC_IMAGE_REGISTRY` | No       | `midnightntwrk` | Image registry for the `midnight-indexer` image.                                                          |
 | `MAX_BLOCKS`          | No       | `2000`          | Blocks to index before the run passes. **`0` means unbounded — sync to the chain tip**, not zero blocks.  |
 | `MAX_DURATION_MS`     | No       | `1800000`       | Wall-clock bound on a run; the only bound when `MAX_BLOCKS=0`.                                            |
 | `SYNC_PROGRESS`       | No       | auto            | Progress output mode: `live` or `plain`. Auto-detected from `CI` and whether stdout is a terminal.        |
 | `SYNC_API_PORT`       | No       | `8188`          | Host port for the local indexer API.                                                                     |
 | `SYNC_METRICS_PORT`   | No       | `9100`          | Host port for the Prometheus endpoint progress is read from.                                              |
-| `SYNC_POSTGRES_PORT`  | No       | `5433`          | Host port for the cloud profile's Postgres.                                                               |
-| `SYNC_NATS_PORT`      | No       | `4422`          | Host port for the cloud profile's NATS.                                                                   |
 
 **Runtime-upgrade test only** (`qa/scripts/test-runtime-upgrade.sh`):
 

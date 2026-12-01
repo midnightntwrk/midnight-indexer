@@ -42,10 +42,6 @@ on:
         required: false
       APP__INFRA__SECRET:
         required: false
-      APP__INFRA__STORAGE__PASSWORD:
-        required: false
-      APP__INFRA__PUB_SUB__PASSWORD:
-        required: false
 
 concurrency:
   group: ${{github.workflow}}-${{github.head_ref || github.run_id}}
@@ -75,5 +71,3 @@ jobs:
           image_registry: ${{ inputs.image_registry }}
           packages_read_token: ${{ startsWith(vars.NODE_IMAGE, 'ghcr.io/') && github.token || secrets.MIDNIGHTCI_PACKAGES_READ }}
           app_infra_secret: ${{ secrets.APP__INFRA__SECRET }}
-          storage_password: ${{ secrets.APP__INFRA__STORAGE__PASSWORD }}
-          pub_sub_password: ${{ secrets.APP__INFRA__PUB_SUB__PASSWORD }}
