@@ -24,19 +24,6 @@ use serde::Deserialize;
 #[cfg(feature = "standalone")]
 pub const MAX_CONNECTIONS: u32 = 1;
 
-#[cfg(feature = "cloud")]
-pub fn init(config: Config, pool: crate::infra::pool::postgres::PostgresPool) {
-    let Config { cache_max_nodes } = config;
-
-    let _ = OBSERVER.set(v1_1::LedgerDb::new(pool.clone()));
-    v1_1::pinning::init(v1_1::LedgerDb::new(pool.clone()), cache_max_nodes);
-
-    let db = v1_1::LedgerDb::new(pool);
-    let _ = midnight_storage_core_v1::storage::set_default_storage(|| {
-        midnight_storage_core_v1::Storage::new(cache_max_nodes, db)
-    });
-}
-
 #[cfg(feature = "standalone")]
 pub async fn init(config: Config) -> Result<(), Error> {
     use crate::infra::{migrations, pool::sqlite};

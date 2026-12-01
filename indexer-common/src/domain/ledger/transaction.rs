@@ -423,8 +423,6 @@ fn can_decrypt_v9<D: DB>(key: &SecretKeyV9, offer: &OfferV9<ProofV9, D>) -> bool
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "cloud")]
-    use crate::testing::POSTGRES_IMAGE_TAG;
     #[cfg(any(feature = "cloud", feature = "standalone"))]
     use crate::testing::init_ledger_db;
     use crate::{
@@ -719,55 +717,6 @@ mod tests {
     #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn test_deserialize_relevant() -> Result<(), BoxError> {
-        #[cfg(feature = "cloud")]
-        let _postgres_container = {
-            use crate::infra::{ledger_db, migrations, pool::postgres::PostgresPool};
-            use sqlx::postgres::PgSslMode;
-            use std::time::Duration;
-            use testcontainers::{ImageExt, runners::AsyncRunner};
-            use testcontainers_modules::postgres::Postgres;
-
-            let postgres_container = Postgres::default()
-                .with_db_name("indexer")
-                .with_user("indexer")
-                .with_password(env!("APP__INFRA__STORAGE__PASSWORD"))
-                .with_tag(POSTGRES_IMAGE_TAG)
-                .start()
-                .await
-                .context("start Postgres container")?;
-            let postgres_port = postgres_container
-                .get_host_port_ipv4(5432)
-                .await
-                .context("get Postgres port")?;
-
-            let config = crate::infra::pool::postgres::Config {
-                host: "localhost".to_string(),
-                port: postgres_port,
-                dbname: "indexer".to_string(),
-                user: "indexer".to_string(),
-                password: env!("APP__INFRA__STORAGE__PASSWORD").into(),
-                sslmode: PgSslMode::Prefer,
-                max_connections: 10,
-                idle_timeout: Duration::from_secs(60),
-                max_lifetime: Duration::from_secs(5 * 60),
-                test_before_acquire: true,
-            };
-
-            let pool = PostgresPool::new(config).await.context("create pool")?;
-            migrations::postgres::run(&pool)
-                .await
-                .context("run migrations")?;
-
-            ledger_db::init(
-                ledger_db::Config {
-                    cache_max_nodes: 1_024,
-                },
-                pool,
-            );
-
-            postgres_container
-        };
-
         #[cfg(feature = "standalone")]
         {
             use crate::infra::{

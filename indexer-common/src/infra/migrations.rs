@@ -11,9 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#[cfg_attr(docsrs, doc(cfg(feature = "cloud")))]
-#[cfg(feature = "cloud")]
-pub mod postgres;
 #[cfg_attr(docsrs, doc(cfg(feature = "standalone")))]
 #[cfg(feature = "standalone")]
 pub mod sqlite;
