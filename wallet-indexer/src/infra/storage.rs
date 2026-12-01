@@ -35,12 +35,10 @@ pub struct Storage {
     #[debug(skip)]
     cipher: ChaCha20Poly1305,
 
-    #[cfg(feature = "standalone")]
     pool: indexer_common::infra::pool::sqlite::SqlitePool,
 }
 
 impl Storage {
-    #[cfg(feature = "standalone")]
     pub fn new(
         cipher: ChaCha20Poly1305,
         pool: indexer_common::infra::pool::sqlite::SqlitePool,
@@ -231,7 +229,6 @@ impl domain::storage::Storage for Storage {
             .filter_map(|&(id, last_active)| (last_active < min_last_active).then_some(id))
             .collect::<Vec<_>>();
 
-        #[cfg(feature = "standalone")]
         {
             for id in outdated_ids {
                 let query = indoc! {"

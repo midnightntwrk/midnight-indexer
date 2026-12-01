@@ -26,8 +26,6 @@
 //! cargo nextest run -p indexer-tests --features standalone --run-ignored all babe_flip
 //! ```
 
-#![cfg(feature = "standalone")]
-
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 use std::{

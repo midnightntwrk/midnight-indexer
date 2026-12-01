@@ -35,7 +35,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Type, types::Json};
 use std::{num::NonZeroUsize, time::SystemTime};
 
-#[cfg(feature = "standalone")]
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 
@@ -43,12 +42,10 @@ type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 /// features to select the appropriate database backend at build time.
 #[derive(Debug, Clone)]
 pub struct Storage {
-    #[cfg(feature = "standalone")]
     pool: indexer_common::infra::pool::sqlite::SqlitePool,
 }
 
 impl Storage {
-    #[cfg(feature = "standalone")]
     pub fn new(pool: indexer_common::infra::pool::sqlite::SqlitePool) -> Self {
         Self { pool }
     }
@@ -204,7 +201,6 @@ impl domain::storage::Storage for Storage {
     async fn get_latest_contract_actions(
         &self,
     ) -> Result<Vec<(u64, LatestContractAction)>, sqlx::Error> {
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT id, address, state_key
             FROM contract_actions
@@ -545,7 +541,6 @@ async fn save_regular_transaction(
     block_id: i64,
     tx: &mut SqlxTransaction,
 ) -> Result<u64, sqlx::Error> {
-    #[cfg(feature = "standalone")]
     let query = indoc! {"
         INSERT INTO regular_transactions (
             id,
@@ -582,7 +577,6 @@ async fn save_regular_transaction(
         .map_ok(|(id,)| id)
         .await?;
 
-    #[cfg(feature = "standalone")]
     save_identifiers(&transaction.identifiers, transaction_id, tx).await?;
 
     let contract_action_ids =
@@ -817,7 +811,6 @@ async fn save_spent_unshielded_utxos(
 
     let rows_affected;
 
-    #[cfg(feature = "standalone")]
     {
         // One indexed update per UTXO. With the pairs in a CTE and a correlated EXISTS (or a
         // row-value IN), SQLite drives the update from `unshielded_spending_idx` and visits
@@ -1219,7 +1212,6 @@ async fn save_contract_balances(
     Ok(())
 }
 
-#[cfg(feature = "standalone")]
 async fn save_identifiers(
     identifiers: &[indexer_common::domain::SerializedTransactionIdentifier],
     transaction_id: i64,

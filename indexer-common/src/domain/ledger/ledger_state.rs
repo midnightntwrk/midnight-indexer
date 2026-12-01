@@ -2908,10 +2908,8 @@ pub(super) mod tests {
     };
     use midnight_storage_core_v1::{arena::Sp, db::InMemoryDB};
 
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn test_translate() -> Result<(), BoxError> {
-        #[cfg(feature = "standalone")]
         {
             use crate::infra::{
                 ledger_db, migrations,
@@ -3046,7 +3044,6 @@ pub(super) mod tests {
     /// Unlike the in-memory `merkle_collapsed_update_tests`, this calls the indexer's own method
     /// through the real `v1_1::LedgerDb` load path, so reverting the `.rehash()` from #1266 makes
     /// this assertion fail (the reloaded tree is stale) — a genuine guard for the fix.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn test_zswap_collapsed_update_survives_lazy_reload() -> Result<(), BoxError> {
         use midnight_serialize_v1::tagged_deserialize;
@@ -3055,7 +3052,6 @@ pub(super) mod tests {
 
         const LEAVES: u64 = 86;
 
-        #[cfg(feature = "standalone")]
         let _temp_dir = {
             use crate::infra::ledger_db;
 
@@ -3137,7 +3133,6 @@ pub(super) mod tests {
     /// Without the `.rehash()` from #1266 the `make_zswap_collapsed_update` calls are built off
     /// an un-rehashed, lazily loaded tree and fail with `InvalidUpdate(NotFullyRehashed)` — the
     /// same staleness that surfaced to wallets as a root hash mismatch.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn test_two_collapsed_updates_from_lazy_reloads_replay_over_blank_state()
     -> Result<(), BoxError> {
@@ -3147,7 +3142,6 @@ pub(super) mod tests {
         const FIRST_LEAVES: u64 = 86;
         const SECOND_LEAVES: u64 = 35;
 
-        #[cfg(feature = "standalone")]
         let _temp_dir = {
             use crate::infra::ledger_db;
 
@@ -3256,7 +3250,6 @@ pub(super) mod tests {
 
     /// Translating a V8 state to V9 gives each contract a new `contract-state[v8]` key with the
     /// same content, which survives a reload from the ledger DB.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn translated_contract_state_key_is_tagged_for_ledger_9() -> Result<(), BoxError> {
         use crate::domain::ledger::{LedgerDbContractState, SerializableExt};
@@ -3349,7 +3342,6 @@ pub(super) mod tests {
     ///
     /// This goes through the real `v1_1::LedgerDb`, so it exercises the depth-0 `get_lazy` path
     /// that made lazily reloaded Merkle trees serve stale hashes (#1265).
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn contract_state_key_round_trips_through_the_ledger_db() -> Result<(), BoxError> {
         use crate::domain::{
@@ -3484,7 +3476,6 @@ pub(super) mod tests {
     /// A contract's zswap state is constructed rather than resident, so it is allocated into the
     /// arena. Capturing it must round-trip to exactly the bytes `extract_contract_zswap_state`
     /// produces today, and identical values must map onto identical keys.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn contract_zswap_state_key_round_trips_and_dedups() -> Result<(), BoxError> {
         use crate::domain::ledger::{ContractZswapIndices, ContractZswapState, SerializableExt};
@@ -3546,7 +3537,6 @@ pub(super) mod tests {
     ///
     /// Each vector has its own versioned genesis fixture, independent of `tests/genesis_state.raw`
     /// which `just generate-txs` regenerates on node bumps.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn state_key_matches_node_at_genesis() -> Result<(), BoxError> {
         let _ledger_db = init_ledger_db().await?;
@@ -3601,7 +3591,6 @@ pub(super) mod tests {
     // longer tree are reused with a shorter one.
     macro_rules! contract_zswap_indices_match_filter {
         ($test:ident, $variant:ident, $address:path, $fr:path) => {
-            #[cfg(any(feature = "cloud", feature = "standalone"))]
             #[tokio::test(flavor = "multi_thread")]
             async fn $test() -> Result<(), BoxError> {
                 use crate::domain::ledger::{ContractZswapIndices, SerializableExt, ZswapStateExt};
@@ -3701,7 +3690,6 @@ pub(super) mod tests {
         midnight_transient_crypto_v3::curve::Fr
     );
 
-    #[cfg(feature = "standalone")]
     pub(in crate::domain::ledger) async fn init_ledger_db() -> Result<tempfile::TempDir, BoxError> {
         use crate::infra::{
             ledger_db, migrations,

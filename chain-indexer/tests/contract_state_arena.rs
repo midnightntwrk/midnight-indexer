@@ -93,8 +93,6 @@
 //! - Stagenet runs `V2_0` throughout, so only the `LedgerVersion::V9` / `ContractStateV4` arm is
 //!   exercised. The V8 / `ContractStateV3` arm needs a preprod prefix and is still unmeasured.
 
-#![cfg(feature = "standalone")]
-
 use anyhow::{Context, bail};
 use indexer_common::{
     domain::{

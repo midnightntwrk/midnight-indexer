@@ -13,7 +13,6 @@
 
 //! Test support for building ledger transactions in code, classifying why the ledger rejects them, and initializing the ledger DB.
 
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 use crate::infra::ledger_db;
 use crate::{
     domain::{LedgerVersion, SerializedTransaction, ledger::TaggedSerializableExt},
@@ -73,7 +72,6 @@ use midnight_transient_crypto_v3::{
 };
 use rand::{SeedableRng, rngs::StdRng};
 use std::{error::Error as StdError, io, iter};
-#[cfg(feature = "standalone")]
 use tempfile::tempdir;
 
 /// Network ID of every transaction this module builds.
@@ -229,7 +227,6 @@ pub async fn dust_registration(
 /// # Errors
 ///
 /// Returns an error if the directory or the ledger DB cannot be created.
-#[cfg(feature = "standalone")]
 pub async fn init_ledger_db() -> Result<impl Sized, BoxError> {
     let temp_dir = tempdir()?;
     ledger_db::init(ledger_db::Config {

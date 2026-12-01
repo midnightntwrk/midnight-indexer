@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#![cfg(any(feature = "cloud", feature = "standalone"))]
-
 use crate::{
     domain::storage::{
         dust_generations::DustGenerationsStorage, shielded_nullifiers::ShieldedNullifiersStorage,
@@ -23,11 +21,9 @@ use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 use futures::TryStreamExt;
 use indexer_common::infra::migrations;
 use indoc::indoc;
-#[cfg(feature = "standalone")]
 use sqlx::Sqlite as Db;
 use std::num::NonZeroU32;
 
-#[cfg(feature = "standalone")]
 async fn storage() -> (impl Sized, Storage) {
     use indexer_common::infra::pool::sqlite::{self, SqlitePool};
 

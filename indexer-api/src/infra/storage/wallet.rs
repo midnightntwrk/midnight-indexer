@@ -127,7 +127,6 @@ impl WalletStorage for Storage {
         // the keep-alive is retried a minute apart until it lands rather than skipped: the next
         // one is a whole keep_wallet_alive_interval away, and skipping two would let the session
         // run into active_wallets_ttl while its subscription is still open.
-        #[cfg(feature = "standalone")]
         let result = {
             use indexer_common::infra::pool::sqlite::is_busy_error;
 

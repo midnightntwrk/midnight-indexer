@@ -15,10 +15,8 @@
 #[global_allocator]
 static ALLOC: indexer_common::Jemalloc = indexer_common::Jemalloc;
 
-#[cfg(feature = "standalone")]
 mod config;
 
-#[cfg(feature = "standalone")]
 fn main() {
     use indexer_common::telemetry;
     use log::error;
@@ -42,7 +40,6 @@ fn main() {
     }
 }
 
-#[cfg(feature = "standalone")]
 fn run() -> anyhow::Result<()> {
     use crate::config::{Config, InfraConfig};
     use anyhow::Context;
@@ -312,7 +309,6 @@ fn run() -> anyhow::Result<()> {
     })
 }
 
-#[cfg(feature = "standalone")]
 fn handle_exit(task_name: &str, result: Result<anyhow::Result<()>, tokio::task::JoinError>) {
     use log::error;
 

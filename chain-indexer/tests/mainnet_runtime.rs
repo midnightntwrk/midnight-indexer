@@ -16,8 +16,6 @@
 //! node 1.0 support fail here, either with `ProtocolVersionError::Unsupported(1_000_000)`
 //! or with subxt metadata validation errors.
 
-#![cfg(any(feature = "cloud", feature = "standalone"))]
-
 use anyhow::Context;
 use chain_indexer::{
     domain::{BlockRef, node::Transaction},
@@ -282,7 +280,6 @@ async fn test_mainnet_runtime_upgrade_boundary() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "standalone")]
 async fn init_ledger_db() -> anyhow::Result<tempfile::TempDir> {
     use indexer_common::infra::ledger_db;
 

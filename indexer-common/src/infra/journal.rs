@@ -22,7 +22,6 @@ use serde_json::Value;
 use sqlx::types::Json;
 use std::time::SystemTime;
 
-#[cfg(feature = "standalone")]
 type Pool = crate::infra::pool::sqlite::SqlitePool;
 
 const APPEND: &str = indoc! {"

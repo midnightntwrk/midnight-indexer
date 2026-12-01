@@ -290,7 +290,6 @@ impl SpoStorage for Storage {
             };
             let s_hex_like = format!("%{s_hex}%");
 
-            #[cfg(feature = "standalone")]
             let query = indoc! {"
                 SELECT s.pool_id AS pool_id_hex,
                        'UNKNOWN' AS validator_class,
@@ -570,7 +569,6 @@ impl SpoStorage for Storage {
 
     #[trace]
     async fn get_current_epoch_info(&self) -> Result<Option<EpochInfo>, sqlx::Error> {
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             WITH last AS (
                 SELECT
@@ -616,7 +614,6 @@ impl SpoStorage for Storage {
 
     #[trace]
     async fn get_epoch_utilization(&self, epoch: i64) -> Result<Option<f64>, sqlx::Error> {
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT COALESCE(
                 CASE WHEN SUM(expected_blocks) > 0
@@ -700,7 +697,6 @@ impl SpoStorage for Storage {
         let start = from_epoch.min(to_epoch);
         let end = to_epoch.max(from_epoch);
 
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             WITH RECURSIVE rng(epoch_no) AS (
                 SELECT $1
@@ -783,7 +779,6 @@ impl SpoStorage for Storage {
         let start = from_epoch.min(to_epoch);
         let end = to_epoch.max(from_epoch);
 
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             WITH RECURSIVE rng(epoch_no) AS (
                 SELECT $1
@@ -973,7 +968,6 @@ impl SpoStorage for Storage {
 
         // Build the main query.
         let base_select = if search.is_some() {
-            #[cfg(feature = "standalone")]
             {
                 indoc! {"
                     SELECT

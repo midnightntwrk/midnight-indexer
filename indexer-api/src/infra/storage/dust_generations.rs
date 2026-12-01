@@ -241,7 +241,6 @@ impl DustGenerationsStorage for Storage {
                 // `LedgerEventAttributes::DustGenerationDtimeUpdate` to
                 // recover the tree_insertion_path (and dtime) without
                 // further SQL extraction.
-                #[cfg(feature = "standalone")]
                 let query = indoc! {"
                     WITH dtime_events AS (
                         SELECT

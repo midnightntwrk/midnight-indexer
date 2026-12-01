@@ -423,7 +423,6 @@ fn can_decrypt_v9<D: DB>(key: &SecretKeyV9, offer: &OfferV9<ProofV9, D>) -> bool
 
 #[cfg(test)]
 mod tests {
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     use crate::testing::init_ledger_db;
     use crate::{
         domain::{
@@ -462,7 +461,6 @@ mod tests {
 
     /// SHA-256 of a transaction's bytes is its hash: deserialization accepts only the tagged
     /// serialization that `transaction_hash` hashes.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn hash_from_bytes() -> Result<(), BoxError> {
         use crate::domain::ledger::SystemTransaction;
@@ -502,7 +500,6 @@ mod tests {
 
     /// Deserialized into an in-memory storage, a transaction gives the same identifiers and contract
     /// actions as deserialized into the ledger DB.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn deserialization_matches_ledger_db() -> Result<(), BoxError> {
         let _ledger_db = init_ledger_db().await?;
@@ -537,7 +534,6 @@ mod tests {
     /// Each ledger version's deploy, deserialized into a storage of its own, gets the contract
     /// address the ledger's `ContractDeploy::address` gives it in the ledger DB. The v8
     /// fixture is node 1.0.400's `res/test-contract/contract_tx_1_deploy_undeployed.mn`.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn deploy_addresses_match_the_ledgers() -> Result<(), BoxError> {
         let _ledger_db = init_ledger_db().await?;
@@ -714,10 +710,8 @@ mod tests {
     }
 
     /// Notice: The raw test data is created with `generate_txs.sh`.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn test_deserialize_relevant() -> Result<(), BoxError> {
-        #[cfg(feature = "standalone")]
         {
             use crate::infra::{
                 ledger_db, migrations,

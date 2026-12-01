@@ -112,7 +112,6 @@ mod tests {
     /// root queued by hand. Covers V8 and V9, each contract owning a coin commitment of its own, so
     /// each contract zswap state has a root of its own. Their nodes are new, so they are pinned as
     /// written, without the walk.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn contract_states_pin_per_block() -> Result<(), BoxError> {
         use midnight_base_crypto_v1::hash::HashOutput;
@@ -216,7 +215,6 @@ mod tests {
     /// node, and leaves the ledger state persisted with it unpinned: only roots that are never
     /// unpersisted get pinned. Clearing the queue of roots to pin relies on one process per test,
     /// as nextest runs them.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn contract_states_pin_by_key() -> Result<(), BoxError> {
         use midnight_base_crypto_v1::hash::HashOutput;
@@ -296,7 +294,6 @@ mod tests {
     /// does, and a gc pass after it both read its nodes back from the ledger DB: an inlined Merkle
     /// path nests 67 deep, past the 50 midnight-serialize deserializes with debug assertions on.
     /// Covers V8 and V9, each contract owning a coin commitment of its own.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn contract_zswap_state_with_entries_pins_by_key_and_survives_gc() -> Result<(), BoxError>
     {

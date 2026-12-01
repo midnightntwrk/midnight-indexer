@@ -63,8 +63,6 @@
 //! cargo nextest run -p indexer-tests --features standalone --run-ignored all hardfork
 //! ```
 
-#![cfg(feature = "standalone")]
-
 use anyhow::{Context, bail};
 use futures::StreamExt;
 use indexer_api::infra::api::v4::{AddressType, encode_address};

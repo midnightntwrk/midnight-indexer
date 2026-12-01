@@ -170,7 +170,6 @@ impl BlockStorage for Storage {
 }
 
 impl Storage {
-    #[cfg(feature = "standalone")]
     async fn get_blocks_by_hashes(&self, hashes: &[BlockHash]) -> Result<Vec<Block>, sqlx::Error> {
         use sqlx::{QueryBuilder, Sqlite};
 
@@ -204,7 +203,6 @@ impl Storage {
         query.build_query_as().fetch_all(&*self.pool).await
     }
 
-    #[cfg(feature = "standalone")]
     async fn get_block_references_by_transaction_ids(
         &self,
         ids: &[u64],

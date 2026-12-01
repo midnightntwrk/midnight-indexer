@@ -64,7 +64,6 @@ static TARGET_DIR: LazyLock<String> = LazyLock::new(|| {
 /// "standalone" architecture, i.e. as a single process. This is intended to be executed locally
 /// (`just test`) as well as on CI. This setup is also intended to be used for test coverage
 /// measurements using `cargo llvm-cov`.
-#[cfg(feature = "standalone")]
 #[tokio::test]
 async fn main() -> anyhow::Result<()> {
     /// Run a GraphQL operation against the API and return its `data`, failing on any error.
@@ -165,7 +164,6 @@ async fn main() -> anyhow::Result<()> {
     result
 }
 
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 struct NodeHandle {
     node_url: String,
 
@@ -176,7 +174,6 @@ struct NodeHandle {
     _node_container: ContainerAsync<GenericImage>,
 }
 
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 async fn start_node() -> anyhow::Result<NodeHandle> {
     use fs_extra::dir::{CopyOptions, copy};
 
@@ -242,7 +239,6 @@ async fn start_node() -> anyhow::Result<NodeHandle> {
     })
 }
 
-#[cfg(feature = "standalone")]
 fn start_indexer_standalone(node_url: &str, data_dir: &Path) -> anyhow::Result<(Child, u16)> {
     let api_port = find_free_port()?;
     let sqlite_file = data_dir.join("indexer.sqlite").display().to_string();
@@ -269,7 +265,6 @@ fn start_indexer_standalone(node_url: &str, data_dir: &Path) -> anyhow::Result<(
         .map(|child| (child, api_port))
 }
 
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 async fn wait_for_api_ready(api_port: u16, timeout: Duration) -> anyhow::Result<()> {
     use reqwest::StatusCode;
 
@@ -292,7 +287,6 @@ async fn wait_for_api_ready(api_port: u16, timeout: Duration) -> anyhow::Result<
     anyhow::bail!("indexer-api has not become ready within {timeout:?}")
 }
 
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 fn find_free_port() -> anyhow::Result<u16> {
     // Bind to port 0, which tells the OS to assign a free port.
     let listener = TcpListener::bind("127.0.0.1:0").context("bind to 127.0.0.1:0")?;

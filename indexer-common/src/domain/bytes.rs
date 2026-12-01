@@ -110,14 +110,12 @@ impl<const N: usize> Display for ByteArray<N> {
     }
 }
 
-#[cfg(feature = "standalone")]
 impl<const N: usize> Type<sqlx::Sqlite> for ByteArray<N> {
     fn type_info() -> <sqlx::Sqlite as sqlx::Database>::TypeInfo {
         <&[u8] as Type<sqlx::Sqlite>>::type_info()
     }
 }
 
-#[cfg(feature = "standalone")]
 impl<'r, const N: usize> sqlx::Decode<'r, sqlx::Sqlite> for ByteArray<N> {
     fn decode(
         value: <sqlx::Sqlite as sqlx::Database>::ValueRef<'r>,

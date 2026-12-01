@@ -29,14 +29,13 @@ mod wallet;
 #[cfg(test)]
 mod nullifier_prefix;
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod transaction_identifier;
 
 use crate::domain;
 use chacha20poly1305::ChaCha20Poly1305;
 use sqlx::QueryBuilder;
 
-#[cfg(feature = "standalone")]
 type Db = sqlx::Sqlite;
 
 /// Unified storage implementation for PostgreSQL (cloud) and SQLite (standalone). Uses Cargo
@@ -45,12 +44,10 @@ type Db = sqlx::Sqlite;
 pub struct Storage {
     cipher: ChaCha20Poly1305,
 
-    #[cfg(feature = "standalone")]
     pool: indexer_common::infra::pool::sqlite::SqlitePool,
 }
 
 impl Storage {
-    #[cfg(feature = "standalone")]
     pub fn new(
         cipher: ChaCha20Poly1305,
         pool: indexer_common::infra::pool::sqlite::SqlitePool,

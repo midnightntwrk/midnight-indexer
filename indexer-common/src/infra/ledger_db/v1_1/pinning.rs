@@ -25,7 +25,6 @@
 //!
 //! A root a flush cannot pin is pinned after it by walking the ledger DB, see [pin_queued].
 
-#[cfg(feature = "standalone")]
 use super::BATCH_DELETE_SIZE;
 use super::{LedgerDb, ResultExt};
 use crate::domain::ledger;
@@ -33,7 +32,6 @@ use indoc::indoc;
 use log::{info, warn};
 use midnight_serialize_v1::Deserializable;
 use midnight_storage_core_v1::{DefaultHasher, arena::ArenaHash, backend::OnDiskObject};
-#[cfg(feature = "standalone")]
 use sqlx::QueryBuilder;
 use std::{
     collections::{HashMap, HashSet},
@@ -390,7 +388,6 @@ pub(crate) fn pinned(key: &ArenaHash<DefaultHasher>) -> Option<bool> {
 }
 
 // Keys per read while pinning: one bind each on SQLite, one array parameter on Postgres.
-#[cfg(feature = "standalone")]
 const PIN_READ_SIZE: usize = BATCH_DELETE_SIZE;
 
 // Roots pinned per transaction: an interrupted pin loses at most one batch.
@@ -654,7 +651,6 @@ impl LedgerDb {
         block_in_place(|| {
             Handle::current().block_on(async {
                 // At most `PIN_READ_SIZE` keys, within SQLite's bind limit.
-                #[cfg(feature = "standalone")]
                 {
                     let mut query = QueryBuilder::new(indoc! {"
                         SELECT key, CASE WHEN pinned THEN NULL ELSE object END
@@ -680,7 +676,6 @@ impl LedgerDb {
 // Sets `pinned` on the root rows of `roots` not flagged yet, so a root pinned before is not written
 // again, and on the nodes with the given keys. SQLite has no array parameters, so keys are bound
 // one each in chunks. In one transaction, so no root is flagged without its nodes pinned.
-#[cfg(feature = "standalone")]
 async fn pin_keys(pool: &sqlx::SqlitePool, roots: &[Vec<u8>], nodes: &[Vec<u8>]) {
     let updates = [
         (
@@ -1371,7 +1366,6 @@ mod tests {
         assert!(!unset.contains(&key(1)), "none before a limit is set");
     }
 
-    #[cfg(feature = "standalone")]
     mod sqlite {
         use super::{
             assert_bounded_gc_keeps_nodes_pinned_between_passes, assert_gc_keeps_pinned_nodes,

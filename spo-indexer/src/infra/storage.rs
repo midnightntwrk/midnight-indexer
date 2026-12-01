@@ -18,7 +18,6 @@ use fastrace::trace;
 use indoc::indoc;
 use sqlx::types::chrono::{DateTime, Utc};
 
-#[cfg(feature = "standalone")]
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 
@@ -26,12 +25,10 @@ type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 /// features to select the appropriate database backend at build time.
 #[derive(Debug, Clone)]
 pub struct Storage {
-    #[cfg(feature = "standalone")]
     pool: indexer_common::infra::pool::sqlite::SqlitePool,
 }
 
 impl Storage {
-    #[cfg(feature = "standalone")]
     pub fn new(pool: indexer_common::infra::pool::sqlite::SqlitePool) -> Self {
         Self { pool }
     }
@@ -680,7 +677,6 @@ mod tests {
 
     /// Storage with migrations applied and the test pool's metadata saved. The guard keeps the
     /// database alive.
-    #[cfg(feature = "standalone")]
     async fn storage() -> anyhow::Result<(StorageImpl, tempfile::TempDir)> {
         use indexer_common::infra::{
             migrations,

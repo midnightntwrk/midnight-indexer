@@ -12,6 +12,4 @@
 // limitations under the License.
 
 pub mod spo_client;
-#[cfg_attr(docsrs, doc(cfg(any(feature = "cloud", feature = "standalone"))))]
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 pub mod storage;

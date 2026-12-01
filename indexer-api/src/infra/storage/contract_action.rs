@@ -319,7 +319,6 @@ impl ContractActionStorage for Storage {
 
         if let Some(variant) = variant {
             // The variant column is a Postgres enum (cast to text to compare) and a SQLite TEXT.
-            #[cfg(feature = "standalone")]
             query_builder.push(" AND variant = ").push_bind(variant);
         }
 
@@ -372,7 +371,6 @@ impl ContractActionStorage for Storage {
         address: &SerializedContractAddress,
         identifier: &SerializedTransactionIdentifier,
     ) -> Result<Option<ContractAction>, sqlx::Error> {
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT
                 contract_actions.id,
@@ -622,7 +620,6 @@ impl Storage {
             .await
     }
 
-    #[cfg(feature = "standalone")]
     #[trace(properties = { "ids": "{ids:?}" })]
     async fn fetch_contract_actions_by_transaction_ids(
         &self,

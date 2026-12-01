@@ -29,7 +29,6 @@ use indexer_common::stream::flatten_chunks;
 use indoc::indoc;
 use std::num::NonZeroU32;
 
-#[cfg(feature = "standalone")]
 type Db = sqlx::Sqlite;
 
 impl ContractEventStorage for Storage {
@@ -87,7 +86,6 @@ impl ContractEventStorage for Storage {
             return Ok(vec![]);
         }
 
-        #[cfg(feature = "standalone")]
         let rows = {
             let mut query_builder = sqlx::QueryBuilder::<Db>::new(indoc! {"
                 SELECT
@@ -174,7 +172,6 @@ fn base_query_builder<'a>(filter: &'a ContractEventFilter) -> sqlx::QueryBuilder
 
     if !filter.variants.is_empty() {
         // The variant column is a Postgres enum (cast to text to compare) and a SQLite TEXT.
-        #[cfg(feature = "standalone")]
         {
             query_builder.push(" AND ledger_events.variant IN (");
             let mut separated = query_builder.separated(", ");
@@ -214,7 +211,6 @@ fn base_query_builder<'a>(filter: &'a ContractEventFilter) -> sqlx::QueryBuilder
             .push(format!(" AND substr({alias}.field_value, 1, "));
 
         // Postgres substr takes an int4 length; SQLite an integer.
-        #[cfg(feature = "standalone")]
         query_builder.push_bind(field_prefix.prefix.len() as i64);
 
         query_builder

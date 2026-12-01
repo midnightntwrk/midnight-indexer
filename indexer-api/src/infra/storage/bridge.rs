@@ -31,7 +31,6 @@ use indexer_common::{
 use indoc::indoc;
 use sqlx::{QueryBuilder, Row};
 
-#[cfg(feature = "standalone")]
 type Db = sqlx::Sqlite;
 
 /// SQL fragment selecting all `bridge_events` columns plus the joined block height.

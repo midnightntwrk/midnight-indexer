@@ -37,26 +37,20 @@ use std::{
 use tokio::{runtime::Handle, task::block_in_place};
 
 // Keys per SQLite `DELETE … IN (…)`, one bind each.
-#[cfg(feature = "standalone")]
 const BATCH_DELETE_SIZE: usize = SQLITE_MAX_BINDS;
 // Rows per SQLite `INSERT … VALUES`, two binds each.
-#[cfg(feature = "standalone")]
 const BATCH_INSERT_SIZE: usize = SQLITE_MAX_BINDS / 2;
 // SQLite's maximum number of binds per statement.
-#[cfg(feature = "standalone")]
 const SQLITE_MAX_BINDS: usize = 32_766;
 
-#[cfg(feature = "standalone")]
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 
 #[derive(Debug)]
 pub struct LedgerDb {
-    #[cfg(feature = "standalone")]
     pool: crate::infra::pool::sqlite::SqlitePool,
 }
 
 impl LedgerDb {
-    #[cfg(feature = "standalone")]
     pub fn new(pool: crate::infra::pool::sqlite::SqlitePool) -> Self {
         Self { pool }
     }
@@ -234,7 +228,6 @@ impl DB for LedgerDb {
                     return vec![];
                 }
 
-                #[cfg(feature = "standalone")]
                 {
                     use sqlx::QueryBuilder;
 
@@ -442,7 +435,6 @@ where
 
 // SQLite has no array parameters, so nodes are bound in chunks. Nodes in `pinned` are inserted
 // pinned, and a stored node stays pinned.
-#[cfg(feature = "standalone")]
 async fn flush_inserts<Hasher: WellBehavedHasher>(
     tx: &mut SqlxTransaction,
     inserts: &mut Vec<(ArenaHash<Hasher>, OnDiskObject<Hasher>)>,
@@ -492,7 +484,6 @@ async fn flush_deletes<Hasher: WellBehavedHasher>(
 }
 
 // SQLite has no array parameters, so keys are bound one each in chunks.
-#[cfg(feature = "standalone")]
 async fn delete_keys(tx: &mut SqlxTransaction, table: &'static str, keys: &[&[u8]]) {
     for chunk in keys.chunks(BATCH_DELETE_SIZE) {
         let mut query = QueryBuilder::new(format!("DELETE FROM {table} WHERE key IN ("));
@@ -538,7 +529,6 @@ async fn flush_root_counts<Hasher: WellBehavedHasher>(
 }
 
 // SQLite has no array parameters, so root counts are bound in chunks.
-#[cfg(feature = "standalone")]
 async fn upsert_root_counts(tx: &mut SqlxTransaction, root_counts: &[(&[u8], i64, bool)]) {
     for chunk in root_counts.chunks(BATCH_INSERT_SIZE) {
         QueryBuilder::new("INSERT INTO ledger_db_roots (key, count, pinned) ")
@@ -640,7 +630,6 @@ fn persist_nodes(
 #[cfg(test)]
 fn assert_batch_update_inserts_in_chunks(storage: &Storage<LedgerDb>, db: &mut LedgerDb) {
     // Inserting every node spans several insert chunks.
-    #[cfg(feature = "standalone")]
     const NODES: usize = 2 * BATCH_INSERT_SIZE + 1;
 
     let nodes = persist_nodes(storage, db, NODES);
@@ -681,7 +670,6 @@ fn assert_batch_update_deletes_in_chunks_and_keeps_update_order(
 ) {
     // Inserting every node spans several insert chunks, and deleting every other node spans two
     // delete chunks.
-    #[cfg(feature = "standalone")]
     const NODES: usize = 2 * BATCH_DELETE_SIZE + 2;
 
     let nodes = persist_nodes(storage, db, NODES);
@@ -733,7 +721,6 @@ fn assert_batch_update_deletes_in_chunks_and_keeps_update_order(
 #[cfg(test)]
 fn assert_batch_update_sets_root_counts(db: &mut LedgerDb) {
     // Setting every root count spans two upsert chunks.
-    #[cfg(feature = "standalone")]
     const ROOTS: usize = BATCH_INSERT_SIZE + 1;
 
     let [first, second, third, absent] =

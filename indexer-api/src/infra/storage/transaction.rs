@@ -29,12 +29,10 @@ use indexer_common::{
     stream::flatten_chunks,
 };
 use indoc::indoc;
-#[cfg(feature = "standalone")]
 use sqlx::Sqlite;
 use sqlx::{FromRow, QueryBuilder, Row, types::Uuid};
 use std::{collections::HashMap, num::NonZeroU32};
 
-#[cfg(feature = "standalone")]
 type Db = sqlx::Sqlite;
 
 /// Build a `BridgeClaim` from a `bridge_claims` row selecting `recipient` and `amount`.
@@ -103,7 +101,6 @@ impl TransactionStorage for Storage {
             return Ok(vec![]);
         }
 
-        #[cfg(feature = "standalone")]
         let mut transactions = {
             let mut qb = QueryBuilder::<Sqlite>::new("WITH ids(id) AS (VALUES (");
             let mut sep = qb.separated("), (");
@@ -165,7 +162,6 @@ impl TransactionStorage for Storage {
                 .await?
         };
 
-        #[cfg(feature = "standalone")]
         for transaction in transactions.iter_mut() {
             if let Transaction::Regular(transaction) = transaction {
                 transaction.identifiers =
@@ -196,7 +192,6 @@ impl TransactionStorage for Storage {
         &self,
         hash: TransactionHash,
     ) -> Result<Vec<Transaction>, sqlx::Error> {
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT
                 transactions.id as id,
@@ -255,7 +250,6 @@ impl TransactionStorage for Storage {
             .try_collect::<Vec<_>>()
             .await?;
 
-        #[cfg(feature = "standalone")]
         for transaction in transactions.iter_mut() {
             if let Transaction::Regular(transaction) = transaction {
                 transaction.identifiers =
@@ -273,7 +267,6 @@ impl TransactionStorage for Storage {
         &self,
         identifier: &SerializedTransactionIdentifier,
     ) -> Result<Vec<Transaction>, sqlx::Error> {
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT
                 transactions.id,
@@ -309,7 +302,6 @@ impl TransactionStorage for Storage {
             .try_collect::<Vec<_>>()
             .await?;
 
-        #[cfg(feature = "standalone")]
         for transaction in transactions.iter_mut() {
             if let Transaction::Regular(transaction) = transaction {
                 transaction.identifiers =
@@ -466,7 +458,6 @@ impl Storage {
         from_transaction_id: u64,
         batch_size: NonZeroU32,
     ) -> Result<Vec<RegularTransaction>, sqlx::Error> {
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT
                 transactions.id,
@@ -506,7 +497,6 @@ impl Storage {
             .try_collect::<Vec<_>>()
             .await?;
 
-        #[cfg(feature = "standalone")]
         for transaction in transactions.iter_mut() {
             transaction.identifiers =
                 get_identifiers_for_transaction(transaction.id, &self.pool).await?;
@@ -530,7 +520,6 @@ impl Storage {
         // the old SELECT DISTINCT), then probe transactions by primary key.
         // LEFT JOIN regular_transactions: the chain-indexer writes exactly one
         // such row per Regular tx (atomically), so NULLs occur exactly for System.
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT
                 transactions.id,
@@ -580,7 +569,6 @@ impl Storage {
             .try_collect::<Vec<_>>()
             .await?;
 
-        #[cfg(feature = "standalone")]
         for transaction in transactions.iter_mut() {
             if let Transaction::Regular(transaction) = transaction {
                 transaction.identifiers =
@@ -593,7 +581,6 @@ impl Storage {
         Ok(transactions)
     }
 
-    #[cfg(feature = "standalone")]
     async fn fetch_transactions_by_block_ids(
         &self,
         ids: &[u64],
@@ -674,7 +661,6 @@ impl Storage {
     }
 }
 
-#[cfg(feature = "standalone")]
 fn make_transaction(row: sqlx::sqlite::SqliteRow) -> Result<Transaction, sqlx::Error> {
     let variant = row.try_get::<TransactionVariant, _>("variant")?;
     let transaction = match variant {
@@ -684,7 +670,6 @@ fn make_transaction(row: sqlx::sqlite::SqliteRow) -> Result<Transaction, sqlx::E
     Ok(transaction)
 }
 
-#[cfg(feature = "standalone")]
 fn make_transaction_with_block_id(
     row: sqlx::sqlite::SqliteRow,
 ) -> Result<(u64, Transaction), sqlx::Error> {
@@ -693,7 +678,6 @@ fn make_transaction_with_block_id(
     Ok((block_id, transaction))
 }
 
-#[cfg(feature = "standalone")]
 async fn get_identifiers_for_transaction(
     transaction_id: u64,
     pool: &indexer_common::infra::pool::sqlite::SqlitePool,

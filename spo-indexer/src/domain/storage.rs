@@ -15,7 +15,6 @@ use crate::domain::{
     Epoch, PoolMetadata, SPO, SPOEpochPerformance, SPOHistory, ValidatorMembership,
 };
 
-#[cfg(feature = "standalone")]
 /// Sqlx transaction for Sqlite.
 pub type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 

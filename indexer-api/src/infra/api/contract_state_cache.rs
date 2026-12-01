@@ -266,7 +266,6 @@ mod tests {
 
     /// A contended arena lock must not occupy every runtime worker: its holder can need async
     /// work to finish before releasing it, as garbage collection does through the SQLx adapter.
-    #[cfg(feature = "standalone")]
     #[test]
     fn contended_arena_loads_leave_the_runtime_responsive() {
         use indexer_common::{domain::SerializedZswapStateKey, infra::ledger_db};
