@@ -122,7 +122,7 @@ impl LedgerState {
         key: &SerializedLedgerStateKey,
         ledger_version: LedgerVersion,
     ) -> Result<bool, indexer_common::domain::ledger::Error> {
-        indexer_common::domain::ledger::LedgerState::root_loadable(key, ledger_version)
+        crate::LedgerState::root_loadable(key, ledger_version)
     }
 
     /// Create a zswap state Merkle tree collapsed update.

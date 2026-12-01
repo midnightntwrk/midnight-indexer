@@ -16,6 +16,7 @@
 //! (full enumeration uses the `contractActions` subscription). See ticket #1275.
 
 use crate::{
+    LedgerState,
     domain::{self, storage::Storage},
     infra::api::{
         ApiResult, ContextExt, OptionExt, ResultExt,
@@ -32,8 +33,7 @@ use indexer_common::domain::{
     ContractMaintenanceAuthority as DomainContractMaintenanceAuthority,
     ContractMaintenanceVerifyingKey as DomainContractMaintenanceVerifyingKey,
     SerializedContractAddress, SerializedContractStateKey,
-    VerifyingKeyKind as DomainVerifyingKeyKind,
-    ledger::{LedgerDbContractState, LedgerState},
+    VerifyingKeyKind as DomainVerifyingKeyKind, ledger::LedgerDbContractState,
 };
 use std::marker::PhantomData;
 
