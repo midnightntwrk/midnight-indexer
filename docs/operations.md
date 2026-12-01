@@ -166,6 +166,30 @@ WantedBy=multi-user.target
 `Restart=on-failure` restarts the process after exit code `1` but not after a graceful `SIGTERM`.
 `TimeoutStopSec=65` covers the 60-second shutdown grace before systemd sends `SIGKILL`.
 
+## Logs
+
+Logs are JSON lines on stdout, one object per record, with `timestamp`, `level`, `target`,
+`message` and the record's fields under `kvs`; `LOG_FORMAT=text` writes readable lines instead.
+`RUST_LOG` sets the levels, e.g. `RUST_LOG=wallet_indexer=debug,info`.
+
+A record's `target` is the module that logged it, and its crate names the component:
+
+| Target prefix      | Component                                            |
+| ------------------ | ---------------------------------------------------- |
+| `chain_indexer`    | chain-indexer                                        |
+| `wallet_indexer`   | wallet-indexer                                       |
+| `spo_indexer`      | SPO indexer                                          |
+| `indexer_api`      | GraphQL API                                          |
+| `midnight_indexer` | startup, the supervisor and shutdown                 |
+| `indexer_common`   | code shared by the components, such as the databases |
+
+The supervisor's records about a component (restarts, exits) carry it as `kvs.component`. To
+follow one component:
+
+```bash
+docker compose logs -f --no-log-prefix midnight-indexer | jq -c 'select(.target | startswith("wallet_indexer"))'
+```
+
 ## Upgrades without downtime
 
 For a release that needs a reindex (see [Reindexing from genesis](./reindexing.md)), or to
