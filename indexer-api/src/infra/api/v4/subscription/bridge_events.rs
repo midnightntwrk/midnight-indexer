@@ -287,12 +287,14 @@ where
                     .map_err_into_server_error(|| "get highest ledger state")?
                 {
                     Some((_, protocol_version, ledger_state_key)) => {
-                        crate::LedgerState::load(
-                            &ledger_state_key,
-                            protocol_version.ledger_version(),
-                        )
+                        tokio::task::block_in_place(|| {
+                            crate::LedgerState::load(
+                                &ledger_state_key,
+                                protocol_version.ledger_version(),
+                            )
+                            .map(|ledger_state| ledger_state.bridge_receiving(address))
+                        })
                         .map_err_into_server_error(|| "load ledger state")?
-                        .bridge_receiving(address)
                     }
                     None => 0,
                 }
@@ -321,12 +323,14 @@ where
                         .map_err_into_server_error(|| "get highest ledger state (live)")?
                     {
                         Some((_, protocol_version, ledger_state_key)) => {
-                            crate::LedgerState::load(
-                                &ledger_state_key,
-                                protocol_version.ledger_version(),
-                            )
+                            tokio::task::block_in_place(|| {
+                                crate::LedgerState::load(
+                                    &ledger_state_key,
+                                    protocol_version.ledger_version(),
+                                )
+                                .map(|ledger_state| ledger_state.bridge_receiving(address))
+                            })
                             .map_err_into_server_error(|| "load ledger state (live)")?
-                            .bridge_receiving(address)
                         }
                         None => 0,
                     }

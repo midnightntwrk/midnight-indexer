@@ -47,8 +47,12 @@ impl LedgerStateCache {
         key: &SerializedLedgerStateKey,
         protocol_version: ProtocolVersion,
     ) -> Result<(Arc<LedgerState>, ProtocolVersion), ledger::Error> {
+        // Off the worker: a load can wait on the read-only arena's lock, held by another walk for
+        // a whole ledger DB round trip.
         self.load_if_stale(height, protocol_version, || {
-            LedgerState::load(key, protocol_version.ledger_version())
+            tokio::task::block_in_place(|| {
+                LedgerState::load(key, protocol_version.ledger_version())
+            })
         })
         .await
     }
