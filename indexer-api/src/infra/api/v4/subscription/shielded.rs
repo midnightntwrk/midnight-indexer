@@ -13,7 +13,10 @@
 
 use super::polling::{jittered, jittered_interval, latest_protocol_version, next_poll_interval};
 use crate::{
-    domain::{self, LedgerStateCache, storage::Storage},
+    domain::{
+        self, LedgerStateCache,
+        storage::{Storage, wallet::WalletStorage},
+    },
     infra::api::{
         ApiError, ApiResult, ContextExt, OptionExt, ResultExt,
         ledger_query_limit::LedgerQueryLimiter,
@@ -118,22 +121,16 @@ struct ShieldedTransactionsProgress {
     protocol_version: u32,
 }
 
-pub struct ShieldedTransactionsSubscription<S, B> {
-    _s: PhantomData<S>,
-    _b: PhantomData<B>,
-}
+pub struct ShieldedTransactionsSubscription<S, W, B>(PhantomData<(S, W, B)>);
 
-impl<S, B> Default for ShieldedTransactionsSubscription<S, B> {
+impl<S, W, B> Default for ShieldedTransactionsSubscription<S, W, B> {
     fn default() -> Self {
-        Self {
-            _s: PhantomData,
-            _b: PhantomData,
-        }
+        Self(PhantomData)
     }
 }
 
 #[Subscription]
-impl<S, B> ShieldedTransactionsSubscription<S, B>
+impl<S, W: WalletStorage, B> ShieldedTransactionsSubscription<S, W, B>
 where
     S: Storage,
     B: Subscriber,
@@ -145,8 +142,10 @@ where
         cx: &'a Context<'a>,
         #[graphql(secret)] session_id: SessionId,
         index: Option<u64>,
-    ) -> Result<impl Stream<Item = ApiResult<ShieldedTransactionsEvent<S>>> + use<'a, S, B>, ApiError>
-    {
+    ) -> Result<
+        impl Stream<Item = ApiResult<ShieldedTransactionsEvent<S>>> + use<'a, S, W, B>,
+        ApiError,
+    > {
         cx.get_metrics().wallets_connected.increment(1);
 
         let session_id = session_id
@@ -154,7 +153,7 @@ where
             .map_err_into_client_error(|| "invalid session ID")?;
 
         let wallet_id = cx
-            .get_storage::<S>()
+            .get_wallet_storage::<W>()
             .resolve_session_id(&session_id)
             .await
             .map_err_into_server_error(|| "resolve session ID")?
@@ -193,7 +192,7 @@ where
 
         // As long as the subscription is alive, the wallet is periodically kept active, even if
         // there are no new transactions.
-        let storage = cx.get_storage::<S>();
+        let storage = cx.get_wallet_storage::<W>();
         let keep_wallet_alive_interval = cx
             .get_subscription_config()
             .shielded_transactions
@@ -478,7 +477,6 @@ async fn get_next_transaction<E>(
 #[cfg(test)]
 mod tests {
     use crate::infra::{api::v4::subscription::shielded::Cursor, storage::Storage};
-    use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit};
     use futures::{StreamExt, TryStreamExt};
     use indexer_common::infra::{
         migrations,
@@ -575,8 +573,7 @@ mod tests {
         };
         let pool = SqlitePool::new(config).await?;
         migrations::sqlite::run(&pool).await?;
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&[0u8; 32]));
-        Ok((Storage::new(cipher, pool.clone()), pool))
+        Ok((Storage::new(pool.clone()), pool))
     }
 
     /// Seed a block and a connected wallet.

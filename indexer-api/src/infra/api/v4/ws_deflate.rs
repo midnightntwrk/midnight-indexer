@@ -595,11 +595,11 @@ mod tests {
 
     /// Serves the GraphQL WebSocket route and returns its address.
     async fn serve_graphql_ws_route() -> SocketAddr {
-        let schema = schema_builder::<NoopStorage, NoopSubscriber>().finish();
+        let schema = schema_builder::<NoopStorage, NoopStorage, NoopSubscriber>().finish();
         let app = Router::new()
             .route(
                 "/graphql/ws",
-                get(graphql_ws::<NoopStorage, NoopSubscriber>),
+                get(graphql_ws::<NoopStorage, NoopStorage, NoopSubscriber>),
             )
             .layer(Extension(schema));
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))

@@ -17,7 +17,6 @@ use crate::{
     },
     infra::storage::Storage,
 };
-use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 use futures::TryStreamExt;
 use indexer_common::infra::migrations;
 use indoc::indoc;
@@ -36,7 +35,7 @@ async fn storage() -> (impl Sized, Storage) {
         .await
         .expect("run migrations");
     insert_spends(&pool).await;
-    let storage = Storage::new(ChaCha20Poly1305::new(&[0; 32].into()), pool);
+    let storage = Storage::new(pool);
     (dir, storage)
 }
 

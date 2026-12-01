@@ -13,7 +13,6 @@
 
 use super::Storage;
 use crate::domain::{Transaction, storage::transaction::TransactionStorage};
-use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 use indexer_common::infra::{
     migrations,
     pool::sqlite::{self, SqlitePool},
@@ -72,7 +71,7 @@ async fn storage() -> anyhow::Result<Storage> {
         .await?;
     }
 
-    Ok(Storage::new(ChaCha20Poly1305::new(&[0; 32].into()), pool))
+    Ok(Storage::new(pool))
 }
 
 #[tokio::test]

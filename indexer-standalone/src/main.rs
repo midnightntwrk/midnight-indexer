@@ -179,7 +179,7 @@ fn run() -> anyhow::Result<()> {
         let metrics = metrics_config.enabled;
         telemetry::init_metrics(metrics_config);
 
-        let pool = pool::sqlite::SqlitePool::new(storage_config)
+        let pool = pool::sqlite::SqlitePool::new(storage_config.clone())
             .await
             .context("create DB pool for Sqlite")?;
         if run_migrations {
@@ -187,6 +187,15 @@ fn run() -> anyhow::Result<()> {
                 .await
                 .context("run Sqlite migrations")?;
         }
+
+        // The API reads through a query_only pool of its own, so its queries can neither write
+        // nor hold the connections the indexers' writes need.
+        let read_pool = pool::sqlite::SqlitePool::new(pool::sqlite::Config {
+            access: pool::sqlite::Access::QueryOnly,
+            ..storage_config.clone()
+        })
+        .await
+        .context("create read-only DB pool for the API")?;
 
         let cipher = make_cipher(secret).context("make cipher")?;
 
@@ -249,10 +258,13 @@ fn run() -> anyhow::Result<()> {
 
         let indexer_api = task::spawn({
             let subscriber = pub_sub.subscriber();
-            let storage = api_storage::Storage::new(cipher.clone(), pool.clone());
+            let storage = api_storage::Storage::new(read_pool.clone());
+            let wallet_storage =
+                api_storage::WalletStorage::new(cipher.clone(), pool.clone(), read_pool);
             let api = AxumApi::new(
                 api_config,
                 storage,
+                wallet_storage,
                 subscriber.clone(),
                 ledger_query_limiter,
             );
