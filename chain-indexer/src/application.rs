@@ -34,6 +34,7 @@ use indexer_common::{
     },
     infra::ledger_db,
     startup::{CancellationToken, sequential, task},
+    telemetry::component as task,
 };
 use log::{debug, info, warn};
 use parking_lot::RwLock;
@@ -47,12 +48,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{
-    select,
-    signal::unix::Signal,
-    sync::watch,
-    task::{self},
-};
+use tokio::{select, signal::unix::Signal, sync::watch};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -352,8 +348,9 @@ where
                 if let Some(budget) = gc_budget(gc_bound, gc_interval, blocks_since_gc) {
                     // Clear the ledger state accrued since the last pass, which also shrinks the
                     // gc roots. Like the pass, it walks many nodes, so it runs via `block_in_place`.
-                    ledger_state = task::block_in_place(|| ledger_state.reload(&ledger_state_key))
-                        .context("reload ledger state")?;
+                    ledger_state =
+                        tokio::task::block_in_place(|| ledger_state.reload(&ledger_state_key))
+                            .context("reload ledger state")?;
 
                     // A pass is synchronous. Its ledger DB calls already hand off this runtime
                     // worker via `block_in_place`, but the CPU-bound marking between them does
@@ -362,7 +359,7 @@ where
                     let started = Instant::now();
                     // Marks from the ledger states readers lease too, see `Leases`.
                     let nodes_culled =
-                        task::block_in_place(|| LedgerState::gc(budget, leases.leased()));
+                        tokio::task::block_in_place(|| LedgerState::gc(budget, leases.leased()));
                     let elapsed = started.elapsed();
                     blocks_since_gc = 0;
 
@@ -756,7 +753,7 @@ async fn index_block(
     let (new_ledger_state, ledger_state_key) =
         ledger_state.persist().context("persist ledger state")?;
     ledger_state = new_ledger_state;
-    let pinned = task::block_in_place(LedgerState::pin_roots);
+    let pinned = tokio::task::block_in_place(LedgerState::pin_roots);
     if pinned.nodes > 0 || pinned.roots_pinned_on_write > 0 || pinned.roots_walked > 0 {
         debug!(
             block_height = block.height,

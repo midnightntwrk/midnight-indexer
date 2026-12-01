@@ -12,6 +12,7 @@
 // limitations under the License.
 
 use anyhow::anyhow;
+use indexer_common::telemetry::component;
 use log::{error, info, warn};
 use metrics::counter;
 use std::{
@@ -214,7 +215,7 @@ impl Runs {
     /// Start a run of the component after `delay`. A component waiting out its delay has no run
     /// to receive SIGTERM, so it completes instead of starting once shutdown has begun.
     fn start(&mut self, index: usize, component: &Component, delay: Duration) {
-        let run = (component.factory)();
+        let run = component::with(Some(component.name), (component.factory)());
         let mut shutting_down = self.shutting_down.clone();
 
         let handle = self.runs.spawn(async move {
