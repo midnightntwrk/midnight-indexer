@@ -11,8 +11,8 @@ The indexer must continue indexing across the boundary.
 locally built binaries instead of a candidate image:
 
 ```bash
-cargo build --release -p indexer-standalone --features standalone
-cargo nextest run -p indexer-tests --features standalone --run-ignored all hardfork
+cargo build --release -p midnight-indexer
+cargo nextest run -p indexer-tests --run-ignored all hardfork
 ```
 
 It is `#[ignore]`d (it boots containers and takes ~5 minutes) and needs Docker

@@ -102,8 +102,8 @@ Write to `release-notes-VERSION.md` in repo root. No markdownlint pass (Giles co
 4. `## Summary` — 1-3 sentences. Goes here, above Dependencies, per Thiago's 6 May feedback on the 4.3.0 RN ("the summary I feel like should be higher up, below the initial metadata and above dependencies"). Don't move it lower.
 5. `## Dependencies` — per step 5. **Always include the bundle tracking issue link explicitly** when this is a Bundle component release (e.g. `**Bundle tracking issue:** [Midnight Release 1.1](https://github.com/midnightntwrk/midnight-engineering/issues/1)`); the Dependencies section is the first place a reader looks for "what bundle is this part of".
 6. `## Docker Images` — list per what's actually built at this release tag. The image set has changed over time; check `.github/workflows/build-indexer-images.yaml` at the release tag to confirm which images publish. Reference points:
-   - **4 images** for v4.0.x maintenance backports (no spo-indexer yet): chain-indexer, indexer-api, wallet-indexer, indexer-standalone
-   - **5 images** for current development line (with spo-indexer): chain-indexer, indexer-api, wallet-indexer, indexer-standalone, spo-indexer
+   - **1 image** from 4.5.0 on: midnight-indexer
+   - Maintenance releases on lines before 4.5.0 publish that line's image set; take it from the workflow at the release tag
    - Format each as `midnightntwrk/<name>:VERSION`. Annotate any image-count change in the release notes (e.g. "spo-indexer image is new in this release").
 7. `## Audience` — checklist (operators on public networks, testnet admins, DApp devs against the API, QA/release managers)
 8. `## What Changed` — table (Change | Type | PR), separator `| --- | --- | --- |`
@@ -150,7 +150,7 @@ Never run without explicit confirmation.
 | Input | Per-component change files | git-cliff CHANGELOG (conv-commits) |
 | Classification | Tag-based (`#runtime`, etc.) | Conv-commit prefix |
 | Runtime/node distinction | Critical | N/A |
-| Images | 2 (node, toolkit) | 5 (chain-indexer, indexer-api, wallet-indexer, indexer-standalone, spo-indexer) |
+| Images | 2 (node, toolkit) | 1 (midnight-indexer) from 4.5.0; earlier lines per their workflow |
 | Known Issues | JIRA (Highest/Blocker) | GH issues (priority:critical/high) |
 | Markdownlint | Required | Skipped |
 | Release type / Dependencies / Compatibility note | Not in node skill yet | Indexer-specific (5 May 2026) |

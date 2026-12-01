@@ -1,6 +1,8 @@
 # Midnight Indexer
 
 The Midnight Indexer (midnight-indexer) is a set of components designed to optimize the flow of blockchain data from a Midnight Node to end-user applications. It retrieves the history of blocks, processes them, stores indexed data efficiently, and provides a GraphQL API for queries and subscriptions. This Rust-based implementation is the next-generation iteration of the previous Scala-based indexer, offering improved performance, modularity, and ease of deployment.
+
+It is a reference implementation of a Midnight indexer: one process with SQLite storage that is simple to run and to reason about, not hardened, public-facing infrastructure. Before exposing it, see [Operating the indexer](docs/operations.md).
 ```
                                 ┌─────────────────┐
                                 │                 │
@@ -66,8 +68,7 @@ The Midnight Indexer (midnight-indexer) is a set of components designed to optim
 - Fetch and query blocks, transactions and contract actions at specific block hashes, heights, transaction identifiers or contract addresses.
 - Real-time subscriptions to new blocks, contract actions and wallet-related events through WebSocket connections.
 - Secure wallet sessions enabling clients to track only their relevant transactions.
-- Configurable for both cloud (microservices) and standalone (single binary) deployments.
-- Supports both PostgreSQL (cloud) and SQLite (standalone) storage backends.
+- One process, one image and one volume: all components run together in a single executable with SQLite storage, and the only external dependency is a Midnight Node.
 - Extensively tested with integration tests and end-to-end scenarios.
 
 ## Running
@@ -76,93 +77,25 @@ To run the Midnight Indexer Docker images are provided under the [`midnightntwrk
 
 For what an operator has to get right — the database volume, backup and restore, signals and exit codes, ports, running without Docker — see [Operating the indexer](docs/operations.md).
 
-### Standalone Mode
-
-The standalone Indexer combines the Chain Indexer, Indexer API, Wallet Indexer and SPO Indexer components in a single executable alongside an in-process SQLite database. Therefore the only Docker image to be run is [`midnight-indexer`](https://hub.docker.com/r/midnightntwrk/midnight-indexer).
+The Indexer combines the Chain Indexer, Indexer API, Wallet Indexer and SPO Indexer components in a single executable alongside an in-process SQLite database. Therefore the only Docker image to be run is [`midnight-indexer`](https://hub.docker.com/r/midnightntwrk/midnight-indexer).
 
 By default it connects to a local Midnight Node at `ws://localhost:9944` and exposes its GraphQL API at `0.0.0.0:8088`. All configuration has defaults except for the secret used to encrypt stored sensitive data which must be provided via the `APP__INFRA__SECRET` environment variable as valid hex-encoded 32 bytes.
 
-`indexer-standalone` be configured by the following environment variables:
+`midnight-indexer` can be configured by the following environment variables:
 
 | Env Var | Meaning | Default |
 |---|---|---|
 | APP__APPLICATION__NETWORK_ID | Network ID | `undeployed` |
-| APP__INFRA__STORAGE__CNN_URL | SQlite connection URL | `/data/indexer.sqlite` |
+| APP__INFRA__STORAGE__CNN_URL | SQLite file of the indexer DB | `/data/indexer.sqlite` |
+| APP__INFRA__LEDGER_DB__CNN_URL | SQLite file of the ledger DB | `/data/ledger-db.sqlite` |
 | APP__INFRA__NODE__URL | WebSocket Endpoint of Midnight Node | `ws://localhost:9944` |
 | APP__INFRA__API__PORT | Port of the GraphQL API | `8088` |
 | APP__INFRA__SECRET | Hex-encoded 32-byte secret to encrypt stored sensitive data | - |
-| APP__INFRA__SPO_NODE__BLOCKFROST_ID | Blockfrost API key (required, must be non-empty; needed by spo-indexer which is included in the standalone binary). Use any non-empty placeholder if you are not exercising SPO features. | - |
+| APP__INFRA__SPO_NODE__BLOCKFROST_ID | Blockfrost API key (required, must be non-empty; needed by the SPO Indexer). Use any non-empty placeholder if you are not exercising SPO features. | - |
 
-For the full set of configuration options see [config.yaml](indexer-standalone/config.yaml).
+The Blockfrost API key is used for stake distribution queries against Cardano. With a placeholder, the SPO Indexer still indexes committee membership, epoch data, and D-parameter changes, but stake-related data (pool metadata, stake distribution) will not be available.
 
-### Cloud Mode
-
-The Chain Indexer, Indexer API, Wallet Indexer and SPO Indexer can be run as separate executables, interacting with a PostgreSQL database and a NATS messaging system. Running PostgreSQL and NATS is out of scope of this document. The respective Docker images are:
-- [`chain-indexer`](https://hub.docker.com/r/midnightntwrk/chain-indexer)
-- [`indexer-api`](https://hub.docker.com/r/midnightntwrk/indexer-api)
-- [`wallet-indexer`](https://hub.docker.com/r/midnightntwrk/wallet-indexer)
-- [`spo-indexer`](https://hub.docker.com/r/midnightntwrk/spo-indexer)
-
-#### `chain-indexer` Configuration
-
-| Env Var | Meaning | Default |
-|---|---|---|
-| APP__APPLICATION__NETWORK_ID | Network ID | `undeployed` |
-| APP__INFRA__STORAGE__HOST | PostgreSQL host | `localhost` |
-| APP__INFRA__STORAGE__PORT | PostgreSQL port | `5432` |
-| APP__INFRA__STORAGE__DBNAME | PostgreSQL database name | `indexer` |
-| APP__INFRA__STORAGE__USER | PostgreSQL database user | `indexer` |
-| APP__INFRA__PUB_SUB__URL | NATS URL | `localhost:4222` |
-| APP__INFRA__PUB_SUB__USERNAME | NATS username | `indexer` |
-| APP__INFRA__NODE__URL | WebSocket Endpoint of Midnight Node | `ws://localhost:9944` |
-
-For the full set of configuration options see [config.yaml](chain-indexer/config.yaml).
-
-#### `indexer-api` Configuration
-
-| Env Var | Meaning | Default |
-|---|---|---|
-| APP__APPLICATION__NETWORK_ID | Network ID | `undeployed` |
-| APP__INFRA__STORAGE__HOST | PostgreSQL host | `localhost` |
-| APP__INFRA__STORAGE__PORT | PostgreSQL port | `5432` |
-| APP__INFRA__STORAGE__DBNAME | PostgreSQL database name | `indexer` |
-| APP__INFRA__STORAGE__USER | PostgreSQL database user | `indexer` |
-| APP__INFRA__PUB_SUB__URL | NATS URL | `localhost:4222` |
-| APP__INFRA__PUB_SUB__USERNAME | NATS username | `indexer` |
-| APP__INFRA__API__PORT | Port of the GraphQL API | `8088` |
-| APP__INFRA__SECRET | Hex-encoded 32-byte secret to encrypt stored sensitive data | - |
-
-For the full set of configuration options see [config.yaml](indexer-api/config.yaml).
-
-#### `wallet-indexer` Configuration
-
-| Env Var | Meaning | Default |
-|---|---|---|
-| APP__APPLICATION__NETWORK_ID | Network ID | `undeployed` |
-| APP__INFRA__STORAGE__HOST | PostgreSQL host | `localhost` |
-| APP__INFRA__STORAGE__PORT | PostgreSQL port | `5432` |
-| APP__INFRA__STORAGE__DBNAME | PostgreSQL database name | `indexer` |
-| APP__INFRA__STORAGE__USER | PostgreSQL database user | `indexer` |
-| APP__INFRA__PUB_SUB__URL | NATS URL | `localhost:4222` |
-| APP__INFRA__PUB_SUB__USERNAME | NATS username | `indexer` |
-| APP__INFRA__SECRET | Hex-encoded 32-byte secret to encrypt stored sensitive data | - |
-
-For the full set of configuration options see [config.yaml](wallet-indexer/config.yaml).
-
-#### `spo-indexer` Configuration
-| Env Var | Meaning | Default |
-|---|---|---|
-| APP__APPLICATION__NETWORK_ID | Network ID | `undeployed` |
-| APP__INFRA__STORAGE__HOST | PostgreSQL host | `localhost` |
-| APP__INFRA__STORAGE__PORT | PostgreSQL port | `5432` |
-| APP__INFRA__STORAGE__DBNAME | PostgreSQL database name | `indexer` |
-| APP__INFRA__STORAGE__USER | PostgreSQL database user | `indexer` |
-| APP__INFRA__NODE__URL | WebSocket Endpoint of Midnight Node | `ws://localhost:9944` |
-| APP__INFRA__NODE__BLOCKFROST_ID | Blockfrost API key for Cardano stake queries | - |
-
-The Blockfrost API key is required for stake distribution queries against Cardano. Without it, spo-indexer will still index committee membership, epoch data, and D-parameter changes, but stake-related data (pool metadata, stake distribution) will not be available.
-
-For the full set of configuration options see [config.yaml](spo-indexer/config.yaml).
+For the full set of configuration options see [config.yaml](midnight-indexer/config.yaml).
 
 ### Sourcing Secrets from Files
 
@@ -172,7 +105,7 @@ Docker Secret volumes:
 
 ```bash
 export APP__INFRA__SECRET_FILE=/run/secrets/indexer-secret
-export APP__INFRA__STORAGE__PASSWORD_FILE=/run/secrets/postgres-password
+export APP__INFRA__SPO_NODE__BLOCKFROST_ID_FILE=/run/secrets/blockfrost-id
 ```
 
 Surrounding whitespace is trimmed, so a trailing newline is harmless. Files larger than 64 KiB are
@@ -190,9 +123,11 @@ rather than this one: `/proc/<pid>/environ` reflects the environment the process
 so once a secret is there it cannot be removed for the lifetime of the process — `unsetenv` hides it
 from the program while leaving it visible in `/proc`.
 
-`docker-compose.yaml` is the worked example: it takes the same host variables developers already
-export, hands them to the containers as Docker secrets under `/run/secrets`, and points the
-matching `APP__*_FILE` variables at them. No developer setup changes.
+`docker-compose.yaml` is the worked example: it takes the host variables `APP__INFRA__SECRET` and
+`APP__INFRA__SPO_NODE__BLOCKFROST_ID`, hands them to the container as Docker secrets under
+`/run/secrets`, and points the matching `APP__*_FILE` variables at them. A secret sourced from the
+environment cannot have a default, so both must be exported, the Blockfrost key at least as a
+placeholder.
 
 ### Running Locally
 
@@ -200,14 +135,15 @@ For development, you can use Docker Compose or run components manually:
 
 #### Using Docker Compose
 
-A `docker-compose.yaml` file is provided that defines services for the Indexer components as well as for dependencies like `postgres`, `nats`, and `node`. The latter are particularly interesting when running Indexer components "manually".
+A `docker-compose.yaml` file is provided that defines a `midnight-indexer` service, with a named volume for its databases, and the `node` service it connects to. Started on its own, the `node` service also serves a manually started Indexer.
 
 #### Manual Startup
 
-The justfile defines recipes for each Indexer component to start it alongside its dependencies. E.g. run the Chain Indexer like this:
+The justfile has a recipe that builds and runs the Indexer against a local node, keeping its databases under `target/data`:
 
 ```bash
-just run-chain-indexer
+docker compose up -d node
+just run-midnight-indexer
 ```
 
 ## Development Setup
@@ -231,12 +167,12 @@ It is recommended to provide these environment variables via a `~/.midnight-inde
 
 ```bash
 export APP__INFRA__SECRET=303132333435363738393031323334353637383930313233343536373839303132
-# export APP__INFRA__SPO_NODE__BLOCKFROST_ID=<your-blockfrost-api-key>  # required for indexer-standalone (any non-empty value works if not testing SPO features)
+export APP__INFRA__SPO_NODE__BLOCKFROST_ID=<your-blockfrost-api-key>  # required, also by docker compose (any non-empty value works if not testing SPO features)
 ```
 
 ### Benchmarks
 
-Criterion micro-benchmarks live under `indexer-common/benches/` and `chain-indexer/benches/` and require the `standalone` feature (simpler sqlite-backed `ledger_db` bootstrap than the cloud path). Run the whole suite with:
+Criterion micro-benchmarks live under `indexer-common/benches/` and `chain-indexer/benches/`. Run the whole suite with:
 
 ```bash
 just bench
@@ -245,8 +181,8 @@ just bench
 Or per crate:
 
 ```bash
-cargo bench -p indexer-common --features standalone
-cargo bench -p chain-indexer --features standalone
+cargo bench -p indexer-common
+cargo bench -p chain-indexer
 ```
 
 `chain-indexer/benches/apply_transaction.rs` reads `indexer-common/tests/genesis_state.raw` plus the same `tx_*.raw` fixtures the integration tests use. Both are regenerated together by `just generate-txs` (requires Docker); re-run it after any ledger/node version bump.
