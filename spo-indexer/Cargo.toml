@@ -1,6 +1,6 @@
 [package]
 name          = "spo-indexer"
-description   = "SPO Indexer"
+description   = { workspace = true }
 version       = { workspace = true }
 edition       = { workspace = true }
 license       = { workspace = true }

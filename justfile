@@ -1,6 +1,6 @@
 set shell := ["bash", "-uc"]
 
-packages := "indexer-common chain-indexer wallet-indexer indexer-api spo-indexer indexer-standalone indexer-tests"
+packages := "indexer-common chain-indexer wallet-indexer indexer-api spo-indexer midnight-indexer indexer-tests"
 rust_version := `grep channel rust-toolchain.toml | sed -r 's/channel = "(.*)"/\1/'`
 latest_node_version := `tail -n 1 NODE_VERSIONS`
 node_image := "ghcr.io/midnightntwrk/midnight-node"
@@ -37,7 +37,7 @@ lint-fix:
 test:
     # We must build the executables needed by the e2e tests!
     # Selecting the whole workspace with tests resolves the same dependency features as nextest, so nextest and the schema check reuse these artifacts.
-    cargo build --workspace --tests --bin indexer-api-cli --bin indexer-standalone
+    cargo build --workspace --tests --bin indexer-api-cli --bin midnight-indexer
     cargo nextest run --workspace
     # Check indexer-api schema:
     "${CARGO_TARGET_DIR:-target}/debug/indexer-api-cli" print-api-schema-v4 > \
@@ -52,7 +52,7 @@ doc:
     RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p chain-indexer  --no-deps
     RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p wallet-indexer --no-deps
     RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p indexer-api    --no-deps
-    RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p indexer-standalone --no-deps
+    RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p midnight-indexer --no-deps
 
 bench:
     cargo bench -p indexer-common -p chain-indexer

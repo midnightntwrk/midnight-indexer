@@ -1,6 +1,6 @@
 [package]
-name          = "indexer-standalone"
-description   = "Standalone Indexer"
+name          = "midnight-indexer"
+description   = { workspace = true }
 version       = { workspace = true }
 edition       = { workspace = true }
 license       = { workspace = true }

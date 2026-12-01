@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "chain-indexer"
-version = "4.5.0-alpha.0"
+version = "4.5.0-alpha.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3624,7 +3624,7 @@ dependencies = [
 
 [[package]]
 name = "indexer-api"
-version = "4.5.0-alpha.0"
+version = "4.5.0-alpha.1"
 dependencies = [
  "anyhow",
  "async-graphql",
@@ -3670,7 +3670,7 @@ dependencies = [
 
 [[package]]
 name = "indexer-common"
-version = "0.1.0"
+version = "4.5.0-alpha.1"
 dependencies = [
  "anyhow",
  "assert_matches",
@@ -3735,27 +3735,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "indexer-standalone"
-version = "4.5.0-alpha.0"
-dependencies = [
- "anyhow",
- "byte-unit-serde",
- "chain-indexer",
- "humantime-serde",
- "indexer-api",
- "indexer-common",
- "log",
- "metrics",
- "secrecy",
- "serde",
- "spo-indexer",
- "tokio",
- "wallet-indexer",
-]
-
-[[package]]
 name = "indexer-tests"
-version = "4.5.0-alpha.0"
+version = "4.5.0-alpha.1"
 dependencies = [
  "anyhow",
  "bech32",
@@ -4784,6 +4765,25 @@ dependencies = [
  "serde_arrays",
  "sha2 0.10.9",
  "subtle",
+]
+
+[[package]]
+name = "midnight-indexer"
+version = "4.5.0-alpha.1"
+dependencies = [
+ "anyhow",
+ "byte-unit-serde",
+ "chain-indexer",
+ "humantime-serde",
+ "indexer-api",
+ "indexer-common",
+ "log",
+ "metrics",
+ "secrecy",
+ "serde",
+ "spo-indexer",
+ "tokio",
+ "wallet-indexer",
 ]
 
 [[package]]
@@ -7869,7 +7869,7 @@ dependencies = [
 
 [[package]]
 name = "spo-indexer"
-version = "4.5.0-alpha.0"
+version = "4.5.0-alpha.1"
 dependencies = [
  "anyhow",
  "blake2 0.11.0",
@@ -9431,7 +9431,7 @@ dependencies = [
 
 [[package]]
 name = "wallet-indexer"
-version = "4.5.0-alpha.0"
+version = "4.5.0-alpha.1"
 dependencies = [
  "anyhow",
  "async-stream",

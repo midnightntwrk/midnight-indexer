@@ -1,6 +1,6 @@
 [package]
 name          = "indexer-tests"
-description   = "Tests for the Midnight Indexer"
+description   = { workspace = true }
 version       = { workspace = true }
 edition       = { workspace = true }
 license       = { workspace = true }

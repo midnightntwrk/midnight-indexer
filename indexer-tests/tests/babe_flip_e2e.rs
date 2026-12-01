@@ -19,10 +19,10 @@
 //! schedules the flip, and pausing the node past an epoch skips one.
 //!
 //! Requires Docker (Docker Desktop on macOS, e.g. `DOCKER_CONTEXT=desktop-linux`) and the release
-//! build of `indexer-standalone`:
+//! build of `midnight-indexer`:
 //!
 //! ```text
-//! cargo build --release -p indexer-standalone
+//! cargo build --release -p midnight-indexer
 //! cargo nextest run -p indexer-tests --run-ignored all babe_flip
 //! ```
 
@@ -497,7 +497,7 @@ mod indexer {
     pub(super) fn start(dir: &Path, node_rpc_port: u16, api_port: u16) -> anyhow::Result<Child> {
         let target_dir =
             env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| format!("{WS_DIR}/target"));
-        let binary = format!("{target_dir}/release/indexer-standalone");
+        let binary = format!("{target_dir}/release/midnight-indexer");
         let log = fs::File::create(dir.join("indexer.log")).context("create indexer log")?;
         let errors = log.try_clone().context("clone indexer log handle")?;
         let node_url = format!("ws://localhost:{node_rpc_port}");
@@ -506,7 +506,7 @@ mod indexer {
             .env("RUST_LOG", "chain_indexer=info,error")
             .env(
                 "CONFIG_FILE",
-                format!("{WS_DIR}/indexer-standalone/config.yaml"),
+                format!("{WS_DIR}/midnight-indexer/config.yaml"),
             )
             .env("APP__INFRA__API__PORT", api_port.to_string())
             .env("APP__INFRA__NODE__URL", &node_url)
@@ -533,9 +533,7 @@ mod indexer {
             .stderr(Stdio::from(errors))
             .spawn()
             .with_context(|| {
-                format!(
-                    "spawn {binary}; build it with `cargo build --release -p indexer-standalone`"
-                )
+                format!("spawn {binary}; build it with `cargo build --release -p midnight-indexer`")
             })
     }
 

@@ -16,10 +16,10 @@
 //! chain grows past the finalized height until the nodes meet again. Each test starts the nodes in
 //! Docker containers, from `NODE_IMAGE` or the latest image in `NODE_VERSIONS`.
 //!
-//! The indexer tests run the release build of `indexer-standalone`:
+//! The indexer tests run the release build of `midnight-indexer`:
 //!
 //! ```text
-//! cargo build --release -p indexer-standalone
+//! cargo build --release -p midnight-indexer
 //! ```
 
 use anyhow::{Context, bail, ensure};
@@ -228,7 +228,7 @@ async fn resolve_answers_the_finalized_chain_from_either_node() -> anyhow::Resul
 /// node's block at its height. Finality is stalled with Bob's node stopped, and resumes when the
 /// test starts it again.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "boots docker containers and needs a release build of indexer-standalone; run explicitly"]
+#[ignore = "boots docker containers and needs a release build of midnight-indexer; run explicitly"]
 async fn indexer_waits_for_finality() -> anyhow::Result<()> {
     let chain = Chain::stalled().await?;
     let [alice, bob] = &chain.authorities;
@@ -307,7 +307,7 @@ async fn indexer_waits_for_finality() -> anyhow::Result<()> {
 /// Alice's node reorganizes onto Bob's fork and finality resumes there: the indexer holds the finalized chain, and none of
 /// the blocks of Alice's fork, which were never finalized.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "boots docker containers and needs a release build of indexer-standalone; run explicitly"]
+#[ignore = "boots docker containers and needs a release build of midnight-indexer; run explicitly"]
 async fn indexer_indexes_finalized_blocks_only() -> anyhow::Result<()> {
     let chain = Chain::forked().await?;
     let [alice, _] = &chain.authorities;
@@ -664,7 +664,7 @@ fn latest_node_version() -> anyhow::Result<String> {
         .context("NODE_VERSIONS is empty")
 }
 
-/// An `indexer-standalone` process against the node, stopped when dropped.
+/// An `midnight-indexer` process against the node, stopped when dropped.
 struct Indexer {
     process: Child,
     api_url: String,
@@ -673,7 +673,7 @@ struct Indexer {
 }
 
 impl Indexer {
-    /// Start the release build of `indexer-standalone` in the target directory, with fresh
+    /// Start the release build of `midnight-indexer` in the target directory, with fresh
     /// databases.
     fn start(node_url: &str) -> anyhow::Result<Self> {
         let workspace = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
@@ -681,14 +681,11 @@ impl Indexer {
         let dir = tempfile::tempdir().context("create indexer directory")?;
         let api_port = free_port()?;
 
-        let process = Command::new(format!("{target}/release/indexer-standalone"))
-            .env(
-                "RUST_LOG",
-                "chain_indexer=info,indexer_standalone=info,error",
-            )
+        let process = Command::new(format!("{target}/release/midnight-indexer"))
+            .env("RUST_LOG", "chain_indexer=info,midnight_indexer=info,error")
             .env(
                 "CONFIG_FILE",
-                format!("{workspace}/indexer-standalone/config.yaml"),
+                format!("{workspace}/midnight-indexer/config.yaml"),
             )
             .env("APP__INFRA__API__PORT", api_port.to_string())
             .env("APP__INFRA__NODE__URL", node_url)
@@ -706,7 +703,7 @@ impl Indexer {
                 dir.path().join("ledger-db.sqlite"),
             )
             .spawn()
-            .context("spawn indexer-standalone")?;
+            .context("spawn midnight-indexer")?;
 
         Ok(Self {
             process,
@@ -719,12 +716,8 @@ impl Indexer {
     async fn wait_until_ready(&mut self) -> anyhow::Result<()> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(60) {
-            if let Some(status) = self
-                .process
-                .try_wait()
-                .context("check indexer-standalone")?
-            {
-                bail!("indexer-standalone exited with {status}");
+            if let Some(status) = self.process.try_wait().context("check midnight-indexer")? {
+                bail!("midnight-indexer exited with {status}");
             }
             if let Ok(response) = reqwest::get(&self.ready_url).await
                 && response.status().is_success()
@@ -733,7 +726,7 @@ impl Indexer {
             }
             sleep(Duration::from_millis(500)).await;
         }
-        bail!("indexer-standalone is not ready within 60 s")
+        bail!("midnight-indexer is not ready within 60 s")
     }
 
     /// The height of the latest indexed block, if any.
