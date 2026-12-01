@@ -13,14 +13,15 @@
 
 use crate::{
     domain::{
-        self, bridge as domain_bridge,
+        bridge as domain_bridge,
         storage::{Storage, bridge::BridgeEventFilter},
     },
     infra::api::{
-        ApiError, ApiResult, ContextExt, OptionExt, ResultExt,
+        ApiError, ApiResult, ContextExt, ResultExt,
         v4::{
-            HexEncoded, LEDGER_STATE_UNAVAILABLE,
+            HexEncoded,
             bridge::{BridgeBalance, BridgeEvent, BridgeEventVariant, BridgePoolSummary},
+            claimable_bridge_balance,
             directives::beta,
         },
     },
@@ -244,7 +245,7 @@ where
         let storage = cx.get_storage::<S>();
         let subscriber = cx.get_subscriber::<B>();
         let ledger_query_limiter = cx.get_ledger_query_limiter();
-        let leases = cx.get_leases();
+        let ledger_state_cache = cx.get_ledger_state_cache();
         let address = address
             .hex_decode::<UnshieldedAddress>()
             .map_err_into_client_error(|| "invalid recipient address")?;
@@ -282,25 +283,7 @@ where
                 // `yield`. Read the highest ledger state under it: a key read before the unbounded
                 // wait could be garbage collected before loading.
                 let _ledger_permit = ledger_query_limiter.acquire().await;
-                match storage
-                    .get_highest_ledger_state()
-                    .await
-                    .map_err_into_server_error(|| "get highest ledger state")?
-                {
-                    Some((_, protocol_version, ledger_state_key)) => {
-                        let ledger_version = protocol_version.ledger_version();
-                        let _lease = domain::LedgerState::lease(leases, &ledger_state_key, ledger_version)
-                            .await
-                            .map_err_into_server_error(|| "lease ledger state")?
-                            .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
-                        tokio::task::block_in_place(|| {
-                            crate::LedgerState::load(&ledger_state_key, ledger_version)
-                                .map(|ledger_state| ledger_state.bridge_receiving(address))
-                        })
-                        .map_err_into_server_error(|| "load ledger state")?
-                    }
-                    None => 0,
-                }
+                claimable_bridge_balance(storage, ledger_state_cache, address).await?
             };
             let mut last_balance = initial;
             yield BridgeBalance::from(initial);
@@ -320,25 +303,7 @@ where
                     // a key read before the unbounded wait could be garbage collected before
                     // loading.
                     let _ledger_permit = ledger_query_limiter.acquire().await;
-                    match storage
-                        .get_highest_ledger_state()
-                        .await
-                        .map_err_into_server_error(|| "get highest ledger state (live)")?
-                    {
-                        Some((_, protocol_version, ledger_state_key)) => {
-                            let ledger_version = protocol_version.ledger_version();
-                            let _lease = domain::LedgerState::lease(leases, &ledger_state_key, ledger_version)
-                                .await
-                                .map_err_into_server_error(|| "lease ledger state (live)")?
-                                .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
-                            tokio::task::block_in_place(|| {
-                                crate::LedgerState::load(&ledger_state_key, ledger_version)
-                                    .map(|ledger_state| ledger_state.bridge_receiving(address))
-                            })
-                            .map_err_into_server_error(|| "load ledger state (live)")?
-                        }
-                        None => 0,
-                    }
+                    claimable_bridge_balance(storage, ledger_state_cache, address).await?
                 };
                 // A wake-up need not change the balance, e.g. for an event already in the initial
                 // balance or several events in one block.

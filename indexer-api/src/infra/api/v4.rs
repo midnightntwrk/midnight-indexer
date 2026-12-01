@@ -73,7 +73,7 @@ use const_hex::FromHexError;
 use derive_more::{AsRef, Debug, Display};
 use indexer_common::domain::{
     ByteVec, CardanoRewardAddress as DomainCardanoRewardAddress, NetworkId, NoopSubscriber,
-    Subscriber, ledger::Leases,
+    Subscriber, UnshieldedAddress, ledger::Leases,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -580,6 +580,32 @@ async fn resolve_height<S: Storage>(
             Ok(height)
         }
     }
+}
+
+/// The bridge balance the given address can still claim, per the latest ledger state; 0 before
+/// there is one. Holds no ledger query permit, which is the caller's.
+async fn claimable_bridge_balance<S: Storage>(
+    storage: &S,
+    ledger_state_cache: &LedgerStateCache,
+    address: UnshieldedAddress,
+) -> ApiResult<u128> {
+    let Some((height, protocol_version, key)) = storage
+        .get_highest_ledger_state()
+        .await
+        .map_err_into_server_error(|| "get highest ledger state")?
+    else {
+        return Ok(0);
+    };
+
+    let (ledger_state, _protocol_version, _lease) = ledger_state_cache
+        .at_least(height, &key, protocol_version)
+        .await
+        .map_err_into_server_error(|| "load ledger state")?
+        .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
+
+    Ok(tokio::task::block_in_place(|| {
+        ledger_state.bridge_receiving(address)
+    }))
 }
 
 #[cfg(test)]
