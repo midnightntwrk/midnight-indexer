@@ -116,7 +116,7 @@ fn run() -> anyhow::Result<()> {
         .subscription_config
         .dust_generations
         .max_snapshot_age;
-    assert!(
+    anyhow::ensure!(
         u64::try_from(ledger_state_retention).unwrap_or(u64::MAX) > u64::from(max_snapshot_age),
         "ledger_state_retention ({ledger_state_retention}) must exceed \
          dust_generations.max_snapshot_age ({max_snapshot_age}): otherwise a snapshot can pass \
