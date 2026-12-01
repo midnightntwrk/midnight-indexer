@@ -13,7 +13,6 @@ publish       = { workspace = true }
 [dependencies]
 anyhow             = { workspace = true }
 async-stream       = { workspace = true }
-byte-unit-serde    = { workspace = true }
 const-hex          = { workspace = true }
 derive_more        = { workspace = true, features = [ "from" ] }
 fastrace           = { workspace = true, features = [ "enable" ] }
@@ -33,7 +32,7 @@ rayon              = { workspace = true }
 serde              = { workspace = true, features = [ "derive" ] }
 serde_json         = { workspace = true }
 sha2               = { workspace = true }
-sqlx               = { workspace = true, features = [ "time" ] }
+sqlx               = { workspace = true, features = [ "time", "json" ] }
 subxt              = { workspace = true, features = [ "native" ] }
 thiserror          = { workspace = true }
 tokio              = { workspace = true, features = [ "macros", "rt-multi-thread", "sync", "time", "signal" ] }

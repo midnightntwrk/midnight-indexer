@@ -23,7 +23,6 @@ indexer-common   = { path = "../indexer-common" }
 indoc            = { workspace = true }
 log              = { workspace = true, features = [ "kv" ] }
 itertools        = { workspace = true }
-secrecy          = { workspace = true }
 serde            = { workspace = true, features = [ "derive" ] }
 sqlx             = { workspace = true, features = [ "time" ] }
 tokio            = { workspace = true, features = [ "macros", "rt-multi-thread", "time", "signal" ] }
