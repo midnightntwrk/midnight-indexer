@@ -35,10 +35,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Type, types::Json};
 use std::{num::NonZeroUsize, time::SystemTime};
 
-#[cfg(feature = "cloud")]
-/// Sqlx transaction for Postgres.
-type SqlxTransaction = sqlx::Transaction<'static, sqlx::Postgres>;
-
 #[cfg(feature = "standalone")]
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
@@ -47,19 +43,11 @@ type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 /// features to select the appropriate database backend at build time.
 #[derive(Debug, Clone)]
 pub struct Storage {
-    #[cfg(feature = "cloud")]
-    pool: indexer_common::infra::pool::postgres::PostgresPool,
-
     #[cfg(feature = "standalone")]
     pool: indexer_common::infra::pool::sqlite::SqlitePool,
 }
 
 impl Storage {
-    #[cfg(feature = "cloud")]
-    pub fn new(pool: indexer_common::infra::pool::postgres::PostgresPool) -> Self {
-        Self { pool }
-    }
-
     #[cfg(feature = "standalone")]
     pub fn new(pool: indexer_common::infra::pool::sqlite::SqlitePool) -> Self {
         Self { pool }
@@ -216,13 +204,6 @@ impl domain::storage::Storage for Storage {
     async fn get_latest_contract_actions(
         &self,
     ) -> Result<Vec<(u64, LatestContractAction)>, sqlx::Error> {
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            SELECT DISTINCT ON (address) id, address, state_key
-            FROM contract_actions
-            ORDER BY address, id DESC
-        "};
-
         #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT id, address, state_key
@@ -358,7 +339,6 @@ impl Journal for Storage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[cfg_attr(feature = "cloud", sqlx(type_name = "CONTRACT_ACTION_VARIANT"))]
 enum ContractActionVariant {
     Deploy,
     Call,
@@ -376,7 +356,6 @@ impl From<&ContractAttributes> for ContractActionVariant {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[cfg_attr(feature = "cloud", sqlx(type_name = "LEDGER_EVENT_VARIANT"))]
 pub enum LedgerEventVariant {
     ZswapInput,
     ZswapOutput,
@@ -566,23 +545,6 @@ async fn save_regular_transaction(
     block_id: i64,
     tx: &mut SqlxTransaction,
 ) -> Result<u64, sqlx::Error> {
-    #[cfg(feature = "cloud")]
-    let query = indoc! {"
-        INSERT INTO regular_transactions (
-            id,
-            transaction_result,
-            zswap_merkle_tree_root,
-            zswap_start_index,
-            zswap_end_index,
-            dust_commitment_start_index,
-            dust_commitment_end_index,
-            dust_generation_start_index,
-            dust_generation_end_index,
-            paid_fees,
-            estimated_fees,
-            identifiers
-        )
-    "};
     #[cfg(feature = "standalone")]
     let query = indoc! {"
         INSERT INTO regular_transactions (
@@ -613,8 +575,6 @@ async fn save_regular_transaction(
                 .push_bind(transaction.dust_generation_end_index as i64)
                 .push_bind(U128BeBytes::from(transaction.paid_fees))
                 .push_bind(U128BeBytes::from(transaction.estimated_fees));
-            #[cfg(feature = "cloud")]
-            q.push_bind(&transaction.identifiers);
         })
         .push(" RETURNING id")
         .build_query_as::<(i64,)>()
@@ -856,31 +816,6 @@ async fn save_spent_unshielded_utxos(
     debug!(transaction_id, utxos:?; "saving spent unshielded UTXOs");
 
     let rows_affected;
-
-    #[cfg(feature = "cloud")]
-    {
-        let query = indoc! {"
-            UPDATE unshielded_utxos
-            SET spending_transaction_id = $1
-            WHERE (intent_hash, output_index) IN (
-                SELECT * FROM UNNEST($2::BYTEA[], $3::BIGINT[])
-            )
-            AND spending_transaction_id IS NULL
-        "};
-
-        let (intent_hashes, output_indices) = utxos
-            .iter()
-            .map(|utxo| (utxo.intent_hash.as_ref(), utxo.output_index as i64))
-            .unzip::<_, _, Vec<_>, Vec<_>>();
-
-        rows_affected = sqlx::query(query)
-            .bind(transaction_id)
-            .bind(&intent_hashes)
-            .bind(&output_indices)
-            .execute(&mut **tx)
-            .await?
-            .rows_affected();
-    }
 
     #[cfg(feature = "standalone")]
     {

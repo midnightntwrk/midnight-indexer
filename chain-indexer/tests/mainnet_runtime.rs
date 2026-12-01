@@ -30,8 +30,6 @@ use chain_indexer::{
 };
 use fs_extra::dir::{CopyOptions, copy};
 use futures::TryStreamExt;
-#[cfg(feature = "cloud")]
-use indexer_common::testing::POSTGRES_IMAGE_TAG;
 use std::{fs, num::NonZeroUsize, path::Path, pin::pin, sync::Arc, time::Duration};
 use testcontainers::{
     ContainerAsync, ContainerRequest, GenericImage, ImageExt,
@@ -282,58 +280,6 @@ async fn test_mainnet_runtime_upgrade_boundary() -> anyhow::Result<()> {
     assert_eq!(u32::from(block.protocol_version), 1_000_000);
 
     Ok(())
-}
-
-#[cfg(feature = "cloud")]
-async fn init_ledger_db()
--> anyhow::Result<testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>> {
-    use indexer_common::infra::{
-        ledger_db, migrations,
-        pool::postgres::{Config, PostgresPool},
-    };
-    use sqlx::postgres::PgSslMode;
-    use testcontainers_modules::postgres::Postgres;
-
-    let postgres_container = Postgres::default()
-        .with_db_name("indexer")
-        .with_user("indexer")
-        .with_password("postgres")
-        .with_tag(POSTGRES_IMAGE_TAG)
-        .start()
-        .await
-        .context("start Postgres container")?;
-    let postgres_port = postgres_container
-        .get_host_port_ipv4(5432)
-        .await
-        .context("get Postgres port")?;
-
-    let config = Config {
-        host: "localhost".to_string(),
-        port: postgres_port,
-        dbname: "indexer".to_string(),
-        user: "indexer".to_string(),
-        password: "postgres".to_string().into(),
-        sslmode: PgSslMode::Prefer,
-        max_connections: 10,
-        idle_timeout: Duration::from_secs(60),
-        max_lifetime: Duration::from_secs(5 * 60),
-        test_before_acquire: true,
-    };
-    let pool = PostgresPool::new(config)
-        .await
-        .context("create PostgresPool")?;
-    migrations::postgres::run(&pool)
-        .await
-        .context("run Postgres migrations")?;
-
-    ledger_db::init(
-        ledger_db::Config {
-            cache_max_nodes: 1_024,
-        },
-        pool,
-    );
-
-    Ok(postgres_container)
 }
 
 #[cfg(feature = "standalone")]
