@@ -9,6 +9,11 @@ Maintainer and contributor guides. For local setup see the top-level
 - [Testing & node consistency](./testing.md) - the runtime root-match guard and the
   test layers.
 
+## Operations
+
+- [Operating the indexer](./operations.md) - the two database files, volumes, backup and
+  restore, signals and exit codes, ports, running the bare binary.
+
 ## Releasing & version upgrades
 
 - [Creating a release](./releasing.md) - versioning, changelog, tagging, image

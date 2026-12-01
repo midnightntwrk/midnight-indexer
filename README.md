@@ -74,6 +74,8 @@ The Midnight Indexer (midnight-indexer) is a set of components designed to optim
 
 To run the Midnight Indexer Docker images are provided under the [`midnightntwrk`](https://hub.docker.com/r/midnightntwrk) organization. It is supposed that users are familiar with running Docker images, e.g. via Docker Compose or Kubernetes.
 
+For what an operator has to get right — the database volume, backup and restore, signals and exit codes, ports, running without Docker — see [Operating the indexer](docs/operations.md).
+
 ### Standalone Mode
 
 The standalone Indexer combines the Chain Indexer, Indexer API, Wallet Indexer and SPO Indexer components in a single executable alongside an in-process SQLite database. Therefore the only Docker image to be run is [`midnight-indexer`](https://hub.docker.com/r/midnightntwrk/midnight-indexer).
