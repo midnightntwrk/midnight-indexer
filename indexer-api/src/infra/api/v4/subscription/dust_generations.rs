@@ -14,7 +14,8 @@
 use crate::{
     domain::{LedgerState, dust::DustGenerationDtimeUpdateEntry, storage::Storage},
     infra::api::{
-        ApiError, ApiResult, ContextExt, OptionExt, ResultExt,
+        ApiResult, ContextExt, OptionExt, ResultExt,
+        ledger_query_limit::LedgerQueryLimiter,
         v4::{
             HexEncodable, HexEncoded, directives::beta, dust::DustAddress,
             merkle_tree_collapsed_update::MerkleTreeCollapsedUpdate,
@@ -24,7 +25,10 @@ use crate::{
 use async_graphql::{Context, SimpleObject, Subscription, Union};
 use async_stream::try_stream;
 use futures::{Stream, TryStreamExt};
-use indexer_common::domain::{ProtocolVersion, Subscriber};
+use indexer_common::domain::{
+    ProtocolVersion, Subscriber,
+    ledger::{ArenaHash, Leases},
+};
 use std::{marker::PhantomData, pin::pin};
 
 /// An event of the dust generations subscription.
@@ -144,6 +148,7 @@ where
         let quotas = cx.get_subscription_quotas();
         let per_connection_counter = cx.get_per_connection_counter();
         let ledger_query_limiter = cx.get_ledger_query_limiter();
+        let leases = cx.get_leases();
 
         try_stream! {
             let _quota_guard = quotas
@@ -167,43 +172,25 @@ where
                 .map_err_into_server_error(|| "get ledger state at block")?
                 .some_or_client_error(|| "unknown block hash")?;
 
-            // The chain-indexer only keeps the ledger states of the most recent
-            // ledger_state_retention blocks loadable (older ones are garbage collected), so
-            // reject stale snapshots up front with a re-subscribe hint instead of failing
-            // mid-stream on culled state.
+            // Snapshots are served for blocks at most max_snapshot_age behind the tip.
             ensure_fresh(latest_height(storage).await?, snapshot_height, max_snapshot_age)?;
+            let ledger_version = protocol_version.ledger_version();
+            let root = LedgerState::arena_root_hash(&ledger_state_key, ledger_version)
+                .map_err_into_server_error(|| "get ledger state root")?;
 
-            // Verify the root node is still in the ledger DB before loading: loading culled
-            // state panics inside storage-core rather than returning an error, so this check is
-            // what turns a gc'd snapshot (possible when max_snapshot_age is misconfigured to
-            // exceed the chain-indexer's ledger_state_retention) into a clean client error.
-            // Bound concurrent ledger-DB work (issue #595): hold a permit only around the
-            // synchronous availability check and load, and around each collapsed-update walk
-            // below — never across the `yield`s — so a slow consumer cannot pin a permit for the
-            // whole snapshot.
-            let (ledger_state, end_index) = {
-                let _ledger_permit = ledger_query_limiter.acquire().await;
-
-                // Off the worker: the walk can wait on the read-only arena's lock, held by another
-                // walk for a whole ledger DB round trip.
-                tokio::task::block_in_place(|| {
-                    LedgerState::root_loadable(&ledger_state_key, protocol_version.ledger_version())
-                        .map_err_into_server_error(|| "check ledger state availability")?
-                        .then_some(())
-                        .some_or_client_error(|| {
-                            "ledger state for this block is no longer available, re-subscribe \
-                             with a more recent block hash"
-                        })?;
-
+            // Each walk, this load included, holds a permit (issue #595) and then a lease (see
+            // `Leases`), both only for the walk and never across a `yield`.
+            let (ledger_state, end_index) =
+                leased_walk(ledger_query_limiter, leases, &root, || {
                     let ledger_state =
                         LedgerState::load(&ledger_state_key, protocol_version.ledger_version())
                             .map_err_into_server_error(|| "load ledger state at block")?;
                     // Exclusive end of the generation tree at this block.
                     let end_index = ledger_state.dust_generations_first_free();
 
-                    Ok::<_, ApiError>((ledger_state, end_index))
-                })?
-            };
+                    Ok((ledger_state, end_index))
+                })
+                .await?;
             let last_index = end_index.saturating_sub(1);
 
             // 1. dtime delta: the wallet's own generations spent in `(cutoff, block_hash]`. Map the
@@ -260,24 +247,15 @@ where
                 .await
                 .map_err_into_server_error(|| "get next dust generation entry")?
             {
-                // A slow consumer can keep the stream open until the snapshot block leaves the
-                // freshness window, and garbage collection then reclaims the nodes a walk would
-                // load: loading one panics. So every walk first checks the snapshot is still
-                // fresh, which with ledger_state_retention exceeding max_snapshot_age keeps its
-                // root persisted. `root_loadable` cannot stand in: the API's arena answers it
-                // from its cache, where the root is since the load above.
-                ensure_fresh(latest_height(storage).await?, snapshot_height, max_snapshot_age)?;
-                let collapsed_merkle_tree = {
-                    let _ledger_permit = ledger_query_limiter.acquire().await;
-                    tokio::task::block_in_place(|| {
-                        make_collapsed_update(
-                            &ledger_state,
-                            cursor,
-                            entry.generation_mt_index,
-                            protocol_version,
-                        )
-                    })?
-                };
+                let collapsed_merkle_tree = leased_walk(ledger_query_limiter, leases, &root, || {
+                    make_collapsed_update(
+                        &ledger_state,
+                        cursor,
+                        entry.generation_mt_index,
+                        protocol_version,
+                    )
+                })
+                .await?;
 
                 cursor = entry.generation_mt_index + 1;
 
@@ -300,11 +278,10 @@ where
             let final_update = if end_index == 0 {
                 None
             } else {
-                ensure_fresh(latest_height(storage).await?, snapshot_height, max_snapshot_age)?;
-                let _ledger_permit = ledger_query_limiter.acquire().await;
-                tokio::task::block_in_place(|| {
+                leased_walk(ledger_query_limiter, leases, &root, || {
                     make_final_collapsed_update(&ledger_state, cursor, last_index, protocol_version)
-                })?
+                })
+                .await?
             };
             yield DustGenerationsEvent::DustGenerationsProgress(DustGenerationsProgress {
                 highest_index: last_index,
@@ -313,6 +290,30 @@ where
             });
         }
     }
+}
+
+/// Run one walk of the snapshot's ledger state, holding a ledger query permit (issue #595) and then
+/// a lease on the state (see `Leases`), both only for the walk. Fail with a re-subscribe hint once
+/// the state is no longer persisted.
+async fn leased_walk<T>(
+    ledger_query_limiter: &LedgerQueryLimiter,
+    leases: &Leases,
+    root: &ArenaHash,
+    walk: impl FnOnce() -> ApiResult<T>,
+) -> ApiResult<T> {
+    let _ledger_permit = ledger_query_limiter.acquire().await;
+    let _lease = leases
+        .lease(root)
+        .await
+        .map_err_into_server_error(|| "lease ledger state")?
+        .some_or_client_error(|| {
+            "ledger state for this block is no longer available, re-subscribe with a more recent \
+             block hash"
+        })?;
+
+    // Off the worker: the walk can wait on the read-only arena's lock, held by another walk for a
+    // whole ledger DB round trip.
+    tokio::task::block_in_place(walk)
 }
 
 /// The height of the latest indexed block, `0` before the first.
@@ -388,7 +389,19 @@ fn dtime_update_item(update: DustGenerationDtimeUpdateEntry) -> DustGenerationDt
 
 #[cfg(test)]
 mod tests {
-    use crate::infra::api::{ApiError, v4::subscription::dust_generations::ensure_fresh};
+    use crate::infra::api::{
+        ApiError,
+        ledger_query_limit::LedgerQueryLimiter,
+        v4::subscription::dust_generations::{ensure_fresh, leased_walk},
+    };
+    use indexer_common::{
+        domain::ledger::{ArenaHash, Leases},
+        infra::pool::sqlite::{self, SqlitePool},
+    };
+    use std::{
+        num::NonZeroUsize,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     /// A snapshot is served up to `max_snapshot_age` blocks behind the tip, also when the tip is
     /// behind it; one block more is a client error telling the wallet to re-subscribe.
@@ -403,5 +416,59 @@ mod tests {
             matches!(&error, ApiError::Client(inner) if inner.0.contains("re-subscribe")),
             "{error:?}"
         );
+    }
+
+    /// A stream's walks run while its ledger state is persisted. Once it is not, the next walk
+    /// fails with a client error telling the wallet to re-subscribe, and does not run: a lease is
+    /// refused, so the walk could load nodes gc may have culled.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn walks_stop_once_the_state_is_no_longer_persisted() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let url = dir.path().join("ledger-db.sqlite").display().to_string();
+        let pool = SqlitePool::new(sqlite::Config::with_url(url)).await?;
+
+        // A lease reads only the root's stored count, so the ledger DB's root table is all the
+        // test needs, with the state's root persisted once.
+        let root = ArenaHash(Default::default());
+        sqlx::query("CREATE TABLE ledger_db_roots (key BLOB PRIMARY KEY, count INTEGER NOT NULL)")
+            .execute(&*pool)
+            .await?;
+        sqlx::query("INSERT INTO ledger_db_roots (key, count) VALUES ($1, 1)")
+            .bind(root.0.as_slice())
+            .execute(&*pool)
+            .await?;
+
+        let ledger_query_limiter = LedgerQueryLimiter::new(NonZeroUsize::MIN);
+        let leases = Leases::new(pool.clone());
+        let walks = AtomicUsize::new(0);
+        let walk = || {
+            walks.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+
+        leased_walk(&ledger_query_limiter, &leases, &root, walk).await?;
+        leased_walk(&ledger_query_limiter, &leases, &root, walk).await?;
+        assert_eq!(walks.load(Ordering::SeqCst), 2);
+
+        // The chain-indexer unpersists the state.
+        sqlx::query("DELETE FROM ledger_db_roots")
+            .execute(&*pool)
+            .await?;
+
+        let error = leased_walk(&ledger_query_limiter, &leases, &root, walk)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, ApiError::Client(inner) if inner.0.contains("re-subscribe")),
+            "{error:?}"
+        );
+        assert_eq!(
+            walks.load(Ordering::SeqCst),
+            2,
+            "no walk after the refused lease"
+        );
+        assert_eq!(leases.leased().count(), 0, "the refused lease is not held");
+
+        Ok(())
     }
 }

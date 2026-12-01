@@ -370,7 +370,7 @@ mod tests {
                 "{ledger_version}: contract zswap state pinned"
             );
 
-            LedgerState::gc(Duration::from_secs(60));
+            LedgerState::gc(Duration::from_secs(60), []);
             assert_eq!(
                 pinned(&zswap_root),
                 Some(true),

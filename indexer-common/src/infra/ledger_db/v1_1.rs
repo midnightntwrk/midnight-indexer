@@ -205,7 +205,11 @@ impl DB for LedgerDb {
     }
 
     fn get_root_count(&self, key: &ArenaHash<Self::Hasher>) -> u32 {
-        get_root_count(&self.pool, key)
+        block_in_place(|| {
+            Handle::current()
+                .block_on(get_root_count(&self.pool, key))
+                .unwrap_or_panic("cannot get root count")
+        })
     }
 
     fn set_root_count(&mut self, key: ArenaHash<Self::Hasher>, count: u32) {
@@ -268,9 +272,9 @@ impl DummyArbitrary for LedgerDb {}
 /// A read-only handle on the ledger DB, for a storage-core `Storage` that only loads: the reads
 /// are the same as [LedgerDb]'s, and every write is unreachable. Its pool is meant to be opened
 /// read-only as well, so a write would fail at SQLite if it ever got that far.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LedgerDbRo {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
 }
 
 impl LedgerDbRo {
@@ -310,7 +314,11 @@ impl DB for LedgerDbRo {
     }
 
     fn get_root_count(&self, key: &ArenaHash<Self::Hasher>) -> u32 {
-        get_root_count(&self.pool, key)
+        block_in_place(|| {
+            Handle::current()
+                .block_on(get_root_count(&self.pool, key))
+                .unwrap_or_panic("cannot get root count")
+        })
     }
 
     fn set_root_count(&mut self, _key: ArenaHash<Self::Hasher>, _count: u32) {
@@ -434,26 +442,26 @@ fn batch_get_nodes(
     })
 }
 
-fn get_root_count(pool: &SqlitePool, key: &ArenaHash<DefaultHasher>) -> u32 {
-    block_in_place(|| {
-        Handle::current().block_on(async {
-            // Read the stored `count` column, not `count(1)`: the row-count aggregate
-            // is 0/1 (key is the primary key) and under-reports true counts >= 2, which
-            // storage-core's flush then drives negative. A missing row means count 0.
-            let query = indoc! {"
-                SELECT count
-                FROM ledger_db_roots
-                WHERE key = $1
-            "};
+/// The root count of the given key as stored in the ledger DB, `0` if it is no root. Changes not
+/// yet flushed are not counted.
+pub async fn get_root_count(
+    pool: &SqlitePool,
+    key: &ArenaHash<DefaultHasher>,
+) -> Result<u32, sqlx::Error> {
+    // Read the stored `count` column, not `count(1)`: the row-count aggregate is 0/1 (key is the
+    // primary key) and under-reports true counts >= 2, which storage-core's flush then drives
+    // negative. A missing row means count 0.
+    let query = indoc! {"
+        SELECT count
+        FROM ledger_db_roots
+        WHERE key = $1
+    "};
 
-            sqlx::query_as::<_, (i64,)>(query)
-                .bind(key.0.as_slice())
-                .fetch_optional(&**pool)
-                .await
-                .unwrap_or_panic("cannot get root count")
-                .map_or(0, |(count,)| count as u32)
-        })
-    })
+    sqlx::query_as::<_, (i64,)>(query)
+        .bind(key.0.as_slice())
+        .fetch_optional(&**pool)
+        .await
+        .map(|count| count.map_or(0, |(count,)| count as u32))
 }
 
 fn get_roots(pool: &SqlitePool) -> HashMap<ArenaHash<DefaultHasher>, u32> {

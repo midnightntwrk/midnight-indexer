@@ -13,13 +13,13 @@
 
 use crate::{
     domain::{
-        bridge as domain_bridge,
+        self, bridge as domain_bridge,
         storage::{Storage, bridge::BridgeEventFilter},
     },
     infra::api::{
-        ApiError, ApiResult, ContextExt, ResultExt,
+        ApiError, ApiResult, ContextExt, OptionExt, ResultExt,
         v4::{
-            HexEncoded,
+            HexEncoded, LEDGER_STATE_UNAVAILABLE,
             bridge::{BridgeBalance, BridgeEvent, BridgeEventVariant, BridgePoolSummary},
             directives::beta,
         },
@@ -244,6 +244,7 @@ where
         let storage = cx.get_storage::<S>();
         let subscriber = cx.get_subscriber::<B>();
         let ledger_query_limiter = cx.get_ledger_query_limiter();
+        let leases = cx.get_leases();
         let address = address
             .hex_decode::<UnshieldedAddress>()
             .map_err_into_client_error(|| "invalid recipient address")?;
@@ -287,12 +288,14 @@ where
                     .map_err_into_server_error(|| "get highest ledger state")?
                 {
                     Some((_, protocol_version, ledger_state_key)) => {
+                        let ledger_version = protocol_version.ledger_version();
+                        let _lease = domain::LedgerState::lease(leases, &ledger_state_key, ledger_version)
+                            .await
+                            .map_err_into_server_error(|| "lease ledger state")?
+                            .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
                         tokio::task::block_in_place(|| {
-                            crate::LedgerState::load(
-                                &ledger_state_key,
-                                protocol_version.ledger_version(),
-                            )
-                            .map(|ledger_state| ledger_state.bridge_receiving(address))
+                            crate::LedgerState::load(&ledger_state_key, ledger_version)
+                                .map(|ledger_state| ledger_state.bridge_receiving(address))
                         })
                         .map_err_into_server_error(|| "load ledger state")?
                     }
@@ -323,12 +326,14 @@ where
                         .map_err_into_server_error(|| "get highest ledger state (live)")?
                     {
                         Some((_, protocol_version, ledger_state_key)) => {
+                            let ledger_version = protocol_version.ledger_version();
+                            let _lease = domain::LedgerState::lease(leases, &ledger_state_key, ledger_version)
+                                .await
+                                .map_err_into_server_error(|| "lease ledger state (live)")?
+                                .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
                             tokio::task::block_in_place(|| {
-                                crate::LedgerState::load(
-                                    &ledger_state_key,
-                                    protocol_version.ledger_version(),
-                                )
-                                .map(|ledger_state| ledger_state.bridge_receiving(address))
+                                crate::LedgerState::load(&ledger_state_key, ledger_version)
+                                    .map(|ledger_state| ledger_state.bridge_receiving(address))
                             })
                             .map_err_into_server_error(|| "load ledger state (live)")?
                         }

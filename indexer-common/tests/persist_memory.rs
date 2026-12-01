@@ -151,7 +151,7 @@ fn index_next_block(
         LedgerState::unpersist(&key, ledger_version).context("unpersist ledger state")?;
     }
     if block.is_multiple_of(GC_INTERVAL) {
-        LedgerState::gc(Duration::from_secs(5));
+        LedgerState::gc(Duration::from_secs(5), []);
     }
 
     Ok(ledger_state)

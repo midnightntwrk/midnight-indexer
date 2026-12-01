@@ -188,23 +188,27 @@ where
         // exhaust the blocking pool that block_in_place hands the worker's core to.
         let _ledger_permit = cx.get_ledger_query_limiter().acquire().await;
 
-        // Verify the root node is still in the ledger DB before loading: loading culled state
-        // panics inside storage-core rather than returning an error, so this check is what
-        // turns a block beyond the chain-indexer's ledger_state_retention into a clean client
-        // error.
-        // Off the worker: the walk can wait on the read-only arena's lock, held by another walk
-        // for a whole ledger DB round trip.
-        tokio::task::block_in_place(|| {
-            domain::LedgerState::root_loadable(
-                &ledger_state_key,
-                protocol_version.ledger_version(),
-            )
-            .map_err_into_server_error(|| "check ledger state availability")?
-            .then_some(())
+        // Hold a lease on the block's ledger state for the walk, so the writer's gc keeps its
+        // nodes even if the block leaves the retention window meanwhile. Loading culled state
+        // panics inside storage-core, so a block whose state is no longer persisted gets a clean
+        // client error instead (see `Leases`).
+        let root = domain::LedgerState::arena_root_hash(
+            &ledger_state_key,
+            protocol_version.ledger_version(),
+        )
+        .map_err_into_server_error(|| "get ledger state root")?;
+        let _lease = cx
+            .get_leases()
+            .lease(&root)
+            .await
+            .map_err_into_server_error(|| "lease ledger state")?
             .some_or_client_error(
                 || "ledger state for this block is no longer available, query a more recent block",
             )?;
 
+        // Off the worker: the walk can wait on the read-only arena's lock, held by another walk
+        // for a whole ledger DB round trip.
+        tokio::task::block_in_place(|| {
             let ledger_state =
                 domain::LedgerState::load(&ledger_state_key, protocol_version.ledger_version())
                     .map_err_into_server_error(|| "load ledger state")?;

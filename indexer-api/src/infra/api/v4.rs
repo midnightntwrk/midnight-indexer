@@ -73,7 +73,7 @@ use const_hex::FromHexError;
 use derive_more::{AsRef, Debug, Display};
 use indexer_common::domain::{
     ByteVec, CardanoRewardAddress as DomainCardanoRewardAddress, NetworkId, NoopSubscriber,
-    Subscriber,
+    Subscriber, ledger::Leases,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -81,6 +81,10 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 use thiserror::Error;
+
+/// The client error when the ledger state read for a request is no longer persisted as its walk
+/// starts: the writer moved past its retention window in between.
+pub(crate) const LEDGER_STATE_UNAVAILABLE: &str = "ledger state is no longer available, retry";
 
 /// Wrapper around hex-encoded bytes.
 #[derive(Debug, Display, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, AsRef)]
@@ -382,6 +386,7 @@ pub fn make_app<S, W: WalletStorage, B>(
     wallet_storage: W,
     subscriber: B,
     ledger_query_limiter: LedgerQueryLimiter,
+    leases: Leases,
     max_complexity: usize,
     max_depth: usize,
     subscription_config: SubscriptionConfig,
@@ -399,6 +404,7 @@ where
         .data(network_id)
         .data(ledger_state_cache)
         .data(ledger_query_limiter)
+        .data(leases)
         .data(DataLoader::new(
             BlockByHashLoader::new(storage.clone()),
             tokio::spawn,

@@ -46,7 +46,7 @@ use axum::{
 use derive_more::Debug;
 use fastrace_axum::FastraceLayer;
 use indexer_common::{
-    domain::{NetworkId, Subscriber},
+    domain::{NetworkId, Subscriber, ledger::Leases},
     error::StdErrorExt,
 };
 use log::{error, info, warn};
@@ -84,6 +84,7 @@ pub struct AxumApi<S, W, B> {
     wallet_storage: W,
     subscriber: B,
     ledger_query_limiter: LedgerQueryLimiter,
+    leases: Leases,
 }
 
 impl<S, W, B> AxumApi<S, W, B> {
@@ -93,6 +94,7 @@ impl<S, W, B> AxumApi<S, W, B> {
         wallet_storage: W,
         subscriber: B,
         ledger_query_limiter: LedgerQueryLimiter,
+        leases: Leases,
     ) -> Self {
         Self {
             config,
@@ -100,6 +102,7 @@ impl<S, W, B> AxumApi<S, W, B> {
             wallet_storage,
             subscriber,
             ledger_query_limiter,
+            leases,
         }
     }
 }
@@ -135,6 +138,7 @@ where
             self.wallet_storage,
             self.subscriber,
             self.ledger_query_limiter,
+            self.leases,
             request_body_limit as usize,
             max_complexity,
             max_depth,
@@ -293,6 +297,7 @@ fn make_app<S, W: WalletStorage, B>(
     wallet_storage: W,
     subscriber: B,
     ledger_query_limiter: LedgerQueryLimiter,
+    leases: Leases,
     request_body_limit: usize,
     max_complexity: usize,
     max_depth: usize,
@@ -304,7 +309,7 @@ where
     S: Storage,
     B: Subscriber,
 {
-    let ledger_state_cache = LedgerStateCache::default();
+    let ledger_state_cache = LedgerStateCache::new(leases.clone());
     let quotas = SubscriptionQuotas::new(quota_config);
     let progress_cache = ProgressCache::new(subscription_config.progress_cache);
     let contract_state_cache = ContractStateCache::new(contract_state_cache_config);
@@ -316,6 +321,7 @@ where
         wallet_storage,
         subscriber,
         ledger_query_limiter,
+        leases,
         max_complexity,
         max_depth,
         subscription_config,
@@ -476,6 +482,8 @@ trait ContextExt {
     fn get_per_connection_counter(&self) -> &Arc<AtomicUsize>;
 
     fn get_ledger_query_limiter(&self) -> &LedgerQueryLimiter;
+
+    fn get_leases(&self) -> &Leases;
 }
 
 impl ContextExt for Context<'_> {
@@ -597,6 +605,10 @@ impl ContextExt for Context<'_> {
     fn get_ledger_query_limiter(&self) -> &LedgerQueryLimiter {
         self.data::<LedgerQueryLimiter>()
             .expect("LedgerQueryLimiter is stored in Context")
+    }
+
+    fn get_leases(&self) -> &Leases {
+        self.data::<Leases>().expect("Leases is stored in Context")
     }
 }
 
