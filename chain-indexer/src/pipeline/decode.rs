@@ -35,6 +35,7 @@ use futures::{Stream, StreamExt, TryStreamExt, executor::block_on, stream};
 use indexer_common::domain::{
     BlockAuthor, BlockHash, BlockNumber, ByteArray, ByteVec, NodeVersion, ProtocolVersion, ledger,
 };
+use indexer_common::telemetry::component;
 use parity_scale_codec::{Decode, DecodeAll};
 use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder, prelude::*};
 use std::{
@@ -117,7 +118,10 @@ impl CpuPool {
     /// as if the job had run there, rather than aborting the process as rayon does.
     pub async fn run<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> T {
         let (result_tx, result_rx) = oneshot::channel();
+        let component = component::current();
         self.0.spawn(move || {
+            // A pool thread does not inherit the caller's component, so the job's logs would lose it.
+            let job = || component::with_blocking(component, job);
             let _ = result_tx.send(panic::catch_unwind(AssertUnwindSafe(job)));
         });
 

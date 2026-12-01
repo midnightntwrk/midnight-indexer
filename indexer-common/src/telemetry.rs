@@ -31,6 +31,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod allocator_metrics;
+pub mod component;
 
 use fastrace::{
     collector::{ConsoleReporter, Reporter},
@@ -111,6 +112,9 @@ pub struct MetricsConfig {
 /// never log below INFO, because their DEBUG and TRACE records contain WebSocket payloads, which
 /// carry session IDs and viewing keys.
 ///
+/// Records logged for a component carry its name as `component` and, from another crate's code, a
+/// target prefixed by the component's crate, see [component].
+///
 /// If logging happens in the context of a span, log records are added to the current span as events
 /// and the trace ID of the current span is added to the log records, thus correlating logs and
 /// traces.
@@ -134,7 +138,7 @@ pub fn init_logging() {
             dispatch
                 .filter(log_filter(std::env::var("RUST_LOG").ok().as_deref()))
                 .diagnostic(FastraceDiagnostic::default())
-                .append(stdout)
+                .append(component::ComponentAppend(stdout))
                 .append(FastraceEvent::default())
         })
         .apply();
