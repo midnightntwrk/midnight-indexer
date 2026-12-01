@@ -36,9 +36,4 @@ nix                    = { workspace = true, features = [ "signal" ] }
 subxt                  = { workspace = true, features = [ "jsonrpsee", "native" ] }
 tempfile               = { workspace = true }
 testcontainers         = { workspace = true }
-testcontainers-modules = { workspace = true, features = [ "postgres" ] }
 walkdir                = { workspace = true }
-
-[features]
-cloud      = [ "chain-indexer/cloud", "indexer-api/cloud" ]
-standalone = [ "chain-indexer/standalone", "indexer-api/standalone" ]

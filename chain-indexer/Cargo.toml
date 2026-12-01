@@ -10,10 +10,6 @@ repository    = { workspace = true }
 documentation = { workspace = true }
 publish       = { workspace = true }
 
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = [ "--cfg", "docsrs" ]
-
 [dependencies]
 anyhow             = { workspace = true }
 async-stream       = { workspace = true }
@@ -54,7 +50,6 @@ serde     = { workspace = true, features = [ "derive" ] }
 serde_json = { workspace = true }
 tempfile  = { workspace = true }
 testcontainers = { workspace = true }
-testcontainers-modules = { workspace = true, features = [ "postgres" ] }
 tokio     = { workspace = true, features = [ "test-util" ] }
 walkdir   = { workspace = true }
 # SPIKE — REMOVE BEFORE MERGE, together with tests/contract_state_arena.rs: the spike reaches
@@ -71,17 +66,14 @@ midnight-zswap_v9           = { workspace = true }
 [[bench]]
 name              = "ledger_state"
 harness           = false
-required-features = [ "standalone" ]
 
 [[bench]]
 name              = "apply_transaction"
 harness           = false
-required-features = [ "standalone" ]
 
 [[bench]]
 name              = "preprod_genesis"
 harness           = false
-required-features = [ "standalone" ]
 
 [build-dependencies]
 anyhow             = { workspace = true }
@@ -90,8 +82,5 @@ parity-scale-codec = { workspace = true }
 subxt              = { workspace = true, features = [ "native" ] }
 
 [features]
-cloud      = [ "indexer-common/cloud" ]
-standalone = [ "indexer-common/standalone" ]
-
 # Local trial runs only, never in release builds: panic at the first divergence from the chain.
 divergence-halt = []

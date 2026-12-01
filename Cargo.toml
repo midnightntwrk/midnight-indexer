@@ -59,7 +59,6 @@ anyhow                      = { version = "1.0" }
 assert_matches              = { version = "1.5" }
 async-graphql               = { version = "7.2" }
 async-graphql-axum          = { version = "7.2" }
-async-nats                  = { version = "0.50" }
 async-stream                = { version = "0.3" }
 axum                        = { version = "0.8" }
 bech32                      = { version = "0.12" }
@@ -105,14 +104,12 @@ reqwest                     = { version = "0.13", default-features = false }
 secrecy                     = { version = "0.10" }
 serde                       = { version = "1.0" }
 serde_json                  = { version = "1.0" }
-serde_with                  = { version = "3.18" }
 sha2                        = { version = "0.11" }
 sqlx                        = { version = "0.8" }
 stream-cancel               = { version = "0.8" }
 subxt                       = { version = "0.51", default-features = false }
 tempfile                    = { version = "3.27" }
 testcontainers              = { version = "0.27" }
-testcontainers-modules      = { version = "0.15" }
 thiserror                   = { version = "2.0" }
 tikv-jemalloc-ctl           = { version = "0.6", features = [ "stats" ] }
 tikv-jemallocator           = { version = "0.6", features = [ "unprefixed_malloc_on_supported_platforms" ] }

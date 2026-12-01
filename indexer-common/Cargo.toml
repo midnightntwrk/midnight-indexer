@@ -10,10 +10,6 @@ repository    = { workspace = true }
 documentation = { workspace = true }
 publish       = { workspace = true }
 
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = [ "--cfg", "docsrs" ]
-
 [dependencies]
 # ledger v8 + shared
 midnight-base-crypto_v1      = { workspace = true }
@@ -45,7 +41,6 @@ midnight-zswap_v9            = { workspace = true }
 # `midnight-storage-core` arena with the rest of the graph.
 v8-to-v9-state-translation = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "state-translation-v8-v9-node-2.1.101" }
 anyhow                       = { workspace = true, optional = true }
-async-nats                   = { workspace = true, optional = true }
 chacha20poly1305             = { workspace = true, features = [ "std" ] }
 const-hex                    = { workspace = true, features = [ "serde" ] }
 derive_more                  = { workspace = true, features = [ "as_ref", "debug", "deref", "display", "from", "into" ] }
@@ -70,12 +65,9 @@ rand                         = { version = "0.8", optional = true }
 secrecy                      = { workspace = true, features = [ "serde" ] }
 serde                        = { workspace = true, features = [ "derive" ] }
 serde_json                   = { workspace = true }
-serde_with                   = { workspace = true, optional = true }
 sha2                         = { workspace = true }
-sqlx                         = { workspace = true, features = [ "json", "runtime-tokio", "uuid" ] }
+sqlx                         = { workspace = true, features = [ "json", "runtime-tokio", "sqlite", "uuid" ] }
 tempfile                     = { workspace = true, optional = true }
-testcontainers               = { workspace = true, optional = true }
-testcontainers-modules       = { workspace = true, optional = true, features = [ "postgres" ] }
 thiserror                    = { workspace = true }
 tokio                        = { workspace = true, features = [ "rt", "time" ] }
 tracing                      = { workspace = true }
@@ -105,15 +97,11 @@ criterion              = { workspace = true }
 rand                   = { version = "0.8" }
 reqwest                = { workspace = true }
 tempfile               = { workspace = true }
-testcontainers         = { workspace = true }
-testcontainers-modules = { workspace = true, features = [ "postgres" ] }
 thiserror              = { workspace = true }
 tokio                  = { workspace = true, features = [ "macros", "rt-multi-thread", "sync" ] }
 
 [features]
-cloud      = [ "async-nats", "serde_with", "sqlx/postgres", "sqlx/tls-rustls" ]
-standalone = [ "sqlx/sqlite" ]
-testing    = [ "anyhow", "rand", "tempfile", "testcontainers", "testcontainers-modules" ]
+testing    = [ "anyhow", "rand", "tempfile" ]
 # Builds jemalloc with heap profiling support (Linux only). Profiling stays off until enabled at
 # run time through `MALLOC_CONF`; see docs/heap-profiling.md.
 jemalloc-profiling = [ "tikv-jemallocator/profiling" ]
@@ -121,4 +109,3 @@ jemalloc-profiling = [ "tikv-jemallocator/profiling" ]
 [[bench]]
 name              = "ledger_transaction"
 harness           = false
-required-features = [ "standalone" ]
