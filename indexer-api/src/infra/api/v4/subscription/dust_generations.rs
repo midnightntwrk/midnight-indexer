@@ -14,7 +14,7 @@
 use crate::{
     domain::{LedgerState, dust::DustGenerationDtimeUpdateEntry, storage::Storage},
     infra::api::{
-        ApiResult, ContextExt, OptionExt, ResultExt,
+        ApiError, ApiResult, ContextExt, OptionExt, ResultExt,
         v4::{
             HexEncodable, HexEncoded, directives::beta, dust::DustAddress,
             merkle_tree_collapsed_update::MerkleTreeCollapsedUpdate,
@@ -181,23 +181,29 @@ where
             // synchronous availability check and load, and around each collapsed-update walk
             // below — never across the `yield`s — so a slow consumer cannot pin a permit for the
             // whole snapshot.
-            let ledger_state = {
+            let (ledger_state, end_index) = {
                 let _ledger_permit = ledger_query_limiter.acquire().await;
 
-                LedgerState::root_loadable(&ledger_state_key, protocol_version.ledger_version())
-                    .map_err_into_server_error(|| "check ledger state availability")?
-                    .then_some(())
-                    .some_or_client_error(|| {
-                        "ledger state for this block is no longer available, re-subscribe with \
-                         a more recent block hash"
-                    })?;
+                // Off the worker: the walk can wait on the read-only arena's lock, held by another
+                // walk for a whole ledger DB round trip.
+                tokio::task::block_in_place(|| {
+                    LedgerState::root_loadable(&ledger_state_key, protocol_version.ledger_version())
+                        .map_err_into_server_error(|| "check ledger state availability")?
+                        .then_some(())
+                        .some_or_client_error(|| {
+                            "ledger state for this block is no longer available, re-subscribe \
+                             with a more recent block hash"
+                        })?;
 
-                LedgerState::load(&ledger_state_key, protocol_version.ledger_version())
-                    .map_err_into_server_error(|| "load ledger state at block")?
+                    let ledger_state =
+                        LedgerState::load(&ledger_state_key, protocol_version.ledger_version())
+                            .map_err_into_server_error(|| "load ledger state at block")?;
+                    // Exclusive end of the generation tree at this block.
+                    let end_index = ledger_state.dust_generations_first_free();
+
+                    Ok::<_, ApiError>((ledger_state, end_index))
+                })?
             };
-
-            // Exclusive end of the generation tree at this block.
-            let end_index = ledger_state.dust_generations_first_free();
             let last_index = end_index.saturating_sub(1);
 
             // 1. dtime delta: the wallet's own generations spent in `(cutoff, block_hash]`. Map the
@@ -263,12 +269,14 @@ where
                 ensure_fresh(latest_height(storage).await?, snapshot_height, max_snapshot_age)?;
                 let collapsed_merkle_tree = {
                     let _ledger_permit = ledger_query_limiter.acquire().await;
-                    make_collapsed_update(
-                        &ledger_state,
-                        cursor,
-                        entry.generation_mt_index,
-                        protocol_version,
-                    )?
+                    tokio::task::block_in_place(|| {
+                        make_collapsed_update(
+                            &ledger_state,
+                            cursor,
+                            entry.generation_mt_index,
+                            protocol_version,
+                        )
+                    })?
                 };
 
                 cursor = entry.generation_mt_index + 1;
@@ -294,7 +302,9 @@ where
             } else {
                 ensure_fresh(latest_height(storage).await?, snapshot_height, max_snapshot_age)?;
                 let _ledger_permit = ledger_query_limiter.acquire().await;
-                make_final_collapsed_update(&ledger_state, cursor, last_index, protocol_version)?
+                tokio::task::block_in_place(|| {
+                    make_final_collapsed_update(&ledger_state, cursor, last_index, protocol_version)
+                })?
             };
             yield DustGenerationsEvent::DustGenerationsProgress(DustGenerationsProgress {
                 highest_index: last_index,

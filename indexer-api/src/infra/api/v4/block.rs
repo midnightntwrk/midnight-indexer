@@ -192,22 +192,31 @@ where
         // panics inside storage-core rather than returning an error, so this check is what
         // turns a block beyond the chain-indexer's ledger_state_retention into a clean client
         // error.
-        domain::LedgerState::root_loadable(&ledger_state_key, protocol_version.ledger_version())
+        // Off the worker: the walk can wait on the read-only arena's lock, held by another walk
+        // for a whole ledger DB round trip.
+        tokio::task::block_in_place(|| {
+            domain::LedgerState::root_loadable(
+                &ledger_state_key,
+                protocol_version.ledger_version(),
+            )
             .map_err_into_server_error(|| "check ledger state availability")?
             .then_some(())
             .some_or_client_error(
                 || "ledger state for this block is no longer available, query a more recent block",
             )?;
 
-        let ledger_state =
-            domain::LedgerState::load(&ledger_state_key, protocol_version.ledger_version())
-                .map_err_into_server_error(|| "load ledger state")?;
+            let ledger_state =
+                domain::LedgerState::load(&ledger_state_key, protocol_version.ledger_version())
+                    .map_err_into_server_error(|| "load ledger state")?;
 
-        let zswap_state = ledger_state
-            .extract_contract_zswap_state(address)
-            .map_err_into_server_error(|| format!("extract zswap state for contract {address}"))?;
+            let zswap_state = ledger_state
+                .extract_contract_zswap_state(address)
+                .map_err_into_server_error(|| {
+                    format!("extract zswap state for contract {address}")
+                })?;
 
-        Ok(Some(zswap_state.hex_encode()))
+            Ok(Some(zswap_state.hex_encode()))
+        })
     }
 }
 

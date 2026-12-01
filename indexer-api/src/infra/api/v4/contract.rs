@@ -116,20 +116,25 @@ where
             .as_ref()
             .some_or_client_error(|| format!("contract {} has no state", self.raw_address))?;
 
-        // Guard the load: `load` hands back a lazy pointer without reading anything, so a node that
-        // is no longer in the ledger DB would panic inside storage-core on the first field read.
-        LedgerState::contract_state_loadable(state_key)
-            .map_err_into_server_error(|| format!("check contract state {state_key}"))?
-            .then_some(())
-            .some_or_server_error(|| {
-                format!("contract state {state_key} is no longer in the ledger DB")
-            })?;
+        // Off the worker: the check and the field read can wait on the read-only arena's lock,
+        // held by another walk for a whole ledger DB round trip.
+        let authority = tokio::task::block_in_place(|| {
+            // Guard the load: `load` hands back a lazy pointer without reading anything, so a node
+            // that is no longer in the ledger DB would panic inside storage-core on the first
+            // field read.
+            LedgerState::contract_state_loadable(state_key)
+                .map_err_into_server_error(|| format!("check contract state {state_key}"))?
+                .then_some(())
+                .some_or_server_error(|| {
+                    format!("contract state {state_key} is no longer in the ledger DB")
+                })?;
 
-        let authority = LedgerDbContractState::load(state_key)
-            .and_then(|contract_state| contract_state.maintenance_authority())
-            .map_err_into_server_error(|| {
-                format!("get maintenance authority of contract {}", self.raw_address)
-            })?;
+            LedgerDbContractState::load(state_key)
+                .and_then(|contract_state| contract_state.maintenance_authority())
+                .map_err_into_server_error(|| {
+                    format!("get maintenance authority of contract {}", self.raw_address)
+                })
+        })?;
 
         Ok(authority.into())
     }

@@ -138,7 +138,13 @@ where
             .at_least(height, &key, protocol_version)
             .await
             .map(|(ledger_state, protocol_version)| {
-                ledger_state.make_zswap_collapsed_update(start_index, end_index, protocol_version)
+                tokio::task::block_in_place(|| {
+                    ledger_state.make_zswap_collapsed_update(
+                        start_index,
+                        end_index,
+                        protocol_version,
+                    )
+                })
             })
             .map_err_into_server_error(|| "load ledger state")?
             .map_err(|error| match error {
@@ -419,11 +425,13 @@ where
             .at_least(height, &key, protocol_version)
             .await
             .map(|(ledger_state, protocol_version)| {
-                ledger_state.dust_commitments_collapsed_update(
-                    start_index,
-                    end_index,
-                    protocol_version,
-                )
+                tokio::task::block_in_place(|| {
+                    ledger_state.dust_commitments_collapsed_update(
+                        start_index,
+                        end_index,
+                        protocol_version,
+                    )
+                })
             })
             .map_err_into_server_error(|| "load ledger state")?
             .map_err(|error| match error {
@@ -464,11 +472,13 @@ where
             .at_least(height, &key, protocol_version)
             .await
             .map(|(ledger_state, protocol_version)| {
-                ledger_state.dust_generations_collapsed_update(
-                    start_index,
-                    end_index,
-                    protocol_version,
-                )
+                tokio::task::block_in_place(|| {
+                    ledger_state.dust_generations_collapsed_update(
+                        start_index,
+                        end_index,
+                        protocol_version,
+                    )
+                })
             })
             .map_err_into_server_error(|| "load ledger state")?
             .map_err(|error| match error {
@@ -1029,11 +1039,11 @@ where
             .await
             .map_err_into_server_error(|| "get highest ledger state")?
         {
-            Some((_, protocol_version, ledger_state_key)) => {
+            Some((_, protocol_version, ledger_state_key)) => tokio::task::block_in_place(|| {
                 crate::LedgerState::load(&ledger_state_key, protocol_version.ledger_version())
-                    .map_err_into_server_error(|| "load ledger state")?
-                    .bridge_receiving(address)
-            }
+                    .map(|ledger_state| ledger_state.bridge_receiving(address))
+            })
+            .map_err_into_server_error(|| "load ledger state")?,
             None => 0,
         };
 

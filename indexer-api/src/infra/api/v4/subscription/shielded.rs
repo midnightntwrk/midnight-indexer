@@ -372,17 +372,18 @@ where
             .map_err_into_server_error(|| "get highest ledger state")?
             .some_or_server_error(|| "no ledger state available")?;
 
-        let zswap_collapsed_update = ledger_state_cache
+        let (ledger_state, _) = ledger_state_cache
             .at_least(height, &key, protocol_version)
             .await
-            .map(|(ledger_state, _)| ledger_state)
-            .map_err_into_server_error(|| "load ledger state")?
-            .make_zswap_collapsed_update(
+            .map_err_into_server_error(|| "load ledger state")?;
+        let zswap_collapsed_update = tokio::task::block_in_place(|| {
+            ledger_state.make_zswap_collapsed_update(
                 index,
                 transaction.zswap_start_index - 1,
                 transaction.protocol_version,
             )
-            .map_err_into_server_error(|| "create zswap state Merkle tree collapsed update")?;
+        })
+        .map_err_into_server_error(|| "create zswap state Merkle tree collapsed update")?;
         Some(MerkleTreeCollapsedUpdate::from(zswap_collapsed_update))
     } else {
         None

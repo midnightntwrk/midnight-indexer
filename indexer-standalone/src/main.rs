@@ -137,15 +137,17 @@ fn run() -> anyhow::Result<()> {
     // API-driven ledger queries also keeps the indexing tasks scheduled under a query storm.
     let max_blocking_threads = max_blocking_threads.unwrap_or(DEFAULT_MAX_BLOCKING_THREADS);
 
-    // The ledger DB is SQLite pinned to a single connection — storage-core assumes a
-    // single writer, see `ledger_db::init` — so the default lands on one permit: walks already
-    // serialize on that connection and admitting more would only pin blocking threads waiting for
-    // it. Note this is the ledger DB's own pool, not the main storage pool, which is wider.
-    let ledger_db_max_connections = NonZeroUsize::new(ledger_db::MAX_CONNECTIONS as usize)
-        .expect("ledger DB pool holds at least one connection");
+    // API ledger walks go through the read-only ledger storage (`ledger_db::init_read_only`), so
+    // the default budgets against its pool, `read_max_connections`; the writer's single
+    // connection (`ledger_db::MAX_CONNECTIONS`) serves only the chain-indexer. The walks issue
+    // their DB calls one at a time on the read-only arena's lock, so the permits bound resident
+    // walks and their blocking threads, not DB parallelism.
+    let ledger_db_max_connections =
+        NonZeroUsize::new(ledger_db_config.read_max_connections as usize)
+            .context("ledger_db.read_max_connections must be at least 1")?;
 
-    // The contract state cache bounds its own arena loads against this same single-connection
-    // ledger DB, so the ledger bound budgets against it rather than alongside it.
+    // The contract state cache bounds its own arena loads against this same read-only pool, so
+    // the ledger bound budgets against it rather than alongside it.
     let contract_state_loads = api_config
         .contract_state_cache_config
         .max_concurrent_loads();

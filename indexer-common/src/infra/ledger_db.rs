@@ -150,8 +150,10 @@ fn default_read_cache_max_nodes() -> usize {
     100_000
 }
 
+/// 16 rather than the main pool's 8: the API's ledger walks are budgeted at half this pool less
+/// the contract state cache's loads (6 by default), and with 8 that floors at one walk at a time.
 fn default_read_max_connections() -> u32 {
-    8
+    16
 }
 
 #[derive(Debug, thiserror::Error)]
