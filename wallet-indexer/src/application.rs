@@ -100,9 +100,8 @@ pub async fn run(
         task::spawn(async move {
             // As wallet IDs are cycled (see comment of `active_wallet_ids`), we prevent concurrent
             // processing of the same wallet by using a semaphore of one (see below) per wallet ID.
-            // Within the process this is the only mutual exclusion between passes of one wallet
-            // (cloud replicas add a lock, see `index_wallet`), and `index_wallet` relies on no
-            // other pass moving the wallet's cursors (see `domain::storage::Storage`).
+            // This is the only mutual exclusion between passes of one wallet, and `index_wallet`
+            // relies on no other pass moving the wallet's cursors (see `domain::storage::Storage`).
             let worker_by_wallet_id = Arc::new(DashMap::new());
 
             active_wallet_ids(active_wallets_query_delay, active_wallets_ttl, &storage)

@@ -60,8 +60,8 @@ where
 {
 }
 
-/// Just needed as a type argument for `infra::api::export_schema` which should not depend on any
-/// features like "cloud" and hence types like `infra::postgres::PostgresStorage` cannot be used.
+/// Just needed as a type argument for `infra::api::export_schema`, which should not depend on a
+/// concrete storage like `infra::storage::Storage`.
 /// Once traits with async functions are object safe, this can go away and be replaced with
 /// `Box<dyn Storage>` at the type level.
 #[derive(Clone, Default)]

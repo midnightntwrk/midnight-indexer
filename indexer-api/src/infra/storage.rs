@@ -38,8 +38,7 @@ use sqlx::QueryBuilder;
 
 type Db = sqlx::Sqlite;
 
-/// Unified storage implementation for PostgreSQL (cloud) and SQLite (standalone). Uses Cargo
-/// features to select the appropriate database backend at build time.
+/// Storage implementation on SQLite.
 #[derive(Clone)]
 pub struct Storage {
     cipher: ChaCha20Poly1305,

@@ -28,8 +28,7 @@ use sqlx::{
 };
 use std::{num::NonZeroUsize, time::Duration};
 
-/// Unified storage implementation for PostgreSQL (cloud) and SQLite (standalone). Uses Cargo
-/// features to select the appropriate database backend at build time.
+/// Storage implementation on SQLite.
 #[derive(Debug, Clone)]
 pub struct Storage {
     #[debug(skip)]
@@ -240,7 +239,7 @@ impl domain::storage::Storage for Storage {
 
                 // Housekeeping: if the shared writer is starved past busy_timeout, skip this
                 // wallet instead of failing the poll (which would take down the whole
-                // standalone process); the next poll retries.
+                // process); the next poll retries.
                 let result = sqlx::query(query)
                     .bind(id)
                     .bind(min_last_active)

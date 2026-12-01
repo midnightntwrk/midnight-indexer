@@ -494,7 +494,7 @@ impl LedgerState {
 
     /// Whether the root node of a previously persisted ledger state is still present in the
     /// ledger DB, i.e. the state is loadable and has not been garbage collected. Goes through
-    /// the ledger DB itself, which in standalone mode is separate from the main storage.
+    /// the ledger DB itself, which is separate from the main storage.
     pub fn root_loadable(
         key: &SerializedLedgerStateKey,
         ledger_version: LedgerVersion,

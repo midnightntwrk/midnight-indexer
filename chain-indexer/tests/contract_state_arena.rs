@@ -31,7 +31,7 @@
 //! ```text
 //! SPIKE_INDEXER_DB=/abs/path/indexer.sqlite \
 //! SPIKE_LEDGER_DB=/abs/path/ledger-db.sqlite \
-//! cargo nextest run -p chain-indexer --features standalone --run-ignored all \
+//! cargo nextest run -p chain-indexer --run-ignored all \
 //!     --no-capture -E 'binary(contract_state_arena)'
 //! ```
 //!

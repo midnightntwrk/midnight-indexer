@@ -21,8 +21,7 @@ use sqlx::types::chrono::{DateTime, Utc};
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 
-/// Unified storage implementation for PostgreSQL (cloud) and SQLite (standalone). Uses Cargo
-/// features to select the appropriate database backend at build time.
+/// Storage implementation on SQLite.
 #[derive(Debug, Clone)]
 pub struct Storage {
     pool: indexer_common::infra::pool::sqlite::SqlitePool,

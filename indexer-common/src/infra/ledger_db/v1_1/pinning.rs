@@ -387,7 +387,7 @@ pub(crate) fn pinned(key: &ArenaHash<DefaultHasher>) -> Option<bool> {
         .pinned(key)
 }
 
-// Keys per read while pinning: one bind each on SQLite, one array parameter on Postgres.
+// Keys per read while pinning, one bind each.
 const PIN_READ_SIZE: usize = BATCH_DELETE_SIZE;
 
 // Roots pinned per transaction: an interrupted pin loses at most one batch.

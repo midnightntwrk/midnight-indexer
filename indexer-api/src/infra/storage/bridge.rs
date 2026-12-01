@@ -253,8 +253,7 @@ impl BridgeStorage for Storage {
     ) -> Result<BridgePoolSummary, sqlx::Error> {
         let bound = at_block_height.map(|h| h as i64).unwrap_or(i64::MAX);
 
-        // Pull every relevant row; in practice volumes are low. Aggregate in app layer to avoid
-        // dialect-specific SUM/CASE differences between Postgres and SQLite.
+        // Pull every relevant row and aggregate in the app layer; in practice volumes are low.
         let rows: Vec<(BridgeEventVariant, Vec<u8>, Option<i32>)> = sqlx::query_as(indoc! {"
             SELECT bpe.variant, bpe.amount, bpe.count
             FROM protocol_bridge_events bpe

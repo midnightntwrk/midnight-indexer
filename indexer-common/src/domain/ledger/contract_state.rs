@@ -16,9 +16,9 @@
 //! Only ever deserialize in-memory states into [DefaultContractState]. Deserializing into
 //! [LedgerDbContractState] would allocate nodes into the *shared* ledger arena, and those spill to
 //! disk via storage-core's `flush_cache_evictions_to_db`, where only chain-indexer's `gc()` can
-//! reclaim them — and in cloud deployments indexer-api shares that same database. This is enforced
-//! by construction: [ContractState::deserialize] exists only for [DefaultContractState], and
-//! states from the ledger arena are obtained with [LedgerDbContractState::load] instead.
+//! reclaim them. This is enforced by construction: [ContractState::deserialize] exists only for
+//! [DefaultContractState], and states from the ledger arena are obtained with
+//! [LedgerDbContractState::load] instead.
 
 use crate::{
     domain::{

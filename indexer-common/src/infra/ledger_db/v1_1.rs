@@ -777,10 +777,6 @@ fn assert_batch_update_sets_root_counts(db: &mut LedgerDb) {
 
 /// `get_root_count` must return the stored count, not the number of matching rows: `key` is the
 /// primary key, so a row-count aggregate can only ever be 0 or 1.
-///
-/// Shared by the sqlite and postgres suites rather than written twice: `LedgerDb` is one type under
-/// both features - only its pool field is feature-gated - so the assertions need neither generics
-/// nor a macro. Only acquiring the pool differs, and that stays in each suite.
 #[cfg(test)]
 fn assert_get_root_count_reads_stored_count(db: &mut LedgerDb) {
     let key = arena_hash([0xaa; 32]);

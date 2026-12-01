@@ -171,7 +171,6 @@ fn base_query_builder<'a>(filter: &'a ContractEventFilter) -> sqlx::QueryBuilder
         .push_bind(filter.contract_address.as_ref());
 
     if !filter.variants.is_empty() {
-        // The variant column is a Postgres enum (cast to text to compare) and a SQLite TEXT.
         {
             query_builder.push(" AND ledger_events.variant IN (");
             let mut separated = query_builder.separated(", ");
@@ -210,7 +209,6 @@ fn base_query_builder<'a>(filter: &'a ContractEventFilter) -> sqlx::QueryBuilder
             .push_bind(&field_prefix.field_name)
             .push(format!(" AND substr({alias}.field_value, 1, "));
 
-        // Postgres substr takes an int4 length; SQLite an integer.
         query_builder.push_bind(field_prefix.prefix.len() as i64);
 
         query_builder

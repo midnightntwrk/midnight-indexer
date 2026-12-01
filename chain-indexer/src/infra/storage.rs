@@ -38,8 +38,7 @@ use std::{num::NonZeroUsize, time::SystemTime};
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 
-/// Unified storage implementation for PostgreSQL (cloud) and SQLite (standalone). Uses Cargo
-/// features to select the appropriate database backend at build time.
+/// Storage implementation on SQLite.
 #[derive(Debug, Clone)]
 pub struct Storage {
     pool: indexer_common::infra::pool::sqlite::SqlitePool,
@@ -636,8 +635,8 @@ async fn save_system_transaction(
     .await
 }
 
-/// Rows per contract state translation insert: three binds each, within the bind limits of SQLite
-/// (32,766) and Postgres (65,535).
+/// Rows per contract state translation insert: three binds each, within SQLite's bind limit
+/// (32,766).
 const CONTRACT_STATE_TRANSLATION_CHUNK: usize = 1_000;
 
 /// Save the given contract state translations against the block `block_id`, `chunk_size` rows per
@@ -902,7 +901,7 @@ async fn save_ledger_events(
     );
     qb.push(" RETURNING id");
 
-    // SQLite + Postgres both return RETURNING rows in the order the rows
+    // SQLite returns RETURNING rows in the order the rows
     // were inserted (the multi-row INSERT is one statement so row order is
     // deterministic), so we can zip ids back onto ledger_events by index.
     let inserted_ids = qb.build_query_as::<(i64,)>().fetch_all(&mut **tx).await?;

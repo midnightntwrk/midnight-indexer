@@ -227,8 +227,8 @@ impl DustGenerationsStorage for Storage {
 
         try_stream! {
             loop {
-                // Filter by indexed `variant` (Postgres LEDGER_EVENT_VARIANT
-                // enum, SQLite TEXT-with-CHECK). Join `dust_generation_info`
+                // Filter by indexed `variant` (TEXT-with-CHECK). Join
+                // `dust_generation_info`
                 // via `night_utxo_hash`, which is stored inside the
                 // attributes as a hex string (ByteVec uses
                 // #[serde(with = "const_hex")] which serialises with a `0x`
@@ -236,7 +236,7 @@ impl DustGenerationsStorage for Storage {
                 // global) so any malformed input fails loudly at decode
                 // time rather than being silently rewritten. The indexed
                 // BYTEA/BLOB equality predicate on dgi then fires. The full
-                // attributes blob (JSONB on Postgres, TEXT on SQLite) is
+                // attributes blob (TEXT) is
                 // also returned so the caller can deserialise
                 // `LedgerEventAttributes::DustGenerationDtimeUpdate` to
                 // recover the tree_insertion_path (and dtime) without

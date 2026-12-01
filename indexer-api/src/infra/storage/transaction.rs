@@ -372,8 +372,8 @@ impl TransactionStorage for Storage {
     ) -> Result<Option<u64>, sqlx::Error> {
         // Highest transaction id across both link columns for the owner. Each
         // inner MAX is a top-1 reverse probe of unshielded_utxos(owner, <link>);
-        // aggregate MAX ignores NULLs (unspent rows, absent owner) in both
-        // Postgres and SQLite, so no IS NOT NULL guards are needed.
+        // aggregate MAX ignores NULLs (unspent rows, absent owner), so no
+        // IS NOT NULL guards are needed.
         let query = indoc! {"
             SELECT MAX(tx_id) FROM (
                 SELECT MAX(creating_transaction_id) AS tx_id

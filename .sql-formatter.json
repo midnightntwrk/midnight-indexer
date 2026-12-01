@@ -1,4 +1,4 @@
 {
-  "language": "postgresql",
+  "language": "sqlite",
   "linesBetweenQueries": 0
 }

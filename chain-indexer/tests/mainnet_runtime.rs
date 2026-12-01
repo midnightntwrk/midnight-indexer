@@ -205,7 +205,7 @@ fn config(url: &str) -> Config {
 /// 1.0 runtime ("unsupported protocol version 1000000" on v4.0.x).
 ///
 /// Requires network access, hence ignored by default; run explicitly:
-/// `cargo nextest run -p chain-indexer --features cloud --run-ignored all -E
+/// `cargo nextest run -p chain-indexer --run-ignored all -E
 /// 'test(test_mainnet_runtime_upgrade_boundary)'`
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires network access to the public mainnet RPC"]

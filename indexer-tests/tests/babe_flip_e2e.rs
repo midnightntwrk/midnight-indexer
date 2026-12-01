@@ -22,8 +22,8 @@
 //! build of `indexer-standalone`:
 //!
 //! ```text
-//! cargo build --release -p indexer-standalone --features standalone
-//! cargo nextest run -p indexer-tests --features standalone --run-ignored all babe_flip
+//! cargo build --release -p indexer-standalone
+//! cargo nextest run -p indexer-tests --run-ignored all babe_flip
 //! ```
 
 use anyhow::{Context, bail};
@@ -534,8 +534,7 @@ mod indexer {
             .spawn()
             .with_context(|| {
                 format!(
-                    "spawn {binary}; build it with `cargo build --release -p indexer-standalone \
-                     --features standalone`"
+                    "spawn {binary}; build it with `cargo build --release -p indexer-standalone`"
                 )
             })
     }

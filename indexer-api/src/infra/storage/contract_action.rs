@@ -318,7 +318,6 @@ impl ContractActionStorage for Storage {
         query_builder.push_bind(address.as_ref());
 
         if let Some(variant) = variant {
-            // The variant column is a Postgres enum (cast to text to compare) and a SQLite TEXT.
             query_builder.push(" AND variant = ").push_bind(variant);
         }
 
