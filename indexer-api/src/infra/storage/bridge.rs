@@ -31,8 +31,6 @@ use indexer_common::{
 use indoc::indoc;
 use sqlx::{QueryBuilder, Row};
 
-#[cfg(feature = "cloud")]
-type Db = sqlx::Postgres;
 #[cfg(feature = "standalone")]
 type Db = sqlx::Sqlite;
 

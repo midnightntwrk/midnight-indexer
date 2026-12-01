@@ -290,24 +290,6 @@ impl SpoStorage for Storage {
             };
             let s_hex_like = format!("%{s_hex}%");
 
-            #[cfg(feature = "cloud")]
-            let query = indoc! {"
-                SELECT s.pool_id AS pool_id_hex,
-                       'UNKNOWN' AS validator_class,
-                       si.sidechain_pubkey AS sidechain_pubkey_hex,
-                       si.aura_pubkey AS aura_pubkey_hex,
-                       pm.name, pm.ticker, pm.homepage_url, pm.url AS logo_url
-                FROM spo_stake_snapshot s
-                LEFT JOIN spo_identity si ON si.pool_id = s.pool_id
-                LEFT JOIN pool_metadata_cache pm ON pm.pool_id = s.pool_id
-                WHERE (
-                        pm.name ILIKE $3 OR pm.ticker ILIKE $3 OR pm.homepage_url ILIKE $3 OR s.pool_id ILIKE $4
-                     OR si.sidechain_pubkey ILIKE $4 OR si.aura_pubkey ILIKE $4 OR si.mainchain_pubkey ILIKE $4
-                  )
-                ORDER BY COALESCE(si.mainchain_pubkey, s.pool_id)
-                LIMIT $1 OFFSET $2
-            "};
-
             #[cfg(feature = "standalone")]
             let query = indoc! {"
                 SELECT s.pool_id AS pool_id_hex,
@@ -588,38 +570,6 @@ impl SpoStorage for Storage {
 
     #[trace]
     async fn get_current_epoch_info(&self) -> Result<Option<EpochInfo>, sqlx::Error> {
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            WITH last AS (
-                SELECT
-                    epoch_no,
-                    EXTRACT(EPOCH FROM starts_at)::BIGINT AS starts_s,
-                    EXTRACT(EPOCH FROM ends_at)::BIGINT AS ends_s,
-                    EXTRACT(EPOCH FROM (ends_at - starts_at))::BIGINT AS dur_s,
-                    EXTRACT(EPOCH FROM NOW())::BIGINT AS now_s
-                FROM epochs
-                ORDER BY epoch_no DESC
-                LIMIT 1
-            ), calc AS (
-                SELECT
-                    epoch_no, starts_s, ends_s, dur_s, now_s,
-                    CASE WHEN ends_s > now_s THEN 0
-                         WHEN dur_s <= 0 THEN 0
-                         ELSE ((now_s - ends_s) / dur_s)::BIGINT + 1 END AS n
-                FROM last
-            ), synth AS (
-                SELECT
-                    (epoch_no + n) AS epoch_no,
-                    dur_s AS duration_seconds,
-                    CASE WHEN dur_s <= 0 THEN 0
-                         WHEN n = 0 THEN LEAST(GREATEST(now_s - starts_s, 0), dur_s)
-                         ELSE LEAST(GREATEST(now_s - (ends_s + (n - 1) * dur_s), 0), dur_s)
-                    END AS elapsed_seconds
-                FROM calc
-            )
-            SELECT epoch_no, duration_seconds, elapsed_seconds FROM synth
-        "};
-
         #[cfg(feature = "standalone")]
         let query = indoc! {"
             WITH last AS (
@@ -666,17 +616,6 @@ impl SpoStorage for Storage {
 
     #[trace]
     async fn get_epoch_utilization(&self, epoch: i64) -> Result<Option<f64>, sqlx::Error> {
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            SELECT COALESCE(
-                CASE WHEN SUM(expected_blocks) > 0
-                     THEN SUM(produced_blocks)::DOUBLE PRECISION / SUM(expected_blocks)
-                     ELSE 0.0 END,
-                0.0) AS utilization
-            FROM spo_epoch_performance
-            WHERE epoch_no = $1
-        "};
-
         #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT COALESCE(
@@ -761,58 +700,6 @@ impl SpoStorage for Storage {
         let start = from_epoch.min(to_epoch);
         let end = to_epoch.max(from_epoch);
 
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            WITH rng AS (
-                SELECT generate_series($1::BIGINT, $2::BIGINT) AS epoch_no
-            ),
-            cur AS (
-                SELECT s.pool_id
-                FROM spo_stake_snapshot s
-            ),
-            union_firsts AS (
-                SELECT si.pool_id AS pool_id, MIN(sh.epoch_no)::BIGINT AS first_seen_epoch
-                FROM spo_history sh
-                LEFT JOIN spo_identity si ON si.spo_sk = sh.spo_sk
-                WHERE si.pool_id IS NOT NULL
-                GROUP BY si.pool_id
-                UNION ALL
-                SELECT si.pool_id AS pool_id, MIN(cm.epoch_no)::BIGINT AS first_seen_epoch
-                FROM committee_membership cm
-                LEFT JOIN spo_identity si ON si.sidechain_pubkey = cm.sidechain_pubkey
-                WHERE si.pool_id IS NOT NULL
-                GROUP BY si.pool_id
-                UNION ALL
-                SELECT si.pool_id AS pool_id, MIN(sep.epoch_no)::BIGINT AS first_seen_epoch
-                FROM spo_epoch_performance sep
-                LEFT JOIN spo_identity si ON si.spo_sk = sep.spo_sk
-                WHERE si.pool_id IS NOT NULL
-                GROUP BY si.pool_id
-            ),
-            firsts0 AS (
-                SELECT pool_id, MIN(first_seen_epoch)::BIGINT AS first_seen_epoch
-                FROM union_firsts
-                GROUP BY pool_id
-            ),
-            firsts_cur AS (
-                SELECT c.pool_id,
-                       COALESCE(f0.first_seen_epoch, $2::BIGINT) AS first_seen_epoch
-                FROM cur c
-                LEFT JOIN firsts0 f0 ON f0.pool_id = c.pool_id
-            ),
-            agg AS (
-                SELECT r.epoch_no,
-                       COUNT(*) FILTER (WHERE fc.first_seen_epoch <= r.epoch_no) AS total_registered,
-                       COUNT(*) FILTER (WHERE fc.first_seen_epoch = r.epoch_no) AS newly_registered
-                FROM rng r
-                CROSS JOIN firsts_cur fc
-                GROUP BY r.epoch_no
-            )
-            SELECT epoch_no, total_registered, newly_registered
-            FROM agg
-            ORDER BY epoch_no
-        "};
-
         #[cfg(feature = "standalone")]
         let query = indoc! {"
             WITH RECURSIVE rng(epoch_no) AS (
@@ -895,52 +782,6 @@ impl SpoStorage for Storage {
     ) -> Result<Vec<RegisteredStat>, sqlx::Error> {
         let start = from_epoch.min(to_epoch);
         let end = to_epoch.max(from_epoch);
-
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            WITH rng AS (
-                SELECT generate_series($1::BIGINT, $2::BIGINT) AS epoch_no
-            ),
-            hist_valid AS (
-                SELECT sh.epoch_no,
-                       COUNT(DISTINCT si.pool_id) AS cnt
-                FROM spo_history sh
-                LEFT JOIN spo_identity si ON si.spo_sk = sh.spo_sk
-                WHERE sh.status IN ('VALID','Valid')
-                  AND sh.epoch_no BETWEEN $1::BIGINT AND $2::BIGINT
-                  AND si.pool_id IS NOT NULL
-                GROUP BY sh.epoch_no
-            ),
-            hist_invalid AS (
-                SELECT sh.epoch_no,
-                       COUNT(DISTINCT si.pool_id) AS cnt
-                FROM spo_history sh
-                LEFT JOIN spo_identity si ON si.spo_sk = sh.spo_sk
-                WHERE sh.status IN ('INVALID','Invalid')
-                  AND sh.epoch_no BETWEEN $1::BIGINT AND $2::BIGINT
-                  AND si.pool_id IS NOT NULL
-                GROUP BY sh.epoch_no
-            ),
-            fed AS (
-                SELECT c.epoch_no,
-                       COUNT(DISTINCT c.sidechain_pubkey) FILTER (WHERE c.expected_slots > 0) AS federated_valid_count,
-                       0::BIGINT AS federated_invalid_count
-                FROM committee_membership c
-                WHERE c.epoch_no BETWEEN $1::BIGINT AND $2::BIGINT
-                GROUP BY c.epoch_no
-            )
-            SELECT r.epoch_no,
-                   COALESCE(f.federated_valid_count, 0) AS federated_valid_count,
-                   COALESCE(f.federated_invalid_count, 0) AS federated_invalid_count,
-                   COALESCE(hv.cnt, 0) AS registered_valid_count,
-                   COALESCE(hi.cnt, 0) AS registered_invalid_count,
-                   COALESCE(hv.cnt, 0)::DOUBLE PRECISION AS dparam
-            FROM rng r
-            LEFT JOIN hist_valid hv ON hv.epoch_no = r.epoch_no
-            LEFT JOIN hist_invalid hi ON hi.epoch_no = r.epoch_no
-            LEFT JOIN fed f ON f.epoch_no = r.epoch_no
-            ORDER BY r.epoch_no
-        "};
 
         #[cfg(feature = "standalone")]
         let query = indoc! {"
@@ -1132,27 +973,6 @@ impl SpoStorage for Storage {
 
         // Build the main query.
         let base_select = if search.is_some() {
-            #[cfg(feature = "cloud")]
-            {
-                indoc! {"
-                    SELECT
-                        pm.pool_id AS pool_id_hex,
-                        pm.name, pm.ticker, pm.homepage_url, pm.url AS logo_url,
-                        CAST(s.live_stake AS TEXT), CAST(s.active_stake AS TEXT), s.live_delegators, s.live_saturation,
-                        CAST(s.declared_pledge AS TEXT), CAST(s.live_pledge AS TEXT)
-                    FROM spo_stake_snapshot s
-                    JOIN pool_metadata_cache pm ON pm.pool_id = s.pool_id
-                    WHERE (
-                        pm.name ILIKE $3
-                        OR pm.ticker ILIKE $3
-                        OR pm.homepage_url ILIKE $3
-                        OR pm.pool_id ILIKE $4
-                    )
-                    ORDER BY COALESCE(s.live_stake, 0) DESC, pm.pool_id
-                    LIMIT $1 OFFSET $2
-                "}
-            }
-
             #[cfg(feature = "standalone")]
             {
                 indoc! {"

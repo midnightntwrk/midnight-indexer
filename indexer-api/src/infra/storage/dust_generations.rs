@@ -241,36 +241,6 @@ impl DustGenerationsStorage for Storage {
                 // `LedgerEventAttributes::DustGenerationDtimeUpdate` to
                 // recover the tree_insertion_path (and dtime) without
                 // further SQL extraction.
-                #[cfg(feature = "cloud")]
-                let query = indoc! {"
-                    SELECT
-                        le.id AS ledger_event_id,
-                        dgi.generation_index AS generation_mt_index,
-                        dgi.owner,
-                        dgi.night_utxo_hash,
-                        le.attributes,
-                        le.transaction_id,
-                        t.hash AS transaction_hash
-                    FROM ledger_events le
-                    JOIN transactions t ON t.id = le.transaction_id
-                    JOIN dust_generation_info dgi
-                      ON dgi.night_utxo_hash = decode(
-                           regexp_replace(
-                               le.attributes -> 'DustGenerationDtimeUpdate'
-                                             -> 'generation_info'
-                                            ->> 'night_utxo_hash',
-                               '^0x', ''),
-                           'hex')
-                    WHERE le.variant = 'DustGenerationDtimeUpdate'
-                    AND t.block_id > $1
-                    AND t.block_id <= $5
-                    AND dgi.owner = $2
-                    AND dgi.dust_epoch = $6
-                    AND le.id > $3
-                    ORDER BY le.id
-                    LIMIT $4
-                "};
-
                 #[cfg(feature = "standalone")]
                 let query = indoc! {"
                     WITH dtime_events AS (

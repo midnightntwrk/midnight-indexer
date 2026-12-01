@@ -123,11 +123,6 @@ impl WalletStorage for Storage {
         };
         let result = update().await;
 
-        #[cfg(feature = "cloud")]
-        let result = result.or_else(|error| {
-            indexer_common::infra::sqlx::postgres::ignore_deadlock_detected(error, || ())
-        });
-
         // Like the deadlock above, a writer busy past busy_timeout does not fail the request. But
         // the keep-alive is retried a minute apart until it lands rather than skipped: the next
         // one is a whole keep_wallet_alive_interval away, and skipping two would let the session

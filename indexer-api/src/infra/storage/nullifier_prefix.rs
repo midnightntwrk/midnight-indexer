@@ -22,11 +22,7 @@ use crate::{
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 use futures::TryStreamExt;
 use indexer_common::infra::migrations;
-#[cfg(feature = "cloud")]
-use indexer_common::testing::POSTGRES_IMAGE_TAG;
 use indoc::indoc;
-#[cfg(feature = "cloud")]
-use sqlx::Postgres as Db;
 #[cfg(feature = "standalone")]
 use sqlx::Sqlite as Db;
 use std::num::NonZeroU32;
@@ -46,48 +42,6 @@ async fn storage() -> (impl Sized, Storage) {
     insert_spends(&pool).await;
     let storage = Storage::new(ChaCha20Poly1305::new(&[0; 32].into()), pool);
     (dir, storage)
-}
-
-#[cfg(feature = "cloud")]
-async fn storage() -> (impl Sized, Storage) {
-    use indexer_common::infra::pool::postgres::{self, PostgresPool};
-    use sqlx::postgres::PgSslMode;
-    use std::time::Duration;
-    use testcontainers::{ImageExt, runners::AsyncRunner};
-    use testcontainers_modules::postgres::Postgres;
-
-    let container = Postgres::default()
-        .with_tag(POSTGRES_IMAGE_TAG)
-        .start()
-        .await
-        .expect("start Postgres");
-    let pool = PostgresPool::new(postgres::Config {
-        host: container
-            .get_host()
-            .await
-            .expect("Postgres host")
-            .to_string(),
-        port: container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("Postgres port"),
-        dbname: "postgres".into(),
-        user: "postgres".into(),
-        password: "postgres".into(),
-        sslmode: PgSslMode::Prefer,
-        max_connections: 2,
-        idle_timeout: Duration::from_secs(60),
-        max_lifetime: Duration::from_secs(300),
-        test_before_acquire: true,
-    })
-    .await
-    .expect("create pool");
-    migrations::postgres::run(&pool)
-        .await
-        .expect("run migrations");
-    insert_spends(&pool).await;
-    let storage = Storage::new(ChaCha20Poly1305::new(&[0; 32].into()), pool);
-    (container, storage)
 }
 
 // Nullifiers are deliberately not inserted in lexicographic order: pagination uses row IDs.

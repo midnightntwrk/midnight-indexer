@@ -36,8 +36,6 @@ use crate::domain;
 use chacha20poly1305::ChaCha20Poly1305;
 use sqlx::QueryBuilder;
 
-#[cfg(feature = "cloud")]
-type Db = sqlx::Postgres;
 #[cfg(feature = "standalone")]
 type Db = sqlx::Sqlite;
 
@@ -47,22 +45,11 @@ type Db = sqlx::Sqlite;
 pub struct Storage {
     cipher: ChaCha20Poly1305,
 
-    #[cfg(feature = "cloud")]
-    pool: indexer_common::infra::pool::postgres::PostgresPool,
-
     #[cfg(feature = "standalone")]
     pool: indexer_common::infra::pool::sqlite::SqlitePool,
 }
 
 impl Storage {
-    #[cfg(feature = "cloud")]
-    pub fn new(
-        cipher: ChaCha20Poly1305,
-        pool: indexer_common::infra::pool::postgres::PostgresPool,
-    ) -> Self {
-        Self { cipher, pool }
-    }
-
     #[cfg(feature = "standalone")]
     pub fn new(
         cipher: ChaCha20Poly1305,
