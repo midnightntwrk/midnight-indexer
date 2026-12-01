@@ -15,17 +15,9 @@ use crate::domain::{
     Epoch, PoolMetadata, SPO, SPOEpochPerformance, SPOHistory, ValidatorMembership,
 };
 
-#[cfg(feature = "cloud")]
-/// Sqlx transaction for Postgres.
-pub type SqlxTransaction = sqlx::Transaction<'static, sqlx::Postgres>;
-
 #[cfg(feature = "standalone")]
 /// Sqlx transaction for Sqlite.
 pub type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
-
-#[cfg(not(any(feature = "cloud", feature = "standalone")))]
-/// Default to Postgres when no feature is explicitly enabled (workspace builds).
-pub type SqlxTransaction = sqlx::Transaction<'static, sqlx::Postgres>;
 
 /// Storage abstraction.
 #[trait_variant::make(Send)]

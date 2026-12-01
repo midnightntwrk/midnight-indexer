@@ -18,10 +18,6 @@ use fastrace::trace;
 use indoc::indoc;
 use sqlx::types::chrono::{DateTime, Utc};
 
-#[cfg(feature = "cloud")]
-/// Sqlx transaction for Postgres.
-type SqlxTransaction = sqlx::Transaction<'static, sqlx::Postgres>;
-
 #[cfg(feature = "standalone")]
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
@@ -30,19 +26,11 @@ type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 /// features to select the appropriate database backend at build time.
 #[derive(Debug, Clone)]
 pub struct Storage {
-    #[cfg(feature = "cloud")]
-    pool: indexer_common::infra::pool::postgres::PostgresPool,
-
     #[cfg(feature = "standalone")]
     pool: indexer_common::infra::pool::sqlite::SqlitePool,
 }
 
 impl Storage {
-    #[cfg(feature = "cloud")]
-    pub fn new(pool: indexer_common::infra::pool::postgres::PostgresPool) -> Self {
-        Self { pool }
-    }
-
     #[cfg(feature = "standalone")]
     pub fn new(pool: indexer_common::infra::pool::sqlite::SqlitePool) -> Self {
         Self { pool }
@@ -496,8 +484,6 @@ mod tests {
         infra::storage::{SqlxTransaction, Storage as StorageImpl},
     };
     use anyhow::Context;
-    #[cfg(feature = "cloud")]
-    use indexer_common::testing::POSTGRES_IMAGE_TAG;
 
     const POOL_ID: &str = "pool";
     const MAINCHAIN_PUBKEY: &str = "mainchain";
@@ -690,58 +676,6 @@ mod tests {
             .fetch_all(&mut **tx)
             .await?;
         Ok(history)
-    }
-
-    /// Storage with migrations applied and the test pool's metadata saved. The guard keeps the
-    /// database alive.
-    #[cfg(feature = "cloud")]
-    async fn storage() -> anyhow::Result<(
-        StorageImpl,
-        testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
-    )> {
-        use indexer_common::infra::{
-            migrations,
-            pool::{self, postgres::PostgresPool},
-        };
-        use sqlx::postgres::PgSslMode;
-        use std::time::Duration;
-        use testcontainers::{ImageExt, runners::AsyncRunner};
-        use testcontainers_modules::postgres::Postgres;
-
-        let container = Postgres::default()
-            .with_db_name("indexer")
-            .with_user("indexer")
-            .with_password(env!("APP__INFRA__STORAGE__PASSWORD"))
-            .with_tag(POSTGRES_IMAGE_TAG)
-            .start()
-            .await
-            .context("start Postgres container")?;
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .context("get Postgres port")?;
-
-        let config = pool::postgres::Config {
-            host: "localhost".to_string(),
-            port,
-            dbname: "indexer".to_string(),
-            user: "indexer".to_string(),
-            password: env!("APP__INFRA__STORAGE__PASSWORD").into(),
-            sslmode: PgSslMode::Prefer,
-            max_connections: 10,
-            idle_timeout: Duration::from_secs(60),
-            max_lifetime: Duration::from_secs(5 * 60),
-            test_before_acquire: true,
-        };
-        let pool = PostgresPool::new(config).await.context("create pool")?;
-        migrations::postgres::run(&pool)
-            .await
-            .context("run migrations")?;
-
-        let storage = StorageImpl::new(pool);
-        save_pool(&storage).await?;
-
-        Ok((storage, container))
     }
 
     /// Storage with migrations applied and the test pool's metadata saved. The guard keeps the
