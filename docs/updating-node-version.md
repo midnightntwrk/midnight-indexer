@@ -121,9 +121,9 @@ Delete `.node/<old-version>/` once it is off `NODE_VERSIONS`.
 ### 6. Verify
 
 ```bash
-just all-all
+just all
 just run-node                          # latest NODE_VERSIONS line
-cargo test -p indexer-tests native_e2e
+cargo test -p indexer-tests --test native_e2e
 ```
 
 If a test hardcodes the old version (a version string, block hash, or count),
@@ -134,7 +134,7 @@ moved before: `rg '0\.22\.0|<old-version>'`.
 
 - [ ] `NODE_VERSIONS` updated
 - [ ] `.node/<version>/{metadata.scale,chain/}` present
-- [ ] `just all-all` green
+- [ ] `just all` green
 - [ ] no references to a removed version (`rg <old-version>`)
 
 A **runtime the tree does not already decode** also needs:
@@ -168,7 +168,7 @@ bump - see [Upgrading the ledger](./upgrading-ledger.md).
 - **Stale inline test data** - green locally if you skip tests, red in CI.
 - **Partial search** - `rg <old-version>` catches every occurrence; eyeballing
   misses some.
-- **No live node** - `just all-all` alone won't surface wire-format mismatches.
+- **No live node** - `just all` alone won't surface wire-format mismatches.
 
 ## CI considerations
 
