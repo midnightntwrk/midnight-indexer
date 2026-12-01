@@ -117,7 +117,7 @@ jobs:
       fail-fast: false
       matrix:
         image:
-          - name: indexer-standalone
+          - name: midnight-indexer
             description: Midnight Indexer
         # Each (image, arch) is an independent parallel job publishing an arch-suffixed tag, built
         # natively on a runner of that arch. The amd64 build cache uses an unsuffixed tag.
@@ -309,7 +309,7 @@ jobs:
       fail-fast: false
       matrix:
         image:
-          - name: indexer-standalone
+          - name: midnight-indexer
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

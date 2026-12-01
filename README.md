@@ -76,7 +76,7 @@ To run the Midnight Indexer Docker images are provided under the [`midnightntwrk
 
 ### Standalone Mode
 
-The standalone Indexer combines the Chain Indexer, Indexer API, Wallet Indexer and SPO Indexer components in a single executable alongside an in-process SQLite database. Therefore the only Docker image to be run is [`indexer-standalone`](https://hub.docker.com/r/midnightntwrk/indexer-standalone).
+The standalone Indexer combines the Chain Indexer, Indexer API, Wallet Indexer and SPO Indexer components in a single executable alongside an in-process SQLite database. Therefore the only Docker image to be run is [`midnight-indexer`](https://hub.docker.com/r/midnightntwrk/midnight-indexer).
 
 By default it connects to a local Midnight Node at `ws://localhost:9944` and exposes its GraphQL API at `0.0.0.0:8088`. All configuration has defaults except for the secret used to encrypt stored sensitive data which must be provided via the `APP__INFRA__SECRET` environment variable as valid hex-encoded 32 bytes.
 

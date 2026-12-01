@@ -1828,7 +1828,7 @@ fn start_indexer(dir: &Path, node_rpc_port: u16, api_port: u16) -> anyhow::Resul
     Command::new(&binary)
         .env(
             "RUST_LOG",
-            "indexer_standalone=info,chain_indexer=info,indexer_api=info,error",
+            "midnight_indexer=info,chain_indexer=info,indexer_api=info,error",
         )
         .env(
             "CONFIG_FILE",
