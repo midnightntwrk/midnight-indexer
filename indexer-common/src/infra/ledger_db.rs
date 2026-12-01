@@ -35,6 +35,15 @@ pub async fn init(config: Config) -> Result<(), Error> {
     // a different connection whose WAL snapshot predates the writer, breaking
     // the invariant and producing "roots counts can't be negative" panics.
     //
+    // Checked 2026-10-11, and again 2026-12-01 after batched ledger DB writes and contract state
+    // pinning, with `writer_pool_with_two_connections_workload` (an ignored test in
+    // `domain/ledger/ledger_state.rs`): 1,000 blocks of persist / unpersist / repair on a
+    // two-connection writer pool did not reproduce. Every `LedgerDb` call commits before it
+    // returns and its reads run as autocommit statements, which take a fresh snapshot, so no read
+    // sees a stale one. The same workload fails at once with the old `count(1)` root-count read,
+    // the likelier cause of those panics. The pin stays: a single writer is storage-core's stated
+    // contract, and the reproducer only covers this call pattern.
+    //
     // `synchronous_full`: chain-indexer commits the ledger state BEFORE the block row in the
     // main DB and the resume path relies on the on-disk ledger DB being at least as new as
     // the main DB. With NORMAL both files fsync independently at checkpoints, so a power

@@ -4446,6 +4446,72 @@ mod root_count_repair_tests {
         Ok((pool.clone(), Storage::new(16, LedgerDb::new(pool))))
     }
 
+    /// Reproducer for the single-connection pin on the ledger DB's writer pool
+    /// (`ledger_db::MAX_CONNECTIONS`): the persist / unpersist / repair workload of a retention
+    /// window, on a file-backed writer pool of two connections, where storage-core's
+    /// read-then-write of root counts can be routed to different connections. Ignored: run by hand
+    /// with `--run-ignored only`; the outcome is recorded at `ledger_db::init`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "reproducer for the writer-pool pin, run by hand"]
+    async fn writer_pool_with_two_connections_workload() -> Result<(), Box<dyn StdError>> {
+        use crate::infra::{migrations, pool::sqlite};
+
+        const ROUNDS: u32 = 1_000;
+        const WINDOW: u32 = 5;
+
+        let temp_dir = tempfile::tempdir().context("create tempdir")?;
+        let cnn_url = temp_dir
+            .path()
+            .join("ledger-db.sqlite")
+            .display()
+            .to_string();
+        let pool = SqlitePool::new(sqlite::Config {
+            max_connections: 2,
+            synchronous_full: true,
+            ..sqlite::Config::with_url(cnn_url)
+        })
+        .await?;
+        migrations::sqlite::run_for_ledger_db(&pool).await?;
+        let storage = Storage::new(16, LedgerDb::new(pool.clone()));
+
+        // One root every block references, as consecutive identical ledger states do, so the same
+        // key's count goes up and down; plus one fresh root per block.
+        let mut shared = storage.alloc(u32::MAX);
+        let mut window = Vec::new();
+        for round in 0..ROUNDS {
+            let mut fresh = storage.alloc(round);
+            fresh.persist();
+            shared.persist();
+            window.push(fresh);
+
+            if window.len() > WINDOW as usize {
+                let expired = window.remove(0);
+                expired.unpersist();
+                shared.unpersist();
+            }
+            storage.with_backend(|backend| backend.flush_all_changes_to_db());
+
+            if round % 100 == 99 {
+                let wanted = window
+                    .iter()
+                    .map(|root| (root.hash(), 1))
+                    .chain([(shared.hash(), WINDOW)])
+                    .collect::<BTreeMap<_, _>>();
+                raise_root_counts(&storage, &wanted);
+            }
+        }
+
+        assert_eq!(
+            stored_root_count(&pool, &shared.hash()).await?,
+            Some(WINDOW.into())
+        );
+        for root in &window {
+            assert_eq!(stored_root_count(&pool, &root.hash()).await?, Some(1));
+        }
+
+        Ok(())
+    }
+
     /// A healthy root on disk: allocated, persisted once, flushed.
     fn persisted_root(storage: &Storage<LedgerDb>, value: u32) -> Sp<u32, LedgerDb> {
         let mut root = storage.alloc(value);
