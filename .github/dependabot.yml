@@ -38,7 +38,6 @@ updates:
     # Each component keeps its Dockerfile in its own directory; "/" alone matches none of them.
     directories:
       - "/indexer-standalone"
-      - "/indexer-tests"
       - "/qa/tests/utils/compact"
     schedule:
       interval: "weekly"
