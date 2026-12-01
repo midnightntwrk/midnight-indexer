@@ -1404,7 +1404,8 @@ where
     Ok(data)
 }
 
-fn viewing_key(network_id: &NetworkId) -> &'static str {
+/// The viewing key of the e2e wallet on the given network.
+pub fn viewing_key(network_id: &NetworkId) -> &'static str {
     match network_id.as_ref() {
         "undeployed" => {
             "mn_shield-esk_undeployed1dlyj7u8juj68fd4psnkqhjxh32sec0q480vzswg8kd485e2kljcs9ete5h"

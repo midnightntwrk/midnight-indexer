@@ -133,18 +133,83 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(feature = "standalone")]
 #[tokio::test]
 async fn main() -> anyhow::Result<()> {
+    /// Run a GraphQL operation against the API and return its `data`, failing on any error.
+    async fn graphql(
+        api_port: u16,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        let response = reqwest::Client::new()
+            .post(format!("http://localhost:{api_port}/api/v4/graphql"))
+            .json(&serde_json::json!({ "query": query, "variables": variables }))
+            .send()
+            .await
+            .context("send GraphQL request")?
+            .json::<serde_json::Value>()
+            .await
+            .context("read GraphQL response")?;
+        anyhow::ensure!(
+            response.get("errors").is_none(),
+            "GraphQL errors: {}",
+            response["errors"]
+        );
+        Ok(response["data"].clone())
+    }
+
     // Start node.
     let node_handle = start_node().await?;
     println!("Node started");
 
     // Start Indexer.
-    let (mut indexer_standalone, api_port, _temp_dir) =
-        start_indexer_standalone(&node_handle.node_url).context("start indexer_standalone")?;
+    let data_dir = tempfile::tempdir().context("cannot create tempdir")?;
+    let (mut indexer_standalone, api_port) =
+        start_indexer_standalone(&node_handle.node_url, data_dir.path())
+            .context("start indexer_standalone")?;
     println!("Indexer started");
 
     // Wait for indexer-api to become ready.
     wait_for_api_ready(api_port, API_READY_TIMEOUT).await?;
     println!("Indexer API ready");
+
+    // A wallet session only this run's database knows: a fresh database after the restart, e.g.
+    // replaying from genesis, would serve everything below but not this session.
+    let session_id = graphql(
+        api_port,
+        "mutation Connect($viewingKey: ViewingKey!) { connect(viewingKey: $viewingKey) }",
+        serde_json::json!({ "viewingKey": indexer_tests::e2e::viewing_key(&"undeployed".try_into().unwrap()) }),
+    )
+    .await
+    .context("connect a wallet")?["connect"]
+        .as_str()
+        .context("connect returned no session ID")?
+        .to_owned();
+
+    // Terminate Indexer, then start it again on the same data directory.
+    signal::kill(
+        Pid::from_raw(indexer_standalone.id() as i32),
+        Signal::SIGTERM,
+    )
+    .context("terminate Indexer")?;
+    indexer_standalone
+        .wait()
+        .context("wait for Indexer termination")?;
+    let (mut indexer_standalone, api_port) =
+        start_indexer_standalone(&node_handle.node_url, data_dir.path())
+            .context("start indexer_standalone again")?;
+    println!("Indexer started again");
+
+    // Wait for indexer-api to become ready again.
+    wait_for_api_ready(api_port, API_READY_TIMEOUT).await?;
+    println!("Indexer API ready again");
+
+    // The session from before the restart is still known, so the database is the same one.
+    graphql(
+        api_port,
+        "mutation Disconnect($sessionId: HexEncoded!) { disconnect(sessionId: $sessionId) }",
+        serde_json::json!({ "sessionId": session_id }),
+    )
+    .await
+    .context("disconnect the wallet connected before the restart")?;
 
     // Run the tests.
     let result = indexer_tests::e2e::run(
@@ -367,15 +432,10 @@ async fn start_indexer_api(postgres_port: u16, nats_url: &str) -> anyhow::Result
 }
 
 #[cfg(feature = "standalone")]
-fn start_indexer_standalone(node_url: &str) -> anyhow::Result<(Child, u16, TempDir)> {
+fn start_indexer_standalone(node_url: &str, data_dir: &Path) -> anyhow::Result<(Child, u16)> {
     let api_port = find_free_port()?;
-    let temp_dir = tempfile::tempdir().context("cannot create tempdir")?;
-    let sqlite_file = temp_dir.path().join("indexer.sqlite").display().to_string();
-    let sqlite_ledger_db_file = temp_dir
-        .path()
-        .join("ledger-db.sqlite")
-        .display()
-        .to_string();
+    let sqlite_file = data_dir.join("indexer.sqlite").display().to_string();
+    let sqlite_ledger_db_file = data_dir.join("ledger-db.sqlite").display().to_string();
 
     Command::new(format!("{}/debug/indexer-standalone", *TARGET_DIR))
         .env(
@@ -395,7 +455,7 @@ fn start_indexer_standalone(node_url: &str) -> anyhow::Result<(Child, u16, TempD
         .env("APP__TELEMETRY__TRACING__ENABLED", "true")
         .spawn()
         .context("spawn indexer-standalone process")
-        .map(|child| (child, api_port, temp_dir))
+        .map(|child| (child, api_port))
 }
 
 #[cfg(any(feature = "cloud", feature = "standalone"))]
