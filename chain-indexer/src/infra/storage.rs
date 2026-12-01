@@ -1812,7 +1812,7 @@ mod contract_event_correlation_tests {
     }
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod contract_state_translation_tests {
     use super::{testing::storage, *};
     use crate::domain::storage::Storage as _;
@@ -2036,7 +2036,7 @@ mod contract_state_translation_tests {
     }
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod system_parameters_tests {
     use super::testing::storage;
     use crate::domain::storage::Storage as _;
@@ -2058,7 +2058,7 @@ mod system_parameters_tests {
     }
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 pub(crate) mod testing {
     use super::Storage;
     use indexer_common::infra::{

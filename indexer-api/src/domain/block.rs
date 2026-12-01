@@ -34,10 +34,7 @@ pub struct Block {
 
     pub parent_hash: BlockHash,
 
-    #[cfg_attr(
-        feature = "standalone",
-        sqlx(try_from = "indexer_common::infra::sqlx::SqlxOption<&'a [u8]>")
-    )]
+    #[sqlx(try_from = "indexer_common::infra::sqlx::SqlxOption<&'a [u8]>")]
     pub author: Option<BlockAuthor>,
 
     #[sqlx(try_from = "i64")]

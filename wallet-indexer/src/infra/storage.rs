@@ -305,7 +305,7 @@ pub struct Wallet {
     pub last_indexed_transaction_id: u64,
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod tests {
     use crate::{
         application::index_wallet, domain::storage::Storage as _, infra::storage::Storage,

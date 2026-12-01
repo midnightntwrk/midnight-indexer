@@ -4310,7 +4310,7 @@ pub(super) mod tests {
     }
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod root_count_repair_tests {
     use crate::{
         domain::{
@@ -4714,7 +4714,7 @@ mod merkle_collapsed_update_tests {
     }
 }
 
-#[cfg(all(test, any(feature = "cloud", feature = "standalone")))]
+#[cfg(test)]
 mod well_formed_timestamp_tests {
     use crate::{
         domain::{LedgerVersion, TransactionResult, ledger::LedgerState},
@@ -4934,7 +4934,7 @@ mod well_formed_timestamp_tests {
     }
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod reload_tests {
     use super::{Error, SyntheticCost};
     use crate::{

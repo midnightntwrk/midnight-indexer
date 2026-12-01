@@ -897,7 +897,7 @@ mod tblock_skew_tests {
     }
 }
 
-#[cfg(all(test, any(feature = "cloud", feature = "standalone")))]
+#[cfg(test)]
 mod apply_transactions_tblock_tests {
     use super::should_bump_first_regular_tblock;
     use crate::domain::{

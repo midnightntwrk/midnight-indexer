@@ -650,7 +650,7 @@ impl Storage {
     }
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::storage::block::BlockStorage;

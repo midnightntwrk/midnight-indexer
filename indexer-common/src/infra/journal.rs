@@ -113,7 +113,7 @@ async fn assert_latest_entry_per_task(pool: &Pool) -> Result<(), BoxError> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod sqlite_tests {
     use super::assert_latest_entry_per_task;
     use crate::{

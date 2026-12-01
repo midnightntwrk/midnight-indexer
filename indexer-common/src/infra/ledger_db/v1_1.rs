@@ -798,7 +798,7 @@ fn assert_get_root_count_reads_stored_count(db: &mut LedgerDb) {
     assert_eq!(db.get_root_count(&other_key), 1);
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 pub(crate) mod sqlite_tests {
     use super::{
         SQLITE_MAX_BINDS, assert_batch_update_deletes_in_chunks_and_keeps_update_order,
