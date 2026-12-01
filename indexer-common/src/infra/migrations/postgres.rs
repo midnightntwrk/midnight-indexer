@@ -26,6 +26,22 @@ pub async fn run(pool: &PostgresPool) -> Result<(), Error> {
     Ok(())
 }
 
+/// Run the database migrations for Postgres up to and including the given version, to set up the
+/// schema of an earlier release in tests.
+#[cfg(any(test, feature = "testing"))]
+pub async fn run_through(pool: &PostgresPool, version: i64) -> Result<(), Error> {
+    let mut migrator = sqlx::migrate!("migrations/postgres");
+    migrator.migrations = migrator
+        .migrations
+        .iter()
+        .filter(|migration| migration.version <= version)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    migrator.run(&**pool).await?;
+    Ok(())
+}
+
 /// Refuse to apply `009_contract_state_keys.sql` to a database that still stores contract states
 /// as blobs.
 ///

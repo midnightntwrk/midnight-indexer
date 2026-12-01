@@ -83,7 +83,7 @@ use {
     },
     sqlx::postgres::PgSslMode,
     std::time::Duration,
-    testcontainers::{ImageExt, runners::AsyncRunner},
+    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
     testcontainers_modules::postgres::Postgres,
 };
 
@@ -245,6 +245,26 @@ pub async fn dust_registration(
 /// Returns an error if the container cannot be started or the migrations cannot be run.
 #[cfg(feature = "cloud")]
 pub async fn init_ledger_db() -> Result<impl Sized, BoxError> {
+    let (postgres_container, pool) = postgres_pool().await?;
+    migrations::postgres::run(&pool).await?;
+    ledger_db::init(
+        ledger_db::Config {
+            cache_max_nodes: 1_024,
+        },
+        pool,
+    );
+
+    Ok(postgres_container)
+}
+
+/// Starts a fresh Postgres container and returns it with a pool over its empty, unmigrated
+/// `indexer` database. The container must outlive the pool's use.
+///
+/// # Errors
+///
+/// Returns an error if the container cannot be started or the pool cannot be created.
+#[cfg(feature = "cloud")]
+pub async fn postgres_pool() -> Result<(ContainerAsync<Postgres>, PostgresPool), BoxError> {
     let postgres_container = Postgres::default()
         .with_db_name("indexer")
         .with_user("indexer")
@@ -267,15 +287,8 @@ pub async fn init_ledger_db() -> Result<impl Sized, BoxError> {
         test_before_acquire: true,
     };
     let pool = PostgresPool::new(config).await?;
-    migrations::postgres::run(&pool).await?;
-    ledger_db::init(
-        ledger_db::Config {
-            cache_max_nodes: 1_024,
-        },
-        pool,
-    );
 
-    Ok(postgres_container)
+    Ok((postgres_container, pool))
 }
 
 /// Initializes the ledger DB in a fresh temporary directory and returns the directory, which must outlive the ledger DB's use.

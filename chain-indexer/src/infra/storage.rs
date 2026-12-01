@@ -887,7 +887,8 @@ async fn save_spent_unshielded_utxos(
         // One indexed update per UTXO. With the pairs in a CTE and a correlated EXISTS (or a
         // row-value IN), SQLite drives the update from `unshielded_spending_idx` and visits
         // every unspent row, probing the pairs for each: over 1s per spending transaction on a
-        // large table. Equality on (intent_hash, output_index) hits the UNIQUE index instead.
+        // large table. Equality on (intent_hash, output_index) hits `unshielded_utxos_live_key`
+        // instead.
         let query = indoc! {"
             UPDATE unshielded_utxos
             SET spending_transaction_id = $1
@@ -2153,3 +2154,6 @@ pub(crate) mod testing {
         (dir, pool, storage)
     }
 }
+
+#[cfg(test)]
+mod unshielded_utxo;
