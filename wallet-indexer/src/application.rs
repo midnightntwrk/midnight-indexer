@@ -215,17 +215,6 @@ pub(crate) async fn index_wallet(
     publisher: &mut impl Publisher,
     storage: &impl Storage,
 ) -> anyhow::Result<()> {
-    // The per-wallet semaphore excludes passes within one process only; replicas of the cloud
-    // wallet-indexer take a lock that lasts the pass, held by a transaction of its own.
-    #[cfg(feature = "cloud")]
-    let Some(_lock) = storage
-        .acquire_lock(wallet_id)
-        .await
-        .with_context(|| format!("acquire lock for wallet ID {wallet_id}"))?
-    else {
-        return Ok(());
-    };
-
     let wallet = storage
         .get_wallet_by_id(wallet_id)
         .await

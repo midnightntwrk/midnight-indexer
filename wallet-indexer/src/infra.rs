@@ -14,22 +14,3 @@
 #[cfg_attr(docsrs, doc(cfg(any(feature = "cloud", feature = "standalone"))))]
 #[cfg(any(feature = "cloud", feature = "standalone"))]
 pub mod storage;
-
-#[cfg_attr(docsrs, doc(cfg(feature = "cloud")))]
-#[cfg(feature = "cloud")]
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct Config {
-    pub run_migrations: bool,
-
-    #[serde(rename = "storage")]
-    pub storage_config: indexer_common::infra::pool::postgres::Config,
-
-    #[serde(rename = "ledger_db")]
-    pub ledger_db_config: indexer_common::infra::ledger_db::Config,
-
-    #[cfg(feature = "cloud")]
-    #[serde(rename = "pub_sub")]
-    pub pub_sub_config: indexer_common::infra::pub_sub::nats::Config,
-
-    pub secret: secrecy::SecretString,
-}

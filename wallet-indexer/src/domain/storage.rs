@@ -29,15 +29,6 @@ pub trait Storage
 where
     Self: Clone + Send + Sync + 'static,
 {
-    /// Try to take the cloud wallet-indexer's lock for the given wallet, so that no other replica
-    /// runs a pass of it meanwhile. Return the transaction holding it, the lock ending with that
-    /// transaction, or `None` if another replica holds it.
-    #[cfg(feature = "cloud")]
-    async fn acquire_lock(
-        &self,
-        wallet_id: Uuid,
-    ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, sqlx::Error>;
-
     /// Get at most `limit` transactions starting at the given `from` ID; it is supposed that the
     /// IDs are a gapless strictly monotonically increasing sequence.
     async fn get_transactions(
