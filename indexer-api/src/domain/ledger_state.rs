@@ -162,18 +162,6 @@ impl LedgerState {
         Ok(Self { ledger_state, root })
     }
 
-    /// Lease the persisted ledger state with the given key for a walk, see [Leases]. `None` once it
-    /// is no longer persisted.
-    pub async fn lease(
-        leases: &Leases,
-        key: &SerializedLedgerStateKey,
-        ledger_version: LedgerVersion,
-    ) -> Result<Option<Lease>, ledger::Error> {
-        leases
-            .lease(&Self::arena_root_hash(key, ledger_version)?)
-            .await
-    }
-
     /// The arena root hash of the persisted ledger state with the given key, e.g. to lease it.
     pub fn arena_root_hash(
         key: &SerializedLedgerStateKey,

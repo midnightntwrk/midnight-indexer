@@ -13,7 +13,6 @@
 
 use crate::{
     domain::{
-        self,
         bridge::TreasuryReason,
         spo::normalize_hex,
         storage::{Storage, bridge::BridgeEventFilter},
@@ -27,6 +26,7 @@ use crate::{
                 BridgeBalance, BridgeEvent, BridgeEventVariant, BridgePoolSummary,
                 BridgeTreasuryReason,
             },
+            claimable_bridge_balance,
             contract::Contract,
             contract_action::{ContractAction, ContractActionOffset},
             contract_event::{ContractEvent, ContractEventFilter},
@@ -1023,26 +1023,8 @@ where
         // Override `balance` with the authoritative remaining-claimable from the ledger's
         // `bridge_receiving` map (net of fees, zero once fully claimed). `deposited - claimed` over
         // events would instead carry the bridge fee as a residual.
-        balance.balance = match storage
-            .get_highest_ledger_state()
-            .await
-            .map_err_into_server_error(|| "get highest ledger state")?
-        {
-            Some((_, protocol_version, ledger_state_key)) => {
-                let ledger_version = protocol_version.ledger_version();
-                let _lease =
-                    domain::LedgerState::lease(cx.get_leases(), &ledger_state_key, ledger_version)
-                        .await
-                        .map_err_into_server_error(|| "lease ledger state")?
-                        .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
-                tokio::task::block_in_place(|| {
-                    crate::LedgerState::load(&ledger_state_key, ledger_version)
-                        .map(|ledger_state| ledger_state.bridge_receiving(address))
-                })
-                .map_err_into_server_error(|| "load ledger state")?
-            }
-            None => 0,
-        };
+        balance.balance =
+            claimable_bridge_balance(storage, cx.get_ledger_state_cache(), address).await?;
 
         Ok(balance.into())
     }
