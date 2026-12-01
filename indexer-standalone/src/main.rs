@@ -197,6 +197,15 @@ fn run() -> anyhow::Result<()> {
         .await
         .context("create read-only DB pool for the API")?;
 
+        // Likewise the wallet-indexer's reads, on an instance not shared with the API, so an API
+        // query storm cannot slow wallet indexing either.
+        let wallet_read_pool = pool::sqlite::SqlitePool::new(pool::sqlite::Config {
+            access: pool::sqlite::Access::QueryOnly,
+            ..storage_config.clone()
+        })
+        .await
+        .context("create read-only DB pool for the wallet-indexer")?;
+
         let cipher = make_cipher(secret).context("make cipher")?;
 
         let pub_sub = pub_sub::in_mem::InMemPubSub::default();
@@ -273,7 +282,7 @@ fn run() -> anyhow::Result<()> {
         });
 
         let wallet_indexer = task::spawn({
-            let storage = wallet_storage::Storage::new(cipher, pool);
+            let storage = wallet_storage::Storage::new(cipher, pool, wallet_read_pool);
             let publisher = pub_sub.publisher();
             let subscriber = pub_sub.subscriber();
             let sigterm =
