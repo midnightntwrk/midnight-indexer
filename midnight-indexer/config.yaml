@@ -152,7 +152,7 @@ infra:
 telemetry:
   tracing:
     enabled: false
-    service_name: "indexer"
+    service_name: "midnight-indexer"
     otlp_exporter_endpoint: "http://localhost:4317"
   metrics:
     enabled: false

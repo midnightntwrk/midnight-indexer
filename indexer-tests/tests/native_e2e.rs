@@ -417,7 +417,7 @@ fn indexer_command(node_url: &str, data_dir: &Path) -> anyhow::Result<(Command, 
     command
         .env(
             "RUST_LOG",
-            "indexer_standalone=info,chain_indexer=info,indexer_api=info,wallet_indexer=debug,fastrace_opentelemetry=off,error",
+            "midnight_indexer=info,chain_indexer=info,indexer_api=info,wallet_indexer=debug,fastrace_opentelemetry=off,error",
         )
         .env(
             "CONFIG_FILE",

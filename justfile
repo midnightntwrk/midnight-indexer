@@ -87,16 +87,16 @@ build-docker-image package profile="dev":
         -f {{package}}/Dockerfile \
         .
 
-run-indexer-standalone node="ws://localhost:9944" network_id="undeployed":
+run-midnight-indexer node="ws://localhost:9944" network_id="undeployed":
     mkdir -p target/data
     LOG_FORMAT=text \
-    RUST_LOG=indexer=debug,chain_indexer=debug,wallet_indexer=debug,spo_indexer=debug,indexer_api=debug,indexer_common=debug,fastrace_opentelemetry=off,info \
-        CONFIG_FILE=indexer-standalone/config.yaml \
+    RUST_LOG=midnight_indexer=debug,chain_indexer=debug,wallet_indexer=debug,spo_indexer=debug,indexer_api=debug,indexer_common=debug,fastrace_opentelemetry=off,info \
+        CONFIG_FILE=midnight-indexer/config.yaml \
         APP__APPLICATION__NETWORK_ID={{network_id}} \
         APP__INFRA__NODE__URL={{node}} \
         APP__INFRA__STORAGE__CNN_URL=target/data/indexer.sqlite \
         APP__INFRA__LEDGER_DB__CNN_URL=target/data/ledger-db.sqlite \
-        cargo run -p indexer-standalone
+        cargo run -p midnight-indexer
 
 # generate-node-data wipes `.node/<node_version>`, so it has to run before
 # get-node-metadata writes metadata.scale there.

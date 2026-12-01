@@ -44,24 +44,29 @@ x-secrets:
     mode: 0400
 
 services:
-  indexer-standalone:
+  midnight-indexer:
     depends_on:
       - node
-    image: "${IMAGE_REGISTRY:-midnightntwrk}/indexer-standalone:${INDEXER_TAG:-latest}"
+    image: "${IMAGE_REGISTRY:-midnightntwrk}/midnight-indexer:${INDEXER_TAG:-latest}"
     restart: "no"
+    # The indexer's shutdown grace (60 s) plus a margin; Docker's default of 10 s would kill it
+    # mid-shutdown. See docs/operations.md.
+    stop_grace_period: "65s"
     ports:
       - "8088:8088"
+    volumes:
+      - indexer_data:/data
     secrets:
       - *app__infra__secret
       - *app__infra__spo_node__blockfrost_id
     environment:
-      RUST_LOG: "indexer_standalone=debug,chain_indexer=debug,indexer_api=debug,wallet_indexer=debug,spo_indexer=debug,indexer_common=debug,fastrace_opentelemetry=off,info"
+      RUST_LOG: "midnight_indexer=debug,chain_indexer=debug,indexer_api=debug,wallet_indexer=debug,spo_indexer=debug,indexer_common=debug,fastrace_opentelemetry=off,info"
       APP__INFRA__SECRET_FILE: "/run/secrets/app__infra__secret"
       APP__INFRA__NODE__URL: "ws://node:9944"
       APP__INFRA__SPO_NODE__URL: "ws://node:9944"
       APP__INFRA__SPO_NODE__BLOCKFROST_ID_FILE: "/run/secrets/app__infra__spo_node__blockfrost_id"
     healthcheck:
-      test: ["CMD-SHELL", "cat /var/run/indexer-standalone/running"]
+      test: ["CMD-SHELL", "cat /var/run/midnight-indexer/running"]
       start_interval: "2s"
       start_period: "30s"
       interval: "5s"
@@ -83,4 +88,5 @@ services:
       - no-new-privileges:true
 
 volumes:
+  indexer_data:
   node_data:

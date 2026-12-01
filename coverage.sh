@@ -24,7 +24,7 @@ tests=$(cargo test -p indexer-tests --test native_e2e --no-run --message-format=
 
 # Then setup for coverage instrumentation and build the executable which is spawned in the tests.
 source <(cargo llvm-cov show-env --export-prefix)
-cargo build -p indexer-standalone
+cargo build -p midnight-indexer
 
 # Finally execute tests and create coverage report.
 echo "Running tests"
