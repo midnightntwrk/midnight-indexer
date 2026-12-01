@@ -28,14 +28,17 @@ tokio-tungstenite = { workspace = true, features = [ "rustls-tls-webpki-roots" ]
 
 [dev-dependencies]
 bech32                 = { workspace = true }
+chain-indexer          = { path = "../chain-indexer" }
 fs_extra               = { workspace = true }
+http                   = { workspace = true }
 indexer-common         = { path = "../indexer-common", features = [ "testing" ] }
 nix                    = { workspace = true, features = [ "signal" ] }
+subxt                  = { workspace = true, features = [ "jsonrpsee", "native" ] }
 tempfile               = { workspace = true }
 testcontainers         = { workspace = true }
 testcontainers-modules = { workspace = true, features = [ "postgres" ] }
 walkdir                = { workspace = true }
 
 [features]
-cloud      = [ "indexer-api/cloud" ]
-standalone = [ "indexer-api/standalone" ]
+cloud      = [ "chain-indexer/cloud", "indexer-api/cloud" ]
+standalone = [ "chain-indexer/standalone", "indexer-api/standalone" ]

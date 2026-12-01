@@ -109,6 +109,7 @@ use midnight_transient_crypto_v3::merkle_tree::{
 };
 use midnight_zswap_v8::ledger::State as ZswapStateV8;
 use midnight_zswap_v9::ledger::State as ZswapStateV9;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io,
@@ -600,6 +601,7 @@ impl LedgerState {
         parent_block_timestamp: u64,
         well_formed_timestamp: u64,
     ) -> Result<ApplyRegularTransactionOutcome, Error> {
+        let bytes = transaction.as_ref();
         match self {
             Self::V8 {
                 ledger_state,
@@ -608,6 +610,14 @@ impl LedgerState {
                 let transaction =
                     tagged_deserialize::<TransactionV8<v1_1::LedgerDb>>(&mut transaction.as_ref())
                         .map_err(|error| Error::Deserialize("LedgerTransactionV8", error))?;
+                // The indexer's transaction hash is SHA-256 of the transaction's bytes, whereas the
+                // ledger's hashes its re-serialization. They are equal because deserialization
+                // accepts only the normal form, which re-serializes to the same bytes. Checked in
+                // debug builds only, as the ledger's hash re-serializes the transaction.
+                debug_assert_eq!(
+                    transaction.transaction_hash().0.0,
+                    <[u8; 32]>::from(Sha256::digest(bytes))
+                );
 
                 let cx = TransactionContextV8 {
                     ref_state: ledger_state.clone(),
@@ -701,6 +711,14 @@ impl LedgerState {
                 let transaction =
                     tagged_deserialize::<TransactionV9<v1_1::LedgerDb>>(&mut transaction.as_ref())
                         .map_err(|error| Error::Deserialize("LedgerTransactionV9", error))?;
+                // The indexer's transaction hash is SHA-256 of the transaction's bytes, whereas the
+                // ledger's hashes its re-serialization. They are equal because deserialization
+                // accepts only the normal form, which re-serializes to the same bytes. Checked in
+                // debug builds only, as the ledger's hash re-serializes the transaction.
+                debug_assert_eq!(
+                    transaction.transaction_hash().0.0,
+                    <[u8; 32]>::from(Sha256::digest(bytes))
+                );
 
                 let cx = TransactionContextV9 {
                     ref_state: ledger_state.clone(),
