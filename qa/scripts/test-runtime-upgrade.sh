@@ -62,30 +62,27 @@ cd "$REPO_ROOT"
 # Run the standard cleanup/startup, but use the compose override to mount the chain-spec
 # We inline the startup-localenv-from-genesis.sh cleanup logic here to control compose args
 
-# Clean containers
-if [ -n "$(docker ps -a | grep -e ghcr.io -e nats -e postgres | awk -F " " '{print $1}')" ]; then
-    docker rm -f $(docker ps -a | grep -e ghcr.io -e nats -e postgres | awk -F " " '{print $1}')
-fi
-
-# Derive project name
-PROJECT_DIR=$(basename "$(pwd)")
-DOCKER_PROJECT_NAME=$(echo "$PROJECT_DIR" | tr '[:upper:]' '[:lower:]' | sed 's/\.//g')
+# One project name for cleanup, startup and the toolkit network, passed to Compose explicitly.
+DOCKER_PROJECT_NAME=$(derive_docker_project_name)
 DOCKER_VOLUME_NAME="${DOCKER_PROJECT_NAME}_node_data"
 
-# Clean volumes
-docker volume rm "$DOCKER_VOLUME_NAME" 2>/dev/null || true
-
-# Clean data dirs
-if [ -d "target/data/postgres" ] || [ -d "target/data/nats" ]; then
-    docker run --rm -v "$(pwd):/project" "$ALPINE_IMAGE" sh -c "rm -rf /project/target/data/postgres /project/target/data/nats"
+# Clean containers: this compose project's node and indexer, found by their compose project label
+# rather than by image, so another project's containers keep running (in CI the indexer image is
+# on ghcr.io too).
+PROJECT_CONTAINERS=$(docker ps -aq --filter "label=com.docker.compose.project=${DOCKER_PROJECT_NAME}")
+if [ -n "$PROJECT_CONTAINERS" ]; then
+    docker rm -f $PROJECT_CONTAINERS
 fi
-mkdir -p target/data/postgres target/data/nats target/debug
+
+# Clean volumes: the indexer's databases go with the chain they describe.
+docker volume rm "$DOCKER_VOLUME_NAME" "${DOCKER_PROJECT_NAME}_indexer_data" 2>/dev/null || true
+mkdir -p target/debug
 
 # Create node data volume
 docker volume create "$DOCKER_VOLUME_NAME"
 
 # Start with the runtime-upgrade override that mounts the chain-spec
-docker compose -f docker-compose.yaml -f docker-compose.runtime-upgrade.yaml --profile cloud up -d
+docker compose -p "$DOCKER_PROJECT_NAME" -f docker-compose.yaml -f docker-compose.runtime-upgrade.yaml up -d
 
 echo "Waiting for indexer API to become ready..."
 for i in {1..30}; do
@@ -169,4 +166,4 @@ echo ">>> Step 7: Runtime upgrade complete. Run post-upgrade indexer tests now."
 echo "    specVersion: ${SPEC_VERSION} → ${NEW_SPEC_VERSION}"
 echo ""
 echo "Check indexer logs:"
-echo "  docker compose logs chain-indexer --tail 20"
+echo "  docker compose -p $DOCKER_PROJECT_NAME logs midnight-indexer --tail 20"
