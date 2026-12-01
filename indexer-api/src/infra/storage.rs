@@ -34,6 +34,7 @@ mod transaction_identifier;
 
 use crate::domain;
 use chacha20poly1305::ChaCha20Poly1305;
+use indexer_common::infra::pool::sqlite::SqlitePool;
 use sqlx::QueryBuilder;
 
 type Db = sqlx::Sqlite;
@@ -41,21 +42,34 @@ type Db = sqlx::Sqlite;
 /// Storage implementation on SQLite.
 #[derive(Clone)]
 pub struct Storage {
-    cipher: ChaCha20Poly1305,
-
-    pool: indexer_common::infra::pool::sqlite::SqlitePool,
+    pool: SqlitePool,
 }
 
 impl Storage {
-    pub fn new(
-        cipher: ChaCha20Poly1305,
-        pool: indexer_common::infra::pool::sqlite::SqlitePool,
-    ) -> Self {
-        Self { cipher, pool }
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
     }
 }
 
 impl domain::storage::Storage for Storage {}
+
+/// Wallet storage implementation on SQLite.
+#[derive(Clone)]
+pub struct WalletStorage {
+    cipher: ChaCha20Poly1305,
+    write: SqlitePool,
+    read: SqlitePool,
+}
+
+impl WalletStorage {
+    pub fn new(cipher: ChaCha20Poly1305, write: SqlitePool, read: SqlitePool) -> Self {
+        Self {
+            cipher,
+            write,
+            read,
+        }
+    }
+}
 
 /// Exclusive lexicographic upper bound for a byte prefix. Carry through trailing `ff`
 /// bytes and truncate them: `12ff` ends at `13`. An all-`ff` (or empty) prefix has no

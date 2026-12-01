@@ -15,7 +15,7 @@ use crate::domain::{
     UnshieldedUtxo,
     storage::{
         NoopStorage, block::BlockStorage, contract_action::ContractActionStorage,
-        transaction::TransactionStorage, wallet::WalletStorage,
+        transaction::TransactionStorage,
     },
 };
 use indexer_common::domain::UnshieldedAddress;
@@ -24,14 +24,7 @@ use sqlx::Error;
 #[trait_variant::make(Send)]
 pub trait UnshieldedUtxoStorage
 where
-    Self: BlockStorage
-        + ContractActionStorage
-        + TransactionStorage
-        + WalletStorage
-        + Clone
-        + Send
-        + Sync
-        + 'static,
+    Self: BlockStorage + ContractActionStorage + TransactionStorage + Clone + Send + Sync + 'static,
 {
     /// Get all unshielded UTXOs for a given address.
     async fn get_unshielded_utxos_by_address(
