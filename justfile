@@ -38,7 +38,7 @@ test:
     # We must build the executables needed by the e2e tests!
     # Selecting the whole workspace with tests resolves the same dependency features as nextest, so nextest and the schema check reuse these artifacts.
     cargo build --workspace --tests --bin indexer-api-cli --bin indexer-standalone
-    cargo nextest run --workspace --exclude indexer-standalone
+    cargo nextest run --workspace
     # Check indexer-api schema:
     "${CARGO_TARGET_DIR:-target}/debug/indexer-api-cli" print-api-schema-v4 > \
         indexer-api/graphql/schema-v4.graphql.check

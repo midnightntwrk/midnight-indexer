@@ -16,6 +16,9 @@
 static ALLOC: indexer_common::Jemalloc = indexer_common::Jemalloc;
 
 mod config;
+// Wired into `run` by the supervisor loop.
+#[allow(dead_code)]
+mod supervisor;
 
 fn main() {
     use indexer_common::telemetry;
