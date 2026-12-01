@@ -6,6 +6,6 @@ runs:
     - name: Generate random Env Vars
       shell: bash
       run: | # zizmor: ignore[github-env] values are freshly generated random hex, never attacker-influenced
-        echo "APP__INFRA__PUB_SUB__PASSWORD=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
         echo "APP__INFRA__SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
-        echo "APP__INFRA__STORAGE__PASSWORD=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+        # CI never queries Blockfrost, but compose takes the key as a secret, which needs a value.
+        echo "APP__INFRA__SPO_NODE__BLOCKFROST_ID=$(openssl rand -hex 16)" >> "$GITHUB_ENV"

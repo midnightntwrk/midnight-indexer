@@ -117,16 +117,8 @@ jobs:
       fail-fast: false
       matrix:
         image:
-          - name: chain-indexer
-            description: Midnight Chain Indexer
-          - name: indexer-api
-            description: Midnight Indexer API
-          - name: wallet-indexer
-            description: Midnight Wallet Indexer
           - name: indexer-standalone
             description: Midnight Indexer
-          - name: spo-indexer
-            description: Midnight SPO Indexer
         # Each (image, arch) is an independent parallel job publishing an arch-suffixed tag, built
         # natively on a runner of that arch. The amd64 build cache uses an unsuffixed tag.
         # Neither build blocks the other, and each -amd64/-arm64 tag is
@@ -317,11 +309,7 @@ jobs:
       fail-fast: false
       matrix:
         image:
-          - name: chain-indexer
-          - name: indexer-api
-          - name: wallet-indexer
           - name: indexer-standalone
-          - name: spo-indexer
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -382,9 +370,6 @@ jobs:
             vars.NODE_IMAGE_USERNAME != '' &&
             ((vars.NODE_IMAGE_TOKEN == 'MIDNIGHTCI_PACKAGES_READ' && secrets.MIDNIGHTCI_PACKAGES_READ != '') ||
              (vars.NODE_IMAGE_TOKEN != 'MIDNIGHTCI_PACKAGES_READ' && secrets.NODE_IMAGE_TOKEN != '')) }}
-    strategy:
-      matrix:
-        profile: [cloud, standalone]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -398,11 +383,9 @@ jobs:
           docker compose version
 
       - name: Validate Docker Compose syntax
-        env:
-          PROFILE: ${{ matrix.profile }}
         run: |
-          echo "Validating Docker Compose syntax for $PROFILE profile..."
-          docker compose --profile "$PROFILE" config --quiet
+          echo "Validating Docker Compose syntax..."
+          docker compose config --quiet
           echo "Docker Compose syntax validation completed successfully"
 
       - name: Derive image tags
@@ -453,30 +436,43 @@ jobs:
         env:
           # Compose reuses the node image after the GHCR login switches to indexer credentials.
           NODE_PULL_POLICY: ${{ env.USE_NODE_IMAGE_TOKEN == 'true' && 'never' || 'missing' }}
-          PROFILE: ${{ matrix.profile }}
         run: |
           echo "Compose up with:"
           echo "- Indexer tag: $INDEXER_TAG"
           echo "- Node image : $NODE_IMAGE"
           echo "- Node tag   : $NODE_TAG"
           echo "- Registry   : $IMAGE_REGISTRY"
-          docker compose --profile "$PROFILE" up -d
+          docker compose up -d
 
       - name: Show running containers
         run: docker compose ps
 
       - name: Wait for services to be healthy
         run: |
-          # Wait for up to 60 seconds for all healthchecks to pass
+          # Wait for up to 60 seconds for every service in the compose file to be running and,
+          # where it has a healthcheck, healthy. Checked per service from the compose file:
+          # `docker compose ps` lists running containers only, so a service that exited would
+          # be missing from it rather than reported.
+          services=$(docker compose config --services)
           for i in $(seq 1 12); do
             echo "Check for services to be healthy... attempt $i"
-            unhealthy=$(docker compose ps |grep -E 'unhealthy|starting' || true)
-            if [ -z "$unhealthy" ]; then
-              echo "All services healthy!"
+            pending=""
+            for service in $services; do
+              status=$(docker compose ps --all --format '{{.State}} {{.Health}}' "$service")
+              case "$status" in
+                "running healthy" | "running ") ;;
+                exited* | dead*)
+                  echo "Service $service is not running: $status"
+                  exit 1
+                  ;;
+                *) pending="$pending $service(${status:-no container})" ;;
+              esac
+            done
+            if [ -z "$pending" ]; then
+              echo "All services running and healthy!"
               exit 0
-            else
-              echo "Unhealthy services: $unhealthy"
             fi
+            echo "Not ready:$pending"
             sleep 5
           done
           echo "Some services failed to become healthy:"
