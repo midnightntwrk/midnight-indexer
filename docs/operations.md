@@ -168,28 +168,28 @@ WantedBy=multi-user.target
 
 ## Logs
 
-Logs are JSON lines on stdout, one object per record, with `timestamp`, `level`, `target`,
-`message` and the record's fields under `kvs`; `LOG_FORMAT=text` writes readable lines instead.
-`RUST_LOG` sets the levels, e.g. `RUST_LOG=wallet_indexer=debug,info`.
+Logs are JSON lines on stdout, one object per record, with `timestamp`, `level`, `target`, `file`,
+`line`, `message` and the record's fields under `kvs`; `LOG_FORMAT=text` writes readable lines
+instead. `RUST_LOG` sets the levels, e.g. `RUST_LOG=wallet_indexer=debug,info`.
 
-A record's `target` is the module that logged it, and its crate names the component:
+`RUST_LOG` matches a record's target, the module that logged it, whose crate names the component:
 
-| Target prefix      | Component                                            |
-| ------------------ | ---------------------------------------------------- |
-| `chain_indexer`    | chain-indexer                                        |
-| `wallet_indexer`   | wallet-indexer                                       |
-| `spo_indexer`      | SPO indexer                                          |
-| `indexer_api`      | GraphQL API                                          |
-| `midnight_indexer` | startup, the supervisor and shutdown                 |
-| `indexer_common`   | code shared by the components, such as the databases |
+| Target prefix      | Component                                                                                                |
+| ------------------ | -------------------------------------------------------------------------------------------------------- |
+| `chain_indexer`    | chain-indexer                                                                                            |
+| `wallet_indexer`   | wallet-indexer                                                                                           |
+| `spo_indexer`      | SPO indexer                                                                                              |
+| `indexer_api`      | GraphQL API                                                                                              |
+| `midnight_indexer` | startup, the supervisor and shutdown                                                                     |
+| `indexer_common`   | code shared by the components, such as the databases; logged with the running component's crate prefixed |
 
-Code a component runs from another crate, shared code or a dependency, keeps its module in the
-target, prefixed by the component's crate: `chain_indexer::indexer_common::infra::pool::sqlite` is
-the SQLite pool, run by the chain-indexer. Every record a component logs, and the supervisor's
-records about it (restarts, exits), carry its name as `kvs.component`. `RUST_LOG` matches the
-module that logged a record, not its prefixed target: `chain_indexer::indexer_common=debug` enables
-nothing. To see the pool's debug records, set `indexer_common=debug`, which enables them for every
-component; follow one component's with the `kvs.component` filter:
+In the output, code a component runs from another crate, shared code or a dependency, has the
+component's crate prefixed to its target: `chain_indexer::indexer_common::infra::pool::sqlite` is
+the SQLite pool, run by the chain-indexer. `RUST_LOG` ignores the prefix, so
+`chain_indexer::indexer_common=debug` enables nothing. Every record a component logs, and the
+supervisor's records about it (restarts, exits), carry its name as `kvs.component`. To see the
+pool's debug records, set `indexer_common=debug`, which enables them for every component; follow
+one component's with the `kvs.component` filter:
 
 ```bash
 docker compose logs -f --no-log-prefix indexer | jq -c 'select(.kvs.component == "wallet-indexer")'
