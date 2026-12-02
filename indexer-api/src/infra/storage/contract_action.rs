@@ -577,19 +577,41 @@ impl ContractActionStorage for Storage {
         // - No actions at all: `0`.
         // One statement, so `max(id)` comes from the same snapshot as the lookup; split in two, an
         // action indexed in between would fall below the cursor and be skipped.
-        // The chain indexer assigns action IDs in block-height order. CROSS JOIN keeps SQLite's
-        // outer loop on the height index, so a recent cursor can skip earlier blocks entirely.
+        // SQLite assigns rowids as the chain indexer writes blocks in height order, transactions
+        // in block order, and actions in transaction order. Seek the first qualifying ID at each
+        // level. The foreign-key indexes already break ties by rowid (the INTEGER PRIMARY KEY).
+        #[cfg(feature = "standalone")]
+        let query = indoc! {"
+            WITH first_block AS (
+                SELECT id FROM blocks WHERE height >= $1 ORDER BY height LIMIT 1
+            ), first_transaction AS (
+                SELECT id FROM transactions
+                WHERE block_id >= (SELECT id FROM first_block)
+                ORDER BY block_id, id
+                LIMIT 1
+            )
+            SELECT COALESCE(
+                (
+                    SELECT id FROM contract_actions
+                    WHERE transaction_id >= (SELECT id FROM first_transaction)
+                    ORDER BY transaction_id, id
+                    LIMIT 1
+                ),
+                (SELECT max(id) + 1 FROM contract_actions),
+                0
+            )
+        "};
+
+        #[cfg(feature = "cloud")]
         let query = indoc! {"
             SELECT COALESCE(
                 (
                     SELECT contract_actions.id
-                    FROM blocks
-                    CROSS JOIN transactions
-                    CROSS JOIN contract_actions
+                    FROM contract_actions
+                    JOIN transactions ON transactions.id = transaction_id
+                    JOIN blocks ON blocks.id = transactions.block_id
                     WHERE blocks.height >= $1
-                    AND transactions.block_id = blocks.id
-                    AND contract_actions.transaction_id = transactions.id
-                    ORDER BY blocks.height, contract_actions.id
+                    ORDER BY contract_actions.id
                     LIMIT 1
                 ),
                 (SELECT max(id) + 1 FROM contract_actions),
@@ -819,11 +841,17 @@ mod tests {
 
         insert_block(&pool, 0, 1_000_000).await;
         let block_1 = insert_block(&pool, 1, 1_000_000).await;
-        insert_block(&pool, 2, 1_000_000).await;
-        insert_block(&pool, 3, 1_000_000).await;
         let transaction = insert_transaction(&pool, block_1).await;
+        assert_eq!(
+            start_id(&storage, 1).await,
+            0,
+            "transactions but no actions"
+        );
         let first = insert_contract_action(&pool, transaction, &[1; 32], None).await as u64;
         let last = insert_contract_action(&pool, transaction, &[2; 32], None).await as u64;
+        let block_2 = insert_block(&pool, 2, 1_000_000).await;
+        insert_transaction(&pool, block_2).await;
+        insert_block(&pool, 3, 1_000_000).await;
 
         assert_eq!(start_id(&storage, 0).await, first);
         assert_eq!(start_id(&storage, 1).await, first);
@@ -846,18 +874,23 @@ mod tests {
         insert_contract_action(&pool, tx, &[4; 32], None).await;
 
         assert_eq!(start_id(&storage, 1).await, first);
-        assert_eq!(start_id(&storage, 2).await, next, "skip two empty blocks");
+        assert_eq!(
+            start_id(&storage, 2).await,
+            next,
+            "skip two action-free blocks"
+        );
         assert_eq!(start_id(&storage, 4).await, next, "first action in block");
     }
 
     #[tokio::test]
-    async fn near_tip_cursor_skips_historical_actions() -> anyhow::Result<()> {
+    async fn cursor_skips_history_and_action_free_transactions() -> anyhow::Result<()> {
         let (_dir, pool, storage) = storage().await;
         let block = insert_block(&pool, 0, 1_000_000).await;
         let tx = insert_transaction(&pool, block).await;
+        let first = insert_contract_action(&pool, tx, &[1; 32], None).await as u64;
         sqlx::query(indoc! {"
             WITH RECURSIVE seq(n) AS (
-                VALUES (1) UNION ALL SELECT n + 1 FROM seq WHERE n < 4096
+                VALUES (1) UNION ALL SELECT n + 1 FROM seq WHERE n < 4095
             )
             INSERT INTO contract_actions (transaction_id, variant, address, attributes)
             SELECT $1, 'Deploy', zeroblob(32), '\"Deploy\"' FROM seq
@@ -865,19 +898,30 @@ mod tests {
         .bind(tx)
         .execute(&*pool)
         .await?;
-        let tip = insert_block(&pool, 1, 1_000_000).await;
+        let quiet_block = insert_block(&pool, 1, 1_000_000).await;
+        sqlx::query(indoc! {"
+            INSERT INTO transactions (block_id, variant, hash, protocol_version, raw)
+            SELECT $1, 'Regular', randomblob(32), 0, X'00' FROM contract_actions
+        "})
+        .bind(quiet_block)
+        .execute(&*pool)
+        .await?;
+        let tip = insert_block(&pool, 3, 1_000_000).await;
         let tx = insert_transaction(&pool, tip).await;
         let latest = insert_contract_action(&pool, tx, &[1; 32], None).await as u64;
 
-        // Interrupt a historical scan. An indexed seek fits comfortably within 1,000 VM steps.
+        // A scan of either the 4,096 actions or the 4,096 action-free transactions exceeds this.
         let mut connection = pool.acquire().await?;
         connection
             .lock_handle()
             .await?
             .set_progress_handler(1000, || false);
         drop(connection);
+        assert_eq!(start_id(&storage, 0).await, first);
         assert_eq!(start_id(&storage, 1).await, latest);
-        assert_eq!(start_id(&storage, 2).await, latest + 1);
+        assert_eq!(start_id(&storage, 2).await, latest);
+        assert_eq!(start_id(&storage, 3).await, latest);
+        assert_eq!(start_id(&storage, 4).await, latest + 1);
         Ok(())
     }
 
