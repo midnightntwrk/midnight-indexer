@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.4.200-rc.2] - 2026-11-26
+## [4.4.200-rc.2] - 2026-12-02
 
 ### 🚀 Features
 
@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### 🐛 Bug Fixes
 
 - *(indexer-api)* Bound GraphQL requests before parsing
+- *(deps)* Ignore RUSTSEC-2026-0620 in cargo-deny (#1846)
+- *(deps)* Bump cross-spawn to 7.1.2 in qa/tests (CVE-2026-137199) (#1849)
+- *(chain-indexer)* Scope UTXO identifier uniqueness to unspent outputs
 
 ## [4.4.200-rc.1] - 2026-11-24
 
