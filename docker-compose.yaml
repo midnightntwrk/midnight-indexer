@@ -44,7 +44,7 @@ x-secrets:
     mode: 0400
 
 services:
-  midnight-indexer:
+  indexer:
     depends_on:
       - node
     image: "${IMAGE_REGISTRY:-midnightntwrk}/midnight-indexer:${INDEXER_TAG:-latest}"
