@@ -10,10 +10,12 @@ Smoke tests are quick, high-level health checks designed to validate that the Mi
 - **GraphQL Endpoint Validation**: Ensures the GraphQL API is accessible via both HTTP and WebSocket channels
 - **Schema Introspection**: Validates that the GraphQL schema can be retrieved and matches expected structure
 - **Query Depth Limits**: Confirms that the API properly enforces query complexity restrictions
+- **Request Limits Before Parsing** (`graphql-request-limits.test.ts`): Confirms that documents nested deeper than 64 and WebSocket messages over the request body limit are rejected without killing indexer-api. It aborts builds without the fix, so it runs only on `TARGET_ENV=undeployed` or with `RUN_GRAPHQL_LIMIT_TESTS=1`
 
 ## When to Run
 
 Smoke tests should be executed:
+
 - After deploying or starting the indexer
 - As a first step before running more comprehensive test suites
 - In CI/CD pipelines as a quick sanity check
@@ -27,4 +29,3 @@ TARGET_ENV=undeployed bun run test:smoke
 ```
 
 These tests run quickly (typically under 1 second) and do not require any pre-seeded data or cache warmup.
-
