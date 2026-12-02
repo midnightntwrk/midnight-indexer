@@ -122,6 +122,17 @@ pub enum LedgerVersion {
 }
 
 impl LedgerVersion {
+    /// Every ledger version, oldest first.
+    #[cfg(any(test, feature = "testing"))]
+    pub const ALL: [Self; 2] = {
+        // An exhaustive match, so that a new version fails to compile here until it is added to
+        // the array as well.
+        match Self::V8 {
+            Self::V8 | Self::V9 => {}
+        }
+        [Self::V8, Self::V9]
+    };
+
     pub const OLDEST: Self = Self::V8;
     // Dust-query decode version. This build serves ledger-9 chains (devnet and
     // stagenet under the node 2.0 rollout). Deriving the version per chain

@@ -88,6 +88,7 @@ http                        = { version = "1.4" }
 humantime-serde             = { version = "1.1" }
 indoc                       = { version = "2.0" }
 itertools                   = { version = "0.15" }
+jsonrpsee                   = { version = "0.26" }
 log                         = { version = "0.4" }
 logforth                    = { version = "0.30" }
 metrics                     = { version = "0.24" }
@@ -99,6 +100,7 @@ opentelemetry-otlp          = { version = "0.33" }
 opentelemetry_sdk           = { version = "0.33" }
 parity-scale-codec          = { version = "3.7" }
 parking_lot                 = { version = "0.12" }
+rayon                       = { version = "1.12" }
 reqwest                     = { version = "0.13", default-features = false }
 secrecy                     = { version = "0.10" }
 serde                       = { version = "1.0" }
@@ -107,7 +109,7 @@ serde_with                  = { version = "3.18" }
 sha2                        = { version = "0.11" }
 sqlx                        = { version = "0.8" }
 stream-cancel               = { version = "0.8" }
-subxt                       = { version = "0.51" }
+subxt                       = { version = "0.51", default-features = false }
 tempfile                    = { version = "3.27" }
 testcontainers              = { version = "0.27" }
 testcontainers-modules      = { version = "0.15" }
@@ -117,6 +119,7 @@ tikv-jemallocator           = { version = "0.6", features = [ "unprefixed_malloc
 tokio                       = { version = "1" }
 tokio-stream                = { version = "0.1" }
 tokio-tungstenite           = { version = "0.29" }
+tokio-util                  = { version = "0.7" }
 tracing                     = { version = "0.1" }
 tracing-subscriber          = { version = "0.3" }
 tower                       = { version = "0.5" }

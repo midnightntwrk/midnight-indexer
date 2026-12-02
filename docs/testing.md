@@ -10,8 +10,8 @@ merkle roots, and **`bail!`s (halts indexing) on any mismatch** rather than pers
 divergent state - `index_block` in `chain-indexer/src/application.rs`:
 
 - **Full ledger state - every block.** The node stores the tagged arena key of its end-of-block
-  ledger as `pallet_midnight::StateKey` in Substrate storage. The chain-indexer reads it for every
-  block and compares it to `ledger_state.state_key()`, the same key computed over its own
+  ledger as `pallet_midnight::StateKey` in Substrate storage. Block sourcing reads it with every
+  block's storage, and the chain-indexer compares it to `ledger_state.state_key()`, the same key computed over its own
   state (`indexer-common/src/domain/ledger/state_key.rs` mirrors the node's ledger wrapper);
   mismatch → `bail!` with "ledger state root mismatch". At genesis the state key additionally
   disambiguates a pre- vs post-block-0 genesis.
@@ -48,7 +48,7 @@ suite's [runtime expectations](../qa/tests/tests/sync/README.md#runtime-expectat
 `indexer-tests/tests/native_e2e.rs` (run by `just test`, on every PR via `ci-cloud.yaml` /
 `ci-standalone.yaml`):
 
-- Starts a **real `midnightntwrk/midnight-node` container** (version = last line of
+- Starts a **real Midnight Node container** (version = last line of
   `NODE_VERSIONS`, currently `3.0.0-c3a556864675`) whose chain DB is **pre-seeded from fixed data in
   `.node/<version>/`** (bind-mounted, `CFG_PRESET=dev`) so it replays a known, deterministic
   chain, plus postgres + nats via testcontainers, and runs the **actual** chain-indexer /
@@ -72,6 +72,36 @@ suite's [runtime expectations](../qa/tests/tests/sync/README.md#runtime-expectat
 `indexer-tests/src/main.rs` (the `e2e` bin) can point the same suite at a **deployed** indexer
 (`--host/--port/--network-id`), but no workflow wires it up - it is a manual tool.
 
+### CI overrides
+
+#### Node image
+
+Set the `NODE_IMAGE` GitHub Actions repository variable to the image repository without a tag.
+The default is `ghcr.io/midnightntwrk/midnight-node`. QA uses the same image name with
+`-toolkit` appended. For deployed QA, use `node_toolkit_tag` to override `latest-main`.
+
+For a private GHCR override, add the token as the `NODE_IMAGE_TOKEN` GitHub Actions repository
+secret and set the `NODE_IMAGE_USERNAME` repository variable to the account that owns it.
+The token needs read access to the node and toolkit images. If you use the workflow token,
+grant the CI repository read access under **Manage Actions access** in GHCR.
+
+#### Runner overrides
+
+Set these GitHub Actions repository variables to runner labels available to the repository.
+
+| Variable | Jobs |
+| --- | --- |
+| `IMAGE_BUILD_RUNNER_AMD64` | amd64 image builds |
+| `IMAGE_BUILD_RUNNER_ARM64` | arm64 image builds |
+| `TEST_RUNNER` | Cloud and standalone native tests |
+
+#### Private Cargo dependencies
+
+Private CI uses the `NODE_GIT_TOKEN` GitHub Actions secret by default for
+`cargo fetch --locked`, including inside image builds. To override the credential, set the
+`FETCH_TOKEN` Actions secret. The token needs read access to the private GitHub repositories
+pinned in `Cargo.lock`.
+
 ## The QA TypeScript suite (`qa/tests/`)
 
 - **smoke** - `/ready`, schema introspection, schema-change / deprecation detection.
@@ -86,6 +116,16 @@ suite's [runtime expectations](../qa/tests/tests/sync/README.md#runtime-expectat
 - CI runs against an **ephemeral fresh node**, never a deployed env.
 - No workflow in this repository targets a deployed environment; a run against one
   supplies `INDEXER_HOST` and `NODE_HOST` (see `qa/tests/README.md`).
+
+Devnet and qanet test execution is maintained in `shieldedtech/shielded-gitops`
+using private Kubernetes ARC runners and prebuilt test images:
+
+- [Private integration tests](https://github.com/shieldedtech/shielded-gitops/blob/main/.github/workflows/private-indexer-integration.yml)
+- [Private subscription tests](https://github.com/shieldedtech/shielded-gitops/blob/main/.github/workflows/private-indexer-subscriptions.yml)
+
+The test harness remains reusable with explicit hosts. Removing public-repository
+workflows does not establish replacement acceptance; GitOps validation and
+schedule activation are tracked separately.
 
 ## See also
 

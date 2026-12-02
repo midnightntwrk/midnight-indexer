@@ -48,7 +48,8 @@ fn run() -> anyhow::Result<()> {
     use anyhow::Context;
     use chain_indexer::{
         application as chain_app,
-        infra::{storage as chain_storage, subxt_node::SubxtNode},
+        infra::storage as chain_storage,
+        pipeline::{self, decode::CpuPool, sourcing::Source},
     };
     use indexer_api::{
         application as api_app,
@@ -69,17 +70,18 @@ fn run() -> anyhow::Result<()> {
         infra::{ledger_db, migrations, pool, pub_sub},
         telemetry,
     };
-    use log::info;
+    use log::{info, warn};
     use spo_indexer::{
         application as spo_app,
         infra::{spo_client::SPOClient, storage as spo_storage},
     };
-    use std::{num::NonZeroUsize, panic};
+    use std::{num::NonZeroUsize, panic, sync::Arc, time::Duration};
     use tokio::{
         runtime::Builder,
         select,
         signal::unix::{SignalKind, signal},
         task,
+        time::timeout,
     };
     use wallet_indexer::{application as wallet_app, infra::storage as wallet_storage};
 
@@ -202,22 +204,33 @@ fn run() -> anyhow::Result<()> {
         // or unreachable URL only blocks its own component, not the whole
         // runtime startup. The previous shape `task::spawn({ ... .await? ... })`
         // ran the .await synchronously in the outer block_on, holding back the
-        // indexer-api and wallet-indexer spawns for up to
-        // `reconnect_max_attempts × reconnect_max_delay` (≈5 min by default).
+        // indexer-api and wallet-indexer spawns until the node was reachable.
         let chain_indexer = {
             let storage = chain_storage::Storage::new(pool.clone());
             let publisher = pub_sub.publisher();
             let application_config = application_config.clone();
+            // Before connecting, which can take a while, so a SIGTERM meanwhile ends it.
+            let mut sigterm =
+                signal(SignalKind::terminate()).expect("SIGTERM handler can be registered");
             task::spawn(async move {
-                let node = SubxtNode::new(node_config)
-                    .await
-                    .context("create SubxtNode")?;
-                let sigterm =
-                    signal(SignalKind::terminate()).expect("SIGTERM handler can be registered");
+                let source = select! {
+                    source = Source::connect(&node_config.url, (&node_config).into()) => {
+                        source.context("connect block source")?
+                    }
+                    _ = sigterm.recv() => return Ok(()),
+                };
+                let decode_pool = Arc::new(
+                    CpuPool::new(
+                        application_config.decode_cpu_threads,
+                        thread_stack_size as usize,
+                    )
+                    .context("create decode pool")?,
+                );
+                let blocks = |start| pipeline::finalized_blocks(&source, decode_pool, start, None);
                 chain_app::run(
                     application_config.into(),
                     metrics,
-                    node,
+                    blocks,
                     storage,
                     publisher,
                     sigterm,
@@ -267,8 +280,27 @@ fn run() -> anyhow::Result<()> {
             )
         });
 
+        // On SIGTERM, every component stops, but the chain-indexer may first finish what it is doing.
+        let mut sigterm =
+            signal(SignalKind::terminate()).expect("SIGTERM handler can be registered");
+        let mut chain_indexer = chain_indexer;
         select! {
-            result = chain_indexer => handle_exit("chain-indexer", result),
+            biased;
+
+            _ = sigterm.recv() => {
+                // How long to wait for the chain-indexer to finish what it is doing; whoever sent
+                // SIGTERM may kill the process sooner.
+                const TIMEOUT: Duration = Duration::from_secs(60);
+
+                match timeout(TIMEOUT, &mut chain_indexer).await {
+                    Ok(result) => handle_exit("chain-indexer", result),
+                    Err(_) => warn!(
+                        timeout:? = TIMEOUT;
+                        "chain-indexer did not stop in time after SIGTERM"
+                    ),
+                }
+            }
+            result = &mut chain_indexer => handle_exit("chain-indexer", result),
             result = spo_indexer => handle_exit("spo-indexer", result),
             result = wallet_indexer => handle_exit("wallet-indexer", result),
             result = indexer_api => handle_exit("indexer-api", result),
