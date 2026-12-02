@@ -577,15 +577,19 @@ impl ContractActionStorage for Storage {
         // - No actions at all: `0`.
         // One statement, so `max(id)` comes from the same snapshot as the lookup; split in two, an
         // action indexed in between would fall below the cursor and be skipped.
+        // The chain indexer assigns action IDs in block-height order. CROSS JOIN keeps SQLite's
+        // outer loop on the height index, so a recent cursor can skip earlier blocks entirely.
         let query = indoc! {"
             SELECT COALESCE(
                 (
                     SELECT contract_actions.id
-                    FROM contract_actions
-                    JOIN transactions ON transactions.id = transaction_id
-                    JOIN blocks ON blocks.id = transactions.block_id
+                    FROM blocks
+                    CROSS JOIN transactions
+                    CROSS JOIN contract_actions
                     WHERE blocks.height >= $1
-                    ORDER BY contract_actions.id
+                    AND transactions.block_id = blocks.id
+                    AND contract_actions.transaction_id = transactions.id
+                    ORDER BY blocks.height, contract_actions.id
                     LIMIT 1
                 ),
                 (SELECT max(id) + 1 FROM contract_actions),
@@ -719,9 +723,13 @@ mod tests {
     async fn storage() -> (tempfile::TempDir, SqlitePool, Storage) {
         let dir = tempfile::tempdir().expect("create tempdir");
         let url = dir.path().join("indexer.sqlite").display().to_string();
-        let pool = SqlitePool::new(sqlite::Config::with_url(url))
-            .await
-            .expect("create pool");
+        // Keep the SQLite progress handler on the same connection as the cursor lookup.
+        let pool = SqlitePool::new(sqlite::Config {
+            max_connections: 1,
+            ..sqlite::Config::with_url(url)
+        })
+        .await
+        .expect("create pool");
         migrations::sqlite::run(&pool)
             .await
             .expect("run migrations");
@@ -830,6 +838,47 @@ mod tests {
             "the tip holds no action"
         );
         assert_eq!(start_id(&storage, 100).await, last + 1, "above the tip");
+
+        let block_4 = insert_block(&pool, 4, 1_000_000).await;
+        let tx = insert_transaction(&pool, block_4).await;
+        let next = insert_contract_action(&pool, tx, &[3; 32], None).await as u64;
+        let tx = insert_transaction(&pool, block_4).await;
+        insert_contract_action(&pool, tx, &[4; 32], None).await;
+
+        assert_eq!(start_id(&storage, 1).await, first);
+        assert_eq!(start_id(&storage, 2).await, next, "skip two empty blocks");
+        assert_eq!(start_id(&storage, 4).await, next, "first action in block");
+    }
+
+    #[tokio::test]
+    async fn near_tip_cursor_skips_historical_actions() -> anyhow::Result<()> {
+        let (_dir, pool, storage) = storage().await;
+        let block = insert_block(&pool, 0, 1_000_000).await;
+        let tx = insert_transaction(&pool, block).await;
+        sqlx::query(indoc! {"
+            WITH RECURSIVE seq(n) AS (
+                VALUES (1) UNION ALL SELECT n + 1 FROM seq WHERE n < 4096
+            )
+            INSERT INTO contract_actions (transaction_id, variant, address, attributes)
+            SELECT $1, 'Deploy', zeroblob(32), '\"Deploy\"' FROM seq
+        "})
+        .bind(tx)
+        .execute(&*pool)
+        .await?;
+        let tip = insert_block(&pool, 1, 1_000_000).await;
+        let tx = insert_transaction(&pool, tip).await;
+        let latest = insert_contract_action(&pool, tx, &[1; 32], None).await as u64;
+
+        // Interrupt a historical scan. An indexed seek fits comfortably within 1,000 VM steps.
+        let mut connection = pool.acquire().await?;
+        connection
+            .lock_handle()
+            .await?
+            .set_progress_handler(1000, || false);
+        drop(connection);
+        assert_eq!(start_id(&storage, 1).await, latest);
+        assert_eq!(start_id(&storage, 2).await, latest + 1);
+        Ok(())
     }
 
     async fn start_id(storage: &Storage, height: u32) -> u64 {
