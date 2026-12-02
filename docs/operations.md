@@ -192,7 +192,7 @@ nothing. To see the pool's debug records, set `indexer_common=debug`, which enab
 component; follow one component's with the `kvs.component` filter:
 
 ```bash
-docker compose logs -f --no-log-prefix midnight-indexer | jq -c 'select(.kvs.component == "wallet-indexer")'
+docker compose logs -f --no-log-prefix indexer | jq -c 'select(.kvs.component == "wallet-indexer")'
 ```
 
 Startup and shutdown records carry no component, nor do sqlx's own query records, which sqlx logs
