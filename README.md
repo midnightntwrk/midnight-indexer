@@ -135,7 +135,7 @@ For development, you can use Docker Compose or run components manually:
 
 #### Using Docker Compose
 
-A `docker-compose.yaml` file is provided that defines a `midnight-indexer` service, with a named volume for its databases, and the `node` service it connects to. Started on its own, the `node` service also serves a manually started Indexer.
+A `docker-compose.yaml` file is provided that defines an `indexer` service, with a named volume for its databases, and the `node` service it connects to. Started on its own, the `node` service also serves a manually started Indexer.
 
 #### Manual Startup
 
