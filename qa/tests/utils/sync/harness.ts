@@ -600,7 +600,7 @@ export class IndexerSyncHarness {
 
   /**
    * The first service that exited non-zero, if any: the stack is the one
-   * `midnight-indexer` service, so in practice that one.
+   * `indexer` service, so in practice that one.
    */
   private exitedService(): ServiceExit | undefined {
     const result = spawnSync('docker', this.composeArgs(['ps', '--all', '--format', 'json']), {

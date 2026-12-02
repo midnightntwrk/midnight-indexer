@@ -238,7 +238,7 @@ describe('indexer sync compatibility', () => {
       // log inside the `error` field of the supervisor's line for the failed
       // chain-indexer, rendered as a single JSON object by the logging layer.
       const line =
-        'midnight-indexer-1  | {"timestamp":"2026-08-19T17:17:34.390320+00:00[Etc/UTC]",' +
+        'indexer-1  | {"timestamp":"2026-08-19T17:17:34.390320+00:00[Etc/UTC]",' +
         '"level":"ERROR","target":"midnight_indexer::supervisor",' +
         '"file":"midnight-indexer/src/supervisor.rs","message":"chain-indexer exited with ERROR",' +
         '"kvs":{"backtrace":"disabled backtrace","error":"index_blocks_task failed: zswap ' +
@@ -268,7 +268,7 @@ describe('indexer sync compatibility', () => {
       ctx.task!.meta.custom = { labels: ['Sync', 'Negative'] };
 
       const line =
-        'midnight-indexer-1  | {"level":"ERROR","target":"midnight_indexer",' +
+        'indexer-1  | {"level":"ERROR","target":"midnight_indexer",' +
         '"message":"process exited with ERROR","kvs":{"error":"index_blocks_task failed: ' +
         'apply transactions to ledger state: malformed transaction: invalid network ID - ' +
         "expect 'devnet' found 'qanet'\"}}";
@@ -289,7 +289,7 @@ describe('indexer sync compatibility', () => {
       ctx.task!.meta.custom = { labels: ['Sync', 'Negative'] };
 
       const line =
-        'midnight-indexer-1  | {"level":"ERROR","target":"midnight_indexer",' +
+        'indexer-1  | {"level":"ERROR","target":"midnight_indexer",' +
         '"message":"process panicked","kvs":{"panic":"called `Option::unwrap()` on a ' +
         '`None` value"}}';
 
@@ -305,7 +305,7 @@ describe('indexer sync compatibility', () => {
     test('should not treat a routine log line as a bail-out', (ctx: TestContext) => {
       ctx.task!.meta.custom = { labels: ['Sync', 'Negative'] };
 
-      const line = 'midnight-indexer-1  | {"level":"INFO","message":"block indexed","height":58}';
+      const line = 'indexer-1  | {"level":"INFO","message":"block indexed","height":58}';
 
       expect(isBailOutLine(line)).toBe(false);
       expect(parseStateRootMismatch(line)).toBeUndefined();
@@ -375,7 +375,7 @@ describe('indexer sync compatibility', () => {
 
       const lines: string[] = [];
       const assembler = createLineAssembler((line) => lines.push(line));
-      const full = 'midnight-indexer-1  | {"message":"process exited with ERROR"}\n';
+      const full = 'indexer-1  | {"message":"process exited with ERROR"}\n';
       const split = full.indexOf('ERROR') + 2;
 
       assembler.push(Buffer.from(full.slice(0, split)));

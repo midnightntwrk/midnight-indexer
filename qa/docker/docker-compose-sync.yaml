@@ -21,7 +21,7 @@
 # `docker compose -f qa/docker/docker-compose-sync.yaml up` works if the SYNC_* and APP__*
 # variables are exported.
 #
-# One service, `midnight-indexer`: the single indexer binary, SQLite, in-process channels.
+# One service, `indexer`: the single indexer binary, SQLite, in-process channels.
 #
 # Host ports are offset so this never collides with the root docker-compose.yaml stack:
 #   8188 -> indexer API 8088, 9100 -> metrics 9000.
@@ -40,7 +40,7 @@
 # stack, and the stack is destroyed with its volumes when the run ends.
 
 services:
-  midnight-indexer:
+  indexer:
     image: "${SYNC_IMAGE_REGISTRY:-midnightntwrk}/midnight-indexer:${SYNC_INDEXER_TAG:?SYNC_INDEXER_TAG must be set}"
     restart: "no"
     # Always re-resolve the tag: this suite reports on published images, and
