@@ -117,7 +117,8 @@ pinned in `Cargo.lock`.
 - No workflow in this repository targets a deployed environment; a run against one
   supplies `INDEXER_HOST` and `NODE_HOST` (see `qa/tests/README.md`).
 
-Devnet and qanet test execution is maintained in `shieldedtech/shielded-gitops`
+Devnet and qanet are private environments unreachable from public GitHub-hosted
+runners. Their test execution is maintained in `shieldedtech/shielded-gitops`
 using private Kubernetes ARC runners and prebuilt test images:
 
 - [Private integration tests](https://github.com/shieldedtech/shielded-gitops/blob/main/.github/workflows/private-indexer-integration.yml)

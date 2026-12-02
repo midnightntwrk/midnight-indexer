@@ -225,7 +225,7 @@ This controls the version segment in the API endpoint paths (e.g. `/api/v3/graph
 
 #### Indexer Blue/Green Instance
 
-The blue/green environments run two indexer instances behind the `indexer.<env>.midnight.network` URL. In normal conditions that URL points at whichever instance is currently primary; a new indexer version is rolled out to the secondary instance first, so QA can validate it before it is promoted. To target a specific instance, set the `INDEXER_INSTANCE` environment variable:
+For a deployment with blue/green instances, set `INDEXER_HOST` to its primary `indexer.<domain>` host. In normal conditions that URL points at whichever instance is currently primary; a new indexer version is rolled out to the secondary instance first, so QA can validate it before it is promoted. To target a specific instance, set the `INDEXER_INSTANCE` environment variable:
 
 ```bash
 # Target the blue instance
@@ -235,15 +235,15 @@ INDEXER_INSTANCE=blue TARGET_ENV=<env> INDEXER_HOST=<indexer host> NODE_HOST=<no
 INDEXER_INSTANCE=green TARGET_ENV=<env> INDEXER_HOST=<indexer host> NODE_HOST=<node host> bun run test:smoke
 ```
 
-This rewrites the indexer host to `indexer-blue.<env>.midnight.network` / `indexer-green.<env>.midnight.network` for both the HTTP and WebSocket clients. If not set, the clients use the primary `indexer.<env>.midnight.network` URL. The value is case-insensitive and accepts only `blue` or `green`; any other value fails fast.
+This rewrites the indexer host to `indexer-blue.<domain>` / `indexer-green.<domain>` for both the HTTP and WebSocket clients. If not set, the clients use the primary `indexer.<domain>` URL. The value is case-insensitive and accepts only `blue` or `green`; any other value fails fast.
 
-**Supported environments:** `INDEXER_INSTANCE` is only meaningful on the blue/green environments, such as `preview`. It is ignored on `undeployed` (localhost has no blue/green split) and has no usable target on a single-instance environment — see the preflight behaviour below. It rewrites a leading `indexer.` label, so with an `INDEXER_HOST` that does not start with `indexer.` it fails fast: put the instance's own host in `INDEXER_HOST` instead.
+**Supported environments:** `INDEXER_INSTANCE` is only meaningful on the blue/green environments, such as `preview`. It is ignored on `undeployed` (localhost has no blue/green split) and has no usable target on a single-instance environment — see the preflight behaviour below. It rewrites a leading `indexer.` label, so with an `INDEXER_HOST` that does not start with `indexer.` it fails fast: put the instance's own host in `INDEXER_HOST` and unset `INDEXER_INSTANCE` instead.
 
 When `INDEXER_INSTANCE` is set, a preflight check hits the resolved host's `/ready` endpoint before any tests run and fails fast with a clear message if the target isn't usable:
 
 - **HTTP 200** — routed and ready; tests proceed.
 - **HTTP 503** — routed but the instance hasn't caught up yet; wait for it to finish syncing.
-- **HTTP 404 / anything else** — no ingress for that colour. Only the *secondary* instance gets a colour-suffixed host; the *primary* is served at the bare `indexer.<env>` URL and flips colour on promotion. A 404 therefore means the chosen colour is currently the primary — target the other colour, or unset `INDEXER_INSTANCE`. (This also covers single-instance environments.)
+- **HTTP 404 / anything else** — no ingress for that colour. Only the *secondary* instance gets a colour-suffixed host; the *primary* is served at the bare `indexer.<domain>` URL and flips colour on promotion. A 404 therefore means the chosen colour is currently the primary — target the other colour, or unset `INDEXER_INSTANCE`. (This also covers single-instance environments.)
 
 #### Vitest Worker Pool Cap
 
