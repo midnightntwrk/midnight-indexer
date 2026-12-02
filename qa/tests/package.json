@@ -72,11 +72,12 @@
     "testcontainers": "^12.1.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.10",
-    "ws": "^8.21.1",
+    "ws": "^8.23.1",
     "xmlbuilder2": "^4.0.3",
     "zod": "^4.6.7"
   },
   "overrides": {
+    "ws": "^8.23.1",
     "minimatch": "^10.2.5",
     "cross-spawn": "^7.1.2",
     "brace-expansion": "^5.0.11",
