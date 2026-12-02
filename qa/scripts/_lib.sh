@@ -156,8 +156,8 @@ wait_for_indexer_ready() {
     if [ "$ready" -ne 1 ]; then
         echo "ERROR: Indexer API did not become ready within ${budget}s. Dumping container state:"
         docker compose ps
-        echo "Last 50 lines of midnight-indexer logs:"
-        docker compose logs --tail=50 midnight-indexer 2>&1 || true
+        echo "Last 50 lines of indexer logs:"
+        docker compose logs --tail=50 indexer 2>&1 || true
         exit 1
     fi
 }

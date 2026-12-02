@@ -230,7 +230,7 @@ cat > "$COMPOSE_OVERRIDE" <<EOF
 services:
   node:
     ports: !override ["${NODE_RPC_PORT}:9944"]
-  midnight-indexer:
+  indexer:
     ports: !override ["${INDEXER_API_PORT}:8088"]
 EOF
 COMPOSE_FILES+=(-f "$COMPOSE_OVERRIDE")
@@ -341,10 +341,10 @@ echo ">>> Step 8: Asserting the indexer crossed the boundary..."
 # A failed crossing bails in the chain-indexer with one of these (application.rs); older images may
 # also report "zswap state root mismatch ...":
 #   "translate ledger state" | "ledger state root mismatch ..."
-if compose logs midnight-indexer 2>&1 \
+if compose logs indexer 2>&1 \
      | grep -Eiq "ledger state root mismatch|zswap state root mismatch|translate ledger state"; then
   echo "ERROR: chain-indexer reported a boundary failure. Offending log lines:" >&2
-  compose logs midnight-indexer 2>&1 \
+  compose logs indexer 2>&1 \
     | grep -Ei "ledger state root mismatch|zswap state root mismatch|translate ledger state" >&2
   exit 1
 fi
@@ -365,14 +365,14 @@ for i in {1..20}; do
 done
 if [ -z "$FINAL_HEIGHT" ]; then
   echo "ERROR: the indexer has not indexed a block of specVersion ${POST_SPEC} (latest: ${LATEST:-none})." >&2
-  compose logs --tail=50 midnight-indexer >&2 || true
+  compose logs --tail=50 indexer >&2 || true
   exit 1
 fi
 echo "Final indexed height: ${FINAL_HEIGHT} (post-fork specVersion ${POST_SPEC})"
 echo ""
 echo "SUCCESS: no boundary root/translate mismatch; the indexer crossed 8 -> 9 and kept indexing."
 echo "Inspect further:"
-echo "  compose logs -f midnight-indexer"
+echo "  compose logs -f indexer"
 echo "  curl -s ${INDEXER_API}/api/v4/graphql -H 'Content-Type: application/json' -d '{\"query\":\"{ block { height } }\"}'"
 echo "Tear down:"
 echo "  compose down --volumes --remove-orphans"

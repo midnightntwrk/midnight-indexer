@@ -18,7 +18,7 @@
  * need to observe state the GraphQL API does not expose (e.g. the wallet
  * keep-alive heartbeat).
  *
- * The database is a SQLite file on the `midnight-indexer` service's `/data`
+ * The database is a SQLite file on the `indexer` service's `/data`
  * volume. A throwaway `sqlite3` container mounts that volume read-only, so it
  * cannot change the live databases, and opens the file with `-readonly`.
  * SQLite (3.22 and later) reads a WAL database on a read-only mount as long as
@@ -37,7 +37,7 @@ import { promisify } from 'util';
 
 const execFileAsync = promisify(execFile);
 
-const INDEXER_SERVICE = 'midnight-indexer';
+const INDEXER_SERVICE = 'indexer';
 const INDEXER_DB = '/data/indexer.sqlite';
 // The `appuser` the midnight-indexer image runs as.
 const INDEXER_USER = '10001:10001';
