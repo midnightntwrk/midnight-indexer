@@ -23,7 +23,7 @@ publish       = false
 [workspace.dependencies]
 # Ledger v8 and v9. base-crypto, serialize and storage-core are shared by both majors.
 #
-# These pins match midnight-node `node-2.1.300-rc.2` crate for crate, and each carries
+# These pins match midnight-node `node-2.1.300` crate for crate, and each carries
 # an `=` pin. Where the node declares a caret req, the pin holds the version the
 # node resolves to. `v8-to-v9-state-translation` builds on these exact types, and
 # the fork-boundary block compares the arena root the indexer derives against the
@@ -127,11 +127,9 @@ walkdir                     = { version = "2.5" }
 
 [patch.crates-io]
 # These versions are not on crates.io, so they resolve from the per-crate tags midnight-node
-# `node-2.1.300-rc.2` patches in. `midnight-transient-crypto` is patched once per major: the 3.x
+# `node-2.1.300` patches in. `midnight-transient-crypto` is patched once per major: the 3.x
 # entry serves ledger 9, the renamed `-v2` entry serves ledger 8.
-midnight-ledger-v9           = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "crate-ledger-9.1.0.2-rc.0" }
-midnight-storage             = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "storage-3.1.0-rc.0" }
-midnight-storage-core        = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "storage-core-1.2.4-rc.0" }
+midnight-storage-core       = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "storage-core-1.2.4-rc.0" }
 midnight-transient-crypto    = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "transient-crypto-3.1.1-rc.0" }
 midnight-transient-crypto-v2 = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "transient-crypto-2.2.1-rc.0", package = "midnight-transient-crypto" }
 

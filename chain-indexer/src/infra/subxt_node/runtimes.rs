@@ -901,7 +901,7 @@ mod tests {
         ("2.0.0-rc.4", 2_000_000),
         ("2.1.0-rc.4", 2_001_000),
         ("2.1.101", 2_001_100),
-        ("2.1.300-rc.2", 2_001_300),
+        ("2.1.300", 2_001_300),
     ];
 
     /// `STATE_KEY_STORAGE_KEY` against the statically typed `Midnight::StateKey` address of every
@@ -942,7 +942,7 @@ mod tests {
             &STATE_KEY_STORAGE_KEY,
             &state_key,
             |value| value,
-            "2.1.300-rc.2",
+            "2.1.300",
             2_001_300,
         );
     }
