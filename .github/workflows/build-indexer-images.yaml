@@ -529,7 +529,6 @@ jobs:
         env:
           REGISTRY: *resolved-registry
         with:
-          target_env: undeployed
           # Per-arch tag: see the `needs:` note above.
           indexer_tag: ${{ steps.tags.outputs.indexer_tag }}-amd64
           node_image: ${{ env.NODE_IMAGE }}

@@ -114,10 +114,19 @@ pinned in `Cargo.lock`.
 ## Against deployed environments
 
 - CI runs against an **ephemeral fresh node**, never a deployed env.
-- Scheduled monitors (`.github/workflows/qa-test-*`, business hours) hit
-  `indexer.<env>.midnight.network` for devnet / qanet / preprod / preview and run
-  block-subscription + ledger-event streaming tests - they validate the **API** (streaming
-  continuity, shape), **not** an indexer-vs-node root diff.
+- No workflow in this repository targets a deployed environment; a run against one
+  supplies `INDEXER_HOST` and `NODE_HOST` (see `qa/tests/README.md`).
+
+Devnet and qanet are private environments unreachable from public GitHub-hosted
+runners. Their test execution is maintained in `shieldedtech/shielded-gitops`
+using private Kubernetes ARC runners and prebuilt test images:
+
+- [Private integration tests](https://github.com/shieldedtech/shielded-gitops/blob/main/.github/workflows/private-indexer-integration.yml)
+- [Private subscription tests](https://github.com/shieldedtech/shielded-gitops/blob/main/.github/workflows/private-indexer-subscriptions.yml)
+
+The test harness remains reusable with explicit hosts. Removing public-repository
+workflows does not establish replacement acceptance; GitOps validation and
+schedule activation are tracked separately.
 
 ## See also
 

@@ -1,30 +1,27 @@
 name: QA integration tests
 description: >-
-  Run the QA smoke and integration suites against a target environment, standing
-  a local docker-compose stack up first when the target is `undeployed`.
+  Stand a local docker-compose stack up and run the QA smoke and integration
+  suites against it (`TARGET_ENV=undeployed`).
 
   build-indexer-images runs this composite in the job that derives the tags.
   Callers that want their own workflow run wrap it in
   qa-integration-tests-base-workflow.yml.
 
 inputs:
-  target_env:
-    description: Midnight target environment (undeployed/devnet/qanet/preview/preprod)
-    required: true
   node_image:
     description: Node image repository
     required: false
     default: ghcr.io/midnightntwrk/midnight-node
   node_tag:
-    description: Node image tag (undeployed only)
+    description: Node image tag
     required: false
     default: latest
   indexer_tag:
-    description: Indexer image tag (undeployed only)
+    description: Indexer image tag
     required: false
     default: latest
   node_toolkit_tag:
-    description: Node toolkit image tag (defaults to the local node tag or latest-main on deployed targets)
+    description: Node toolkit image tag (defaults to the local node tag)
     required: false
     default: ""
   image_registry:
@@ -47,15 +44,15 @@ inputs:
     required: false
     default: ""
   app_infra_secret:
-    description: APP__INFRA__SECRET for the local stack (undeployed only)
+    description: APP__INFRA__SECRET for the local stack
     required: false
     default: ""
   storage_password:
-    description: APP__INFRA__STORAGE__PASSWORD for the local stack (undeployed only)
+    description: APP__INFRA__STORAGE__PASSWORD for the local stack
     required: false
     default: ""
   pub_sub_password:
-    description: APP__INFRA__PUB_SUB__PASSWORD for the local stack (undeployed only)
+    description: APP__INFRA__PUB_SUB__PASSWORD for the local stack
     required: false
     default: ""
 
@@ -75,7 +72,7 @@ runs:
         bun-version: 1.3.13
 
     - name: Login to GHCR for node images
-      if: inputs.target_env == 'undeployed' && (inputs.node_image_token != '' || inputs.packages_read_token != '')
+      if: (inputs.node_image_token != '' || inputs.packages_read_token != '')
       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       with:
         registry: ghcr.io
@@ -83,7 +80,6 @@ runs:
         password: ${{ inputs.node_image_token || inputs.packages_read_token }}
 
     - name: Pre-pull node and toolkit images
-      if: inputs.target_env == 'undeployed'
       shell: bash
       env:
         NODE_IMAGE: ${{ inputs.node_image }}
@@ -94,12 +90,12 @@ runs:
         docker pull "${NODE_IMAGE}-toolkit:${NODE_TOOLKIT_TAG:-$NODE_TAG}"
 
     - name: Log out of GHCR after node pulls
-      if: inputs.target_env == 'undeployed' && inputs.node_image_token != '' && inputs.packages_read_token == ''
+      if: inputs.node_image_token != '' && inputs.packages_read_token == ''
       shell: bash
       run: docker logout ghcr.io
 
     - name: Login to GHCR
-      if: inputs.packages_read_token != '' && (inputs.target_env != 'undeployed' || inputs.node_image_token != '')
+      if: inputs.packages_read_token != '' && inputs.node_image_token != ''
       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       with:
         registry: ghcr.io
@@ -111,7 +107,6 @@ runs:
     # separate download time from environment startup time. Images already
     # present make this a cheap manifest check.
     - name: Pull images
-      if: inputs.target_env == 'undeployed'
       shell: bash
       env:
         NODE_IMAGE: ${{ inputs.node_image }}
@@ -128,7 +123,6 @@ runs:
         docker pull "$(. ./qa/scripts/_lib.sh && printf '%s' "$ALPINE_IMAGE")"
 
     - name: Startup local environment
-      if: inputs.target_env == 'undeployed'
       shell: bash
       env:
         NODE_IMAGE: ${{ inputs.node_image }}
@@ -161,28 +155,27 @@ runs:
       working-directory: qa/tests
       run: bun install --frozen-lockfile
 
-    # Undeployed tests default to the local node tag to keep toolkit metadata in sync with the node.
-    # Deployed tests default to latest-main unless the caller selects a toolkit tag.
+    # Match toolkit metadata to the node running in the local stack.
     - name: Run smoke tests
       shell: bash
       working-directory: qa/tests
       env:
-        TARGET_ENV: ${{ inputs.target_env }}
-        LOG_LEVEL: DEBUG
+        TARGET_ENV: undeployed
         NODE_IMAGE: ${{ inputs.node_image }}
-        NODE_TAG: ${{ inputs.target_env == 'undeployed' && inputs.node_tag || '' }}
-        NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || (inputs.target_env == 'undeployed' && inputs.node_tag) || '' }}
+        LOG_LEVEL: DEBUG
+        NODE_TAG: ${{ inputs.node_tag }}
+        NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
       run: bun run test smoke
 
     - name: Run integration tests
       shell: bash
       working-directory: qa/tests
       env:
-        TARGET_ENV: ${{ inputs.target_env }}
-        LOG_LEVEL: DEBUG
+        TARGET_ENV: undeployed
         NODE_IMAGE: ${{ inputs.node_image }}
-        NODE_TAG: ${{ inputs.target_env == 'undeployed' && inputs.node_tag || '' }}
-        NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || (inputs.target_env == 'undeployed' && inputs.node_tag) || '' }}
+        LOG_LEVEL: DEBUG
+        NODE_TAG: ${{ inputs.node_tag }}
+        NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
       run: bun run test integration
 
     - name: Generate API coverage report (non-blocking)
@@ -190,7 +183,7 @@ runs:
       shell: bash
       working-directory: qa/tests
       env:
-        TARGET_ENV: ${{ inputs.target_env }}
+        TARGET_ENV: undeployed
       # `|| true` rather than `continue-on-error:`, which composite steps do not
       # take. Same effect: a coverage-tooling failure never reds the suite.
       run: bun run coverage:generate --target-env="$TARGET_ENV" --indexer-api-version=v4 || true
@@ -199,7 +192,7 @@ runs:
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: junit-integration-test-reports-${{ inputs.target_env }}
+        name: junit-integration-test-reports-undeployed
         path: ./qa/tests/reports/custom-junit-report.xml
         if-no-files-found: warn
 
@@ -207,13 +200,13 @@ runs:
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: qa-integration-tests-${{ inputs.target_env }}-logs
+        name: qa-integration-tests-undeployed-logs
         path: ./qa/tests/logs
 
     - name: Upload API coverage report
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: qa-api-coverage-${{ inputs.target_env }}
+        name: qa-api-coverage-undeployed
         path: ./qa/tests/coverage/output/**
         if-no-files-found: warn
