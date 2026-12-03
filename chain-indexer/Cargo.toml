@@ -61,12 +61,15 @@ walkdir   = { workspace = true }
 # into the ledger arena directly, which production chain-indexer code does not.
 midnight-coin-structure_v2  = { workspace = true }
 midnight-coin-structure_v3  = { workspace = true }
+midnight-coin-structure_v4  = { workspace = true }
 midnight-onchain-runtime_v3 = { workspace = true }
 midnight-onchain-runtime_v4 = { workspace = true }
+midnight-onchain-runtime_v5 = { workspace = true }
 midnight-serialize_v1       = { workspace = true }
 midnight-storage-core_v1    = { workspace = true, features = [ "layout-v2", "gc-v1" ] }
 midnight-zswap_v8           = { workspace = true }
 midnight-zswap_v9           = { workspace = true }
+midnight-zswap_v10          = { workspace = true }
 
 [[bench]]
 name              = "ledger_state"

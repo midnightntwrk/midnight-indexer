@@ -4,13 +4,14 @@ How to move the indexer to a new `midnight-ledger` release.
 
 ## Why this is fiddly
 
-The indexer supports **two ledger majors at once**, so it can index chains that
+The indexer supports **several ledger majors at once**, so it can index chains that
 straddle a protocol upgrade:
 
 | Ledger | Protocol versions | Source    |
 | ------ | ----------------- | --------- |
 | v8     | `0.22`, `1.0`     | crates.io |
-| v9     | `2.0`             | crates.io |
+| v9     | `2.0`, `2.1`      | crates.io |
+| v10    | `3.0`             | ledger release-candidate tags via `[patch.crates-io]` |
 
 The mapping is `ProtocolVersion::ledger_version` in
 `indexer-common/src/domain/protocol_version.rs`. Both stacks come in side by
@@ -26,10 +27,12 @@ side via suffixed aliases in `[workspace.dependencies]` - e.g.
 Every ledger crate in `[workspace.dependencies]` carries an `=` pin to the
 version the matching
 [`midnightntwrk/midnight-node`](https://github.com/midnightntwrk/midnight-node)
-release resolves in its `Cargo.lock`. The one git dependency is
-`v8-to-v9-state-translation` in `indexer-common/Cargo.toml`, pinned to the same
+release resolves in its `Cargo.lock`. The git dependencies are
+`v8-to-v9-state-translation` and `v9-to-v10-state-translation` in
+`indexer-common/Cargo.toml`, pinned to the same
 [`midnightntwrk/midnight-ledger`](https://github.com/midnightntwrk/midnight-ledger)
-tag as the node. The fork-boundary block compares the arena root the indexer
+tag or commit as the node, and the ledger 10 release candidates, which the root
+`Cargo.toml` patches in from the same per-crate tags the node uses. The fork-boundary block compares the arena root the indexer
 derives against the node's, so any drift from the node breaks that block.
 
 The comment block above the ledger aliases in the root `Cargo.toml` is the

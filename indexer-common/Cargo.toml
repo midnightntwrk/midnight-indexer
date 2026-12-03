@@ -36,6 +36,13 @@ midnight-onchain-state_v4    = { workspace = true }
 midnight-storage_v3          = { workspace = true, features = [ "state-translation" ] }
 midnight-transient-crypto_v3 = { workspace = true }
 midnight-zswap_v9            = { workspace = true }
+midnight-coin-structure_v4   = { workspace = true }
+midnight-ledger_v10          = { workspace = true }
+midnight-onchain-runtime_v5  = { workspace = true }
+midnight-onchain-state_v5    = { workspace = true, features = [ "public-internal-structure" ] }
+midnight-storage_v4          = { workspace = true, features = [ "state-translation" ] }
+midnight-transient-crypto_v4 = { workspace = true }
+midnight-zswap_v10           = { workspace = true }
 # The ledger team's v8->v9 translation table, which is not on crates.io. Keep
 # this tag equal to the node's (`midnight-node`'s workspace Cargo.toml): the
 # indexer re-derives the translated arena root and compares it against the
@@ -44,6 +51,9 @@ midnight-zswap_v9            = { workspace = true }
 # `midnight-onchain-state` instance per ledger major and one
 # `midnight-storage-core` arena with the rest of the graph.
 v8-to-v9-state-translation = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "state-translation-v8-v9-node-2.1.101" }
+# The ledger team's v9->v10 table, pinned to the commit `node-3.0.0-alpha.1` migrates with. It is
+# untagged, so it is pinned by rev; its ledger 10 side resolves through the workspace patches.
+v9-to-v10-state-translation = { git = "https://github.com/midnightntwrk/midnight-ledger", rev = "7ab0f1077d1347fd4fcc364c28088c103acff39b" }
 anyhow                       = { workspace = true, optional = true }
 async-nats                   = { workspace = true, optional = true }
 chacha20poly1305             = { workspace = true, features = [ "std" ] }

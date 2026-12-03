@@ -103,3 +103,7 @@ macro_rules! node_ledger {
 
 node_ledger!(NodeLedgerV8, midnight_ledger_v8::structure::LedgerState<D>);
 node_ledger!(NodeLedgerV9, midnight_ledger_v9::structure::LedgerState<D>);
+node_ledger!(
+    NodeLedgerV10,
+    midnight_ledger_v10::structure::LedgerState<D>
+);

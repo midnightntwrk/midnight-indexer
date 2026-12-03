@@ -33,8 +33,8 @@ type Hasher = <v1_1::LedgerDb as DB>::Hasher;
 /// A contract's filtered zswap state, resident in the ledger arena.
 ///
 /// Unlike [super::ContractState] this is not version-dispatched, because there is nothing to
-/// dispatch on and nothing to gain: zswap's `State` tags itself `zswap-ledger-state[v5]` in both
-/// ledger v8 and v9, so a key written under either version deserializes as either type and the
+/// dispatch on and nothing to gain: zswap's `State` tags itself `zswap-ledger-state[v5]` in
+/// ledger v8, v9 and v10, so a key written under any of them deserializes as any of the types and the
 /// bytes handed back to clients are the same in both cases — exactly as today, where the stored
 /// blob carries that one tag regardless of the block's protocol version.
 ///

@@ -18,6 +18,7 @@ mod pinning;
 mod secret_key;
 mod state_key;
 mod state_translation_v8_to_v9;
+mod state_translation_v9_to_v10;
 mod transaction;
 mod zswap_state;
 
@@ -47,9 +48,14 @@ use midnight_ledger_v9::{
     dust::INITIAL_DUST_PARAMETERS as INITIAL_DUST_PARAMETERS_V9,
     structure::{ProofMarker as ProofMarkerV9, Signature as SignatureV9},
 };
+use midnight_ledger_v10::{
+    dust::INITIAL_DUST_PARAMETERS as INITIAL_DUST_PARAMETERS_V10,
+    structure::{ProofMarker as ProofMarkerV10, Signature as SignatureV10},
+};
 use midnight_serialize_v1::{Serializable, Tagged, tagged_serialize};
 use midnight_transient_crypto_v2::commitment::PureGeneratorPedersen;
 use midnight_transient_crypto_v3::commitment::PureGeneratorPedersen as PureGeneratorPedersenV9;
+use midnight_transient_crypto_v4::commitment::PureGeneratorPedersen as PureGeneratorPedersenV10;
 use std::io;
 use thiserror::Error;
 
@@ -68,6 +74,20 @@ type TransactionV9<D> = midnight_ledger_v9::structure::Transaction<
 
 type IntentV9<D> =
     midnight_ledger_v9::structure::Intent<SignatureV9, ProofMarkerV9, PureGeneratorPedersenV9, D>;
+
+type TransactionV10<D> = midnight_ledger_v10::structure::Transaction<
+    SignatureV10,
+    ProofMarkerV10,
+    PureGeneratorPedersenV10,
+    D,
+>;
+
+type IntentV10<D> = midnight_ledger_v10::structure::Intent<
+    SignatureV10,
+    ProofMarkerV10,
+    PureGeneratorPedersenV10,
+    D,
+>;
 
 /// Ledger related errors.
 #[derive(Debug, Error)]
@@ -176,6 +196,11 @@ pub fn dust_parameters(ledger_version: LedgerVersion) -> Result<DustParameters, 
             night_dust_ratio: INITIAL_DUST_PARAMETERS_V9.night_dust_ratio,
             generation_decay_rate: INITIAL_DUST_PARAMETERS_V9.generation_decay_rate,
             dust_grace_period: INITIAL_DUST_PARAMETERS_V9.dust_grace_period.as_seconds() as u64,
+        },
+        LedgerVersion::V10 => DustParameters {
+            night_dust_ratio: INITIAL_DUST_PARAMETERS_V10.night_dust_ratio,
+            generation_decay_rate: INITIAL_DUST_PARAMETERS_V10.generation_decay_rate,
+            dust_grace_period: INITIAL_DUST_PARAMETERS_V10.dust_grace_period.as_seconds() as u64,
         },
     };
 

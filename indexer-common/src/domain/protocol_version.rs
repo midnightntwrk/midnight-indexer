@@ -33,7 +33,7 @@ impl ProtocolVersion {
             ProtocolVersion::V1_0(_) => LedgerVersion::V8,
             ProtocolVersion::V2_0(_) => LedgerVersion::V9,
             ProtocolVersion::V2_1(_) => LedgerVersion::V9,
-            ProtocolVersion::V3_0(_) => LedgerVersion::V9,
+            ProtocolVersion::V3_0(_) => LedgerVersion::V10,
         }
     }
 
@@ -119,25 +119,24 @@ pub enum ProtocolVersionError {
 pub enum LedgerVersion {
     V8,
     V9,
+    V10,
 }
 
 impl LedgerVersion {
     /// Every ledger version, oldest first.
     #[cfg(any(test, feature = "testing"))]
-    pub const ALL: [Self; 2] = {
+    pub const ALL: [Self; 3] = {
         // An exhaustive match, so that a new version fails to compile here until it is added to
         // the array as well.
         match Self::V8 {
-            Self::V8 | Self::V9 => {}
+            Self::V8 | Self::V9 | Self::V10 => {}
         }
-        [Self::V8, Self::V9]
+        [Self::V8, Self::V9, Self::V10]
     };
 
     pub const OLDEST: Self = Self::V8;
-    // Dust-query decode version. This build serves ledger-9 chains (devnet and
-    // stagenet under the node 2.0 rollout). Deriving the version per chain
-    // rather than from this constant is the tracked follow-up.
-    pub const LATEST: Self = Self::V9;
+    /// The newest ledger version; the DUST queries fall back to it before any state is indexed.
+    pub const LATEST: Self = Self::V10;
 
     /// Which incarnation of the DUST generation tree this ledger version writes
     /// into.
@@ -159,10 +158,11 @@ impl LedgerVersion {
     /// - V9 -> 1, because the 8 -> 9 translation replaces dust state with
     ///   `DustState::default()` (midnight-node #2012, backported as #2057) and
     ///   the node then replays only cNIGHT's slice of the generating set.
+    /// - V10 -> 1, because the 9 -> 10 translation recasts dust state unchanged.
     pub const fn dust_epoch(self) -> i64 {
         match self {
             Self::V8 => 0,
-            Self::V9 => 1,
+            Self::V9 | Self::V10 => 1,
         }
     }
 }
@@ -216,7 +216,7 @@ mod tests {
                 V1_0(_) => (1_000_000..1_001_000, LedgerVersion::V8, NodeVersion::V1_0),
                 V2_0(_) => (2_000_000..2_001_000, LedgerVersion::V9, NodeVersion::V2_0),
                 V2_1(_) => (2_001_000..2_002_000, LedgerVersion::V9, NodeVersion::V2_1),
-                V3_0(_) => (3_000_000..3_001_000, LedgerVersion::V9, NodeVersion::V3_0),
+                V3_0(_) => (3_000_000..3_001_000, LedgerVersion::V10, NodeVersion::V3_0),
             };
 
             assert!(versions.contains(&version), "{version}");

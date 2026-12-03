@@ -552,8 +552,9 @@ fn regular_transactions() -> Vec<(Vec<u8>, LedgerVersion)> {
         ("block_164460_tx.raw", LedgerVersion::V8),
         ("block_1788980_tx.raw", LedgerVersion::V8),
         ("v8_regular_tx_deploy_undeployed.raw", LedgerVersion::V8),
-        ("tx_1_2_2.raw", LedgerVersion::V9),
-        ("tx_1_2_3.raw", LedgerVersion::V9),
+        ("v10_regular_tx_deploy_undeployed.raw", LedgerVersion::V10),
+        ("tx_1_2_2.raw", LedgerVersion::V10),
+        ("tx_1_2_3.raw", LedgerVersion::V10),
         ("v9_regular_tx_devnet_182048.raw", LedgerVersion::V9),
         ("v9_regular_tx_devnet_210505.raw", LedgerVersion::V9),
     ]
