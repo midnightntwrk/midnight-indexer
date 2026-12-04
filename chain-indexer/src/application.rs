@@ -1016,7 +1016,6 @@ mod tests {
         signal::unix::{SignalKind, signal},
         sync::watch,
     };
-    #[cfg(feature = "standalone")]
     use {crate::infra::storage::testing::storage, indoc::indoc};
 
     #[test]
@@ -1119,7 +1118,6 @@ mod tests {
 
     // After a restart the latest saved system parameters are read back from the database, so the
     // node's unchanged parameters record nothing and only what the node changed is recorded.
-    #[cfg(feature = "standalone")]
     #[tokio::test]
     async fn system_parameters_are_loaded_after_a_restart() -> anyhow::Result<()> {
         let (_dir, _pool, mut storage) = storage().await;
@@ -1188,7 +1186,6 @@ mod tests {
 
     // No two consecutive stored D-parameters are equal, across a restart too: a block records the
     // node's D-parameter only when it differs from the latest stored.
-    #[cfg(feature = "standalone")]
     #[tokio::test]
     async fn no_two_consecutive_d_parameters_are_equal() -> anyhow::Result<()> {
         let (_dir, pool, mut storage) = storage().await;

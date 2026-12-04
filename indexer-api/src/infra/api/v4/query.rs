@@ -1016,7 +1016,7 @@ where
             .map_err_into_server_error(|| "get bridge balance")?;
 
         // Bound concurrent ledger-DB work (issue #595): acquire after the bridge balance SQL above,
-        // so the permit does not cover that Postgres round-trip, but before reading the highest
+        // so the permit does not cover that SQL round-trip, but before reading the highest
         // ledger state. The wait for a permit is unbounded, so a key read before the wait may be
         // garbage collected by the time the ledger state is loaded.
         let _ledger_permit = cx.get_ledger_query_limiter().acquire().await;

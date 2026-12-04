@@ -76,6 +76,7 @@ ignore = [
     #{ crate = "a-crate-that-is-yanked@0.1.1", reason = "you can specify why you are ignoring the yanked crate" },
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 arrives via k256/p256 0.13 in the midnight-ledger and midnight-zk crates; the fix needs their k256/p256 0.14 releases" },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 arrives via midnight-curves 0.3.1, which requires ^4.1.3 while the fix is in 5.1.0; the affected AVX-512 backend builds only on nightly and the toolchain is stable" },
+    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.30 arrives via sqlx 0.8, which pins it, and sqlx 0.9 caps it below 0.38 while the fix is in 0.39; the indexer opens only its own database files, so exploiting it needs write access to the data volume" },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.

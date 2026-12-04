@@ -13,7 +13,6 @@
 
 //! Test support for building ledger transactions in code, classifying why the ledger rejects them, and initializing the ledger DB.
 
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 use crate::infra::ledger_db;
 use crate::{
     domain::{LedgerVersion, SerializedTransaction, ledger::TaggedSerializableExt},
@@ -73,19 +72,7 @@ use midnight_transient_crypto_v3::{
 };
 use rand::{SeedableRng, rngs::StdRng};
 use std::{error::Error as StdError, io, iter};
-#[cfg(feature = "standalone")]
 use tempfile::tempdir;
-#[cfg(feature = "cloud")]
-use {
-    crate::infra::{
-        migrations,
-        pool::postgres::{self, PostgresPool},
-    },
-    sqlx::postgres::PgSslMode,
-    std::time::Duration,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-    testcontainers_modules::postgres::Postgres,
-};
 
 /// Network ID of every transaction this module builds.
 pub const NETWORK_ID: &str = "undeployed";
@@ -93,9 +80,6 @@ pub const NETWORK_ID: &str = "undeployed";
 /// Reference time of ledger tests, in seconds, and the dust `ctime` of their transactions. Any
 /// value of at least 1 works, so that `NOW - 1` does not underflow.
 pub const NOW: u64 = 1_800_000_000;
-
-/// Tag of the `postgres` image every Postgres test container runs, matching the compose files.
-pub const POSTGRES_IMAGE_TAG: &str = "17.12-alpine";
 
 /// Converts `seconds` to the milliseconds ledger block timestamps use.
 pub const fn millis(seconds: u64) -> u64 {
@@ -238,52 +222,11 @@ pub async fn dust_registration(
     Ok(transaction)
 }
 
-/// Initializes the ledger DB on a fresh Postgres container and returns the container, which must outlive the ledger DB's use.
-///
-/// # Errors
-///
-/// Returns an error if the container cannot be started or the migrations cannot be run.
-#[cfg(feature = "cloud")]
-pub async fn init_ledger_db() -> Result<impl Sized, BoxError> {
-    let postgres_container = Postgres::default()
-        .with_db_name("indexer")
-        .with_user("indexer")
-        .with_password(env!("APP__INFRA__STORAGE__PASSWORD"))
-        .with_tag(POSTGRES_IMAGE_TAG)
-        .start()
-        .await?;
-    let postgres_port = postgres_container.get_host_port_ipv4(5432).await?;
-
-    let config = postgres::Config {
-        host: "localhost".to_string(),
-        port: postgres_port,
-        dbname: "indexer".to_string(),
-        user: "indexer".to_string(),
-        password: env!("APP__INFRA__STORAGE__PASSWORD").into(),
-        sslmode: PgSslMode::Prefer,
-        max_connections: 10,
-        idle_timeout: Duration::from_secs(60),
-        max_lifetime: Duration::from_secs(5 * 60),
-        test_before_acquire: true,
-    };
-    let pool = PostgresPool::new(config).await?;
-    migrations::postgres::run(&pool).await?;
-    ledger_db::init(
-        ledger_db::Config {
-            cache_max_nodes: 1_024,
-        },
-        pool,
-    );
-
-    Ok(postgres_container)
-}
-
 /// Initializes the ledger DB in a fresh temporary directory and returns the directory, which must outlive the ledger DB's use.
 ///
 /// # Errors
 ///
 /// Returns an error if the directory or the ledger DB cannot be created.
-#[cfg(feature = "standalone")]
 pub async fn init_ledger_db() -> Result<impl Sized, BoxError> {
     let temp_dir = tempdir()?;
     ledger_db::init(ledger_db::Config {

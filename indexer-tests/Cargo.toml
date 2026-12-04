@@ -15,7 +15,7 @@ anyhow            = { workspace = true }
 clap              = { workspace = true, features = [ "derive" ] }
 derive_more       = { workspace = true, features = [ "display" ] }
 futures           = { workspace = true }
-graphql_client    = { workspace = true, features = [ "reqwest-rustls" ] }
+graphql_client    = { workspace = true, features = [ "reqwest-rustls", "graphql_query_derive" ] }
 indexer-api       = { path = "../indexer-api" }
 indexer-common    = { path = "../indexer-common" }
 itertools         = { workspace = true }
@@ -36,9 +36,4 @@ nix                    = { workspace = true, features = [ "signal" ] }
 subxt                  = { workspace = true, features = [ "jsonrpsee", "native" ] }
 tempfile               = { workspace = true }
 testcontainers         = { workspace = true }
-testcontainers-modules = { workspace = true, features = [ "postgres" ] }
 walkdir                = { workspace = true }
-
-[features]
-cloud      = [ "chain-indexer/cloud", "indexer-api/cloud" ]
-standalone = [ "chain-indexer/standalone", "indexer-api/standalone" ]

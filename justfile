@@ -1,7 +1,5 @@
 set shell := ["bash", "-uc"]
 
-# Can be overridden on the command line: `just feature=standalone`.
-feature := "cloud"
 packages := "indexer-common chain-indexer wallet-indexer indexer-api spo-indexer indexer-standalone indexer-tests"
 rust_version := `grep channel rust-toolchain.toml | sed -r 's/channel = "(.*)"/\1/'`
 latest_node_version := `tail -n 1 NODE_VERSIONS`
@@ -11,7 +9,7 @@ cargo_chef_version := `grep -E '^\s+CARGO_CHEF_VERSION:' .github/workflows/build
 
 check:
     for package in {{packages}}; do \
-        cargo check -p "$package" --tests --features {{feature}}; \
+        cargo check -p "$package" --tests; \
     done
 
 license-headers:
@@ -24,25 +22,23 @@ fmt-check:
     cargo fmt --check
 
 fix:
-    cargo fix --allow-dirty --allow-staged --features {{feature}} --tests
+    cargo fix --allow-dirty --allow-staged --tests
 
 lint:
     for package in {{packages}}; do \
-        cargo clippy -p "$package" --no-deps --tests --features {{feature}} -- -D warnings; \
+        cargo clippy -p "$package" --no-deps --tests -- -D warnings; \
     done
 
 lint-fix:
     for package in {{packages}}; do \
-        cargo clippy -p "$package" --no-deps --tests --fix --allow-dirty --allow-staged --features {{feature}}; \
+        cargo clippy -p "$package" --no-deps --tests --fix --allow-dirty --allow-staged; \
     done
 
 test:
     # We must build the executables needed by the e2e tests!
     # Selecting the whole workspace with tests resolves the same dependency features as nextest, so nextest and the schema check reuse these artifacts.
-    # Naming the binaries keeps this build from overwriting the other feature's executables in target/debug. Cargo still rebuilds chain-indexer because its integration tests need its binary.
-    cargo build --workspace --tests --features {{feature}} --bin indexer-api-cli \
-        {{ if feature == "cloud" { "--bin chain-indexer --bin wallet-indexer --bin indexer-api" } else { "--bin indexer-standalone" } }}
-    cargo nextest run --workspace --exclude indexer-standalone --features {{feature}}
+    cargo build --workspace --tests --bin indexer-api-cli --bin indexer-standalone
+    cargo nextest run --workspace --exclude indexer-standalone
     # Check indexer-api schema:
     "${CARGO_TARGET_DIR:-target}/debug/indexer-api-cli" print-api-schema-v4 > \
         indexer-api/graphql/schema-v4.graphql.check
@@ -52,42 +48,31 @@ test:
 
 # `doc_cfg` (feature badges) is unstable; RUSTC_BOOTSTRAP=1 lets the pinned stable toolchain accept it.
 doc:
-    RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p indexer-common --no-deps --features {{feature}}
-    RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p chain-indexer  --no-deps --features {{feature}}
-    RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p wallet-indexer --no-deps --features {{feature}}
-    RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p indexer-api    --no-deps --features {{feature}}
-    if [ "{{feature}}" = "standalone" ]; then \
-        RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p indexer-standalone --no-deps --features standalone; \
-    fi
+    RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p indexer-common --no-deps
+    RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p chain-indexer  --no-deps
+    RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p wallet-indexer --no-deps
+    RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p indexer-api    --no-deps
+    RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc -p indexer-standalone --no-deps
 
 bench:
-    cargo bench -p indexer-common -p chain-indexer --features standalone
+    cargo bench -p indexer-common -p chain-indexer
 
 all: license-headers check fmt lint test doc
-
-all-all:
-    just feature=cloud all
-    just feature=standalone all
 
 coverage:
     ./coverage.sh
 
 # Measure block sourcing from a node, release build: `just source-throughput <node url> [from] [count]`,
 # by default from genesis to the finalized height. Further settings from env vars, see
-# `chain-indexer/tests/pipelines/source_throughput.rs`. The pipelines don't depend on the feature;
-# standalone is the one that builds without services.
+# `chain-indexer/tests/pipelines/source_throughput.rs`.
 source-throughput url from="0" count="":
     @NODE_URL='{{url}}' SOURCE_FROM={{from}} SOURCE_COUNT={{count}} \
-        cargo nextest run -p chain-indexer --features standalone --release --run-ignored only \
+        cargo nextest run -p chain-indexer --release --run-ignored only \
         -E 'binary(pipelines) & test(source_throughput::)' --no-capture
 
 generate-indexer-api-schema:
-    cargo run -p indexer-api --features {{feature}} --bin indexer-api-cli print-api-schema-v4 > \
+    cargo run -p indexer-api --bin indexer-api-cli print-api-schema-v4 > \
         indexer-api/graphql/schema-v4.graphql
-
-generate-spo-api-schema:
-    cargo run -p spo-api --features cloud --bin spo-api-cli print-api-schema-v1 > \
-        spo-api/graphql/schema-v1.graphql
 
 build-docker-image package profile="dev":
     tag=$(git rev-parse --short=8 HEAD) && \
@@ -102,45 +87,15 @@ build-docker-image package profile="dev":
         -f {{package}}/Dockerfile \
         .
 
-run-chain-indexer node="ws://localhost:9944" network_id="undeployed":
-    docker compose up -d --wait postgres nats
-    RUST_LOG=chain_indexer=debug,indexer_common=debug,fastrace_opentelemetry=off,tracing::span=off,midnight_ledger=warn,midnight_zswap=warn,info \
-        CONFIG_FILE=chain-indexer/config.yaml \
-        APP__APPLICATION__NETWORK_ID={{network_id}} \
-        APP__INFRA__NODE__URL={{node}} \
-        cargo run -p chain-indexer --features {{feature}}
-
-run-wallet-indexer network_id="undeployed":
-    docker compose up -d --wait postgres nats
-    RUST_LOG=wallet_indexer=debug,indexer_common=debug,fastrace_opentelemetry=off,info \
-        CONFIG_FILE=wallet-indexer/config.yaml \
-        APP__APPLICATION__NETWORK_ID={{network_id}} \
-        cargo run -p wallet-indexer --features {{feature}}
-
-run-indexer-api network_id="undeployed":
-    docker compose up -d --wait postgres nats
-    RUST_LOG=indexer_api=debug,indexer_common=debug,info \
-        CONFIG_FILE=indexer-api/config.yaml \
-        APP__APPLICATION__NETWORK_ID={{network_id}} \
-        cargo run -p indexer-api --bin indexer-api --features {{feature}}
-
-run-spo-indexer node="ws://localhost:9944" network_id="undeployed":
-    docker compose up -d --wait postgres
-    RUST_LOG=spo_indexer=debug,indexer_common=debug,fastrace_opentelemetry=off,info \
-        CONFIG_FILE=spo-indexer/config.yaml \
-        APP__APPLICATION__NETWORK_ID={{network_id}} \
-        APP__INFRA__NODE__URL={{node}} \
-        cargo run -p spo-indexer --features {{feature}}
-
 run-indexer-standalone node="ws://localhost:9944" network_id="undeployed":
     mkdir -p target/data
-    RUST_LOG=indexer=debug,chain_indexer=debug,wallet_indexer=debug,indexer_api=debug,indexer_common=debug,fastrace_opentelemetry=off,info \
+    RUST_LOG=indexer=debug,chain_indexer=debug,wallet_indexer=debug,spo_indexer=debug,indexer_api=debug,indexer_common=debug,fastrace_opentelemetry=off,info \
         CONFIG_FILE=indexer-standalone/config.yaml \
         APP__APPLICATION__NETWORK_ID={{network_id}} \
         APP__INFRA__NODE__URL={{node}} \
         APP__INFRA__STORAGE__CNN_URL=target/data/indexer.sqlite \
         APP__INFRA__LEDGER_DB__CNN_URL=target/data/ledger-db.sqlite \
-        cargo run -p indexer-standalone --features standalone
+        cargo run -p indexer-standalone
 
 # generate-node-data wipes `.node/<node_version>`, so it has to run before
 # get-node-metadata writes metadata.scale there.

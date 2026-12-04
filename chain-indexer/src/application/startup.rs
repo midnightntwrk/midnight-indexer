@@ -348,7 +348,7 @@ mod tests {
 
 // The startup plan journals the build in the indexer database once per build: a restart of the
 // same build adds nothing, and another build adds its own entry. SQLite only, needing no container.
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod storage_tests {
     use super::{Build, EnsureContractStateKeys};
     use crate::infra::storage::Storage;

@@ -263,7 +263,6 @@ impl TransactionResult {
 
 /// The variant of a transaction: regular or system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Type)]
-#[cfg_attr(feature = "cloud", sqlx(type_name = "TRANSACTION_VARIANT"))]
 pub enum TransactionVariant {
     Regular,
     System,
@@ -759,7 +758,6 @@ pub struct DustOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[cfg_attr(feature = "cloud", sqlx(type_name = "LEDGER_EVENT_GROUPING"))]
 pub enum LedgerEventGrouping {
     Zswap,
     Dust,

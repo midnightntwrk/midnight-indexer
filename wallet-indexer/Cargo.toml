@@ -10,10 +10,6 @@ repository    = { workspace = true }
 documentation = { workspace = true }
 publish       = { workspace = true }
 
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = [ "--cfg", "docsrs" ]
-
 [dependencies]
 anyhow           = { workspace = true }
 async-stream     = { workspace = true }
@@ -27,7 +23,6 @@ indexer-common   = { path = "../indexer-common" }
 indoc            = { workspace = true }
 log              = { workspace = true, features = [ "kv" ] }
 itertools        = { workspace = true }
-secrecy          = { workspace = true }
 serde            = { workspace = true, features = [ "derive" ] }
 sqlx             = { workspace = true, features = [ "time" ] }
 tokio            = { workspace = true, features = [ "macros", "rt-multi-thread", "time", "signal" ] }
@@ -36,7 +31,3 @@ uuid             = { workspace = true, features = [ "v7" ] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-
-[features]
-cloud      = [ "indexer-common/cloud" ]
-standalone = [ "indexer-common/standalone" ]

@@ -318,12 +318,6 @@ impl ContractActionStorage for Storage {
         query_builder.push_bind(address.as_ref());
 
         if let Some(variant) = variant {
-            // The variant column is a Postgres enum (cast to text to compare) and a SQLite TEXT.
-            #[cfg(feature = "cloud")]
-            query_builder
-                .push(" AND variant::text = ")
-                .push_bind(variant);
-            #[cfg(feature = "standalone")]
             query_builder.push(" AND variant = ").push_bind(variant);
         }
 
@@ -376,24 +370,6 @@ impl ContractActionStorage for Storage {
         address: &SerializedContractAddress,
         identifier: &SerializedTransactionIdentifier,
     ) -> Result<Option<ContractAction>, sqlx::Error> {
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            SELECT
-                contract_actions.id,
-                address,
-                state_key,
-                attributes,
-                zswap_state_key,
-                contract_actions.transaction_id
-            FROM contract_actions
-            INNER JOIN regular_transactions ON regular_transactions.id = contract_actions.transaction_id
-            WHERE address = $1
-            AND $2 = ANY(regular_transactions.identifiers)
-            ORDER BY contract_actions.id DESC
-            LIMIT 1
-        "};
-
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT
                 contract_actions.id,
@@ -643,31 +619,6 @@ impl Storage {
             .await
     }
 
-    #[cfg(feature = "cloud")]
-    #[trace(properties = { "ids": "{ids:?}" })]
-    async fn fetch_contract_actions_by_transaction_ids(
-        &self,
-        ids: &[u64],
-    ) -> Result<Vec<ContractAction>, sqlx::Error> {
-        let ids = ids.iter().map(|id| *id as i64).collect::<Vec<_>>();
-
-        let query = indoc! {"
-            SELECT
-                id,
-                address,
-                state_key,
-                attributes,
-                zswap_state_key,
-                transaction_id
-            FROM contract_actions
-            WHERE transaction_id = ANY($1)
-            ORDER BY id
-        "};
-
-        sqlx::query_as(query).bind(ids).fetch_all(&*self.pool).await
-    }
-
-    #[cfg(feature = "standalone")]
     #[trace(properties = { "ids": "{ids:?}" })]
     async fn fetch_contract_actions_by_transaction_ids(
         &self,
@@ -698,7 +649,7 @@ impl Storage {
     }
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::storage::block::BlockStorage;

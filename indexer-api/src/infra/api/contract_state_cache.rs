@@ -51,9 +51,8 @@ pub struct ContractStateCacheConfig {
     time_to_idle: Duration,
 
     /// How many arena loads may run at once. Each load blocks its worker thread — storage-core's
-    /// node reads are synchronous under `block_in_place` — and in cloud deployments draws on the
-    /// same connection pool as ordinary GraphQL queries, so this keeps an arena-heavy request from
-    /// starving them of both.
+    /// node reads are synchronous under `block_in_place` — so this keeps an arena-heavy request
+    /// from starving ordinary GraphQL queries of worker threads.
     max_concurrent_loads: usize,
 }
 
@@ -266,7 +265,6 @@ mod tests {
 
     /// A contended arena lock must not occupy every runtime worker: its holder can need async
     /// work to finish before releasing it, as garbage collection does through the SQLx adapter.
-    #[cfg(feature = "standalone")]
     #[test]
     fn contended_arena_loads_leave_the_runtime_responsive() {
         use indexer_common::{domain::SerializedZswapStateKey, infra::ledger_db};

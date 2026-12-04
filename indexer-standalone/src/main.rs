@@ -11,14 +11,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#[cfg(all(target_os = "linux", feature = "standalone"))]
+#[cfg(target_os = "linux")]
 #[global_allocator]
 static ALLOC: indexer_common::Jemalloc = indexer_common::Jemalloc;
 
-#[cfg(feature = "standalone")]
 mod config;
 
-#[cfg(feature = "standalone")]
 fn main() {
     use indexer_common::telemetry;
     use log::error;
@@ -42,7 +40,6 @@ fn main() {
     }
 }
 
-#[cfg(feature = "standalone")]
 fn run() -> anyhow::Result<()> {
     use crate::config::{Config, InfraConfig};
     use anyhow::Context;
@@ -106,8 +103,7 @@ fn run() -> anyhow::Result<()> {
         "starting"
     );
 
-    // Retention/freshness invariant, enforceable only here where both configs share a process
-    // (in cloud they live in separate binaries, so there it is an operator responsibility): the
+    // Retention/freshness invariant, enforceable here where both configs share a process: the
     // dust generations subscription accepts snapshots up to `max_snapshot_age` blocks old, but
     // the chain-indexer only keeps the newest `ledger_state_retention` blocks' ledger states
     // loadable. If retention does not exceed the freshness window, an accepted snapshot can
@@ -136,12 +132,12 @@ fn run() -> anyhow::Result<()> {
     } = infra_config;
 
     // Cap the blocking pool explicitly (issue #595): a ledger walk occupies a blocking thread for
-    // its whole duration via the `block_in_place` core handoff. In standalone the chain-indexer,
+    // its whole duration via the `block_in_place` core handoff. The chain-indexer,
     // wallet-indexer, spo-indexer and API share this one runtime and this one pool, so bounding
     // API-driven ledger queries also keeps the indexing tasks scheduled under a query storm.
     let max_blocking_threads = max_blocking_threads.unwrap_or(DEFAULT_MAX_BLOCKING_THREADS);
 
-    // The standalone ledger DB is SQLite pinned to a single connection — storage-core assumes a
+    // The ledger DB is SQLite pinned to a single connection — storage-core assumes a
     // single writer, see `ledger_db::init` — so the default lands on one permit: walks already
     // serialize on that connection and admitting more would only pin blocking threads waiting for
     // it. Note this is the ledger DB's own pool, not the main storage pool, which is wider.
@@ -312,7 +308,6 @@ fn run() -> anyhow::Result<()> {
     })
 }
 
-#[cfg(feature = "standalone")]
 fn handle_exit(task_name: &str, result: Result<anyhow::Result<()>, tokio::task::JoinError>) {
     use log::error;
 
@@ -331,9 +326,4 @@ fn handle_exit(task_name: &str, result: Result<anyhow::Result<()>, tokio::task::
             error!("{task_name} terminated");
         }
     }
-}
-
-#[cfg(not(feature = "standalone"))]
-fn main() -> anyhow::Result<()> {
-    unimplemented!()
 }

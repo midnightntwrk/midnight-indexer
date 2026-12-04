@@ -15,8 +15,6 @@
 //!
 //! This test is its own binary, so its counting global allocator measures only this test.
 
-#![cfg(feature = "standalone")]
-
 use anyhow::Context;
 use indexer_common::{
     domain::{LedgerVersion, SerializedLedgerStateKey, ledger::LedgerState},

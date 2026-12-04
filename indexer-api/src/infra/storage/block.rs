@@ -170,37 +170,6 @@ impl BlockStorage for Storage {
 }
 
 impl Storage {
-    #[cfg(feature = "cloud")]
-    async fn get_blocks_by_hashes(&self, hashes: &[BlockHash]) -> Result<Vec<Block>, sqlx::Error> {
-        let hashes = hashes.iter().map(|h| h.as_ref()).collect::<Vec<_>>();
-
-        let query = indoc! {"
-            SELECT
-                id,
-                hash,
-                height,
-                protocol_version,
-                parent_hash,
-                author,
-                timestamp,
-                zswap_merkle_tree_root,
-                ledger_parameters,
-                zswap_end_index,
-                dust_commitment_end_index,
-                dust_generation_end_index,
-                dust_commitment_merkle_tree_root,
-                dust_generation_merkle_tree_root
-            FROM blocks
-            WHERE hash = ANY($1)
-        "};
-
-        sqlx::query_as(query)
-            .bind(hashes)
-            .fetch_all(&*self.pool)
-            .await
-    }
-
-    #[cfg(feature = "standalone")]
     async fn get_blocks_by_hashes(&self, hashes: &[BlockHash]) -> Result<Vec<Block>, sqlx::Error> {
         use sqlx::{QueryBuilder, Sqlite};
 
@@ -234,29 +203,6 @@ impl Storage {
         query.build_query_as().fetch_all(&*self.pool).await
     }
 
-    #[cfg(feature = "cloud")]
-    async fn get_block_references_by_transaction_ids(
-        &self,
-        ids: &[u64],
-    ) -> Result<Vec<TransactionBlockReference>, sqlx::Error> {
-        let query = indoc! {"
-            SELECT
-                transactions.id AS transaction_id,
-                blocks.height,
-                blocks.hash,
-                blocks.protocol_version
-            FROM transactions
-            INNER JOIN blocks ON blocks.id = transactions.block_id
-            WHERE transactions.id = ANY($1)
-        "};
-
-        sqlx::query_as(query)
-            .bind(ids.iter().map(|id| *id as i64).collect::<Vec<_>>())
-            .fetch_all(&*self.pool)
-            .await
-    }
-
-    #[cfg(feature = "standalone")]
     async fn get_block_references_by_transaction_ids(
         &self,
         ids: &[u64],

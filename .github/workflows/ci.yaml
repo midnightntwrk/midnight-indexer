@@ -1,4 +1,4 @@
-name: ci-standalone
+name: ci
 
 permissions:
   contents: read
@@ -75,7 +75,7 @@ jobs:
 
       - name: just fmt-check
         run: |
-          just feature=standalone fmt-check
+          just fmt-check
 
   lint:
     runs-on: ubuntu-latest
@@ -103,8 +103,6 @@ jobs:
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # The default key is the job id, which ci-cloud shares.
-          key: standalone
           # PR caches are visible only to their own PR, so only main saves.
           save-if: ${{github.ref == 'refs/heads/main'}}
 
@@ -124,14 +122,14 @@ jobs:
       - name: just lint
         run: |
           rustup override set ${{needs.changes.outputs.toolchain}}
-          just feature=standalone lint
+          just lint
 
       # No other job builds the heap profiling feature. This is the feature selection from
       # docs/heap-profiling.md, so that build keeps working.
       - name: just lint (jemalloc-profiling)
         run: |
           cargo clippy -p indexer-standalone --no-deps \
-            --features standalone,indexer-common/jemalloc-profiling -- -D warnings
+            --features indexer-common/jemalloc-profiling -- -D warnings
 
   test-without-package-access:
     runs-on: ${{ vars.TEST_RUNNER || 'ubuntu-latest-8-core-x64' }}
@@ -183,8 +181,6 @@ jobs:
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # The default key is the job id, which ci-cloud shares.
-          key: standalone
           # PR caches are visible only to their own PR, so only main saves.
           save-if: ${{github.ref == 'refs/heads/main'}}
 
@@ -196,7 +192,7 @@ jobs:
       - name: just test
         run: |
           rustup override set ${{needs.changes.outputs.toolchain}}
-          just feature=standalone test
+          just test
 
   # Package access is limited to private repositories because PR code can disclose pulled images.
   test-with-package-access:
@@ -249,8 +245,6 @@ jobs:
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # The default key is the job id, which ci-cloud shares.
-          key: standalone
           # PR caches are visible only to their own PR, so only main saves.
           save-if: ${{github.ref == 'refs/heads/main'}}
 
@@ -259,4 +253,4 @@ jobs:
       - name: just doc
         run: |
           git config --global url."https://@github.com".insteadOf "ssh://git@github.com"
-          just feature=standalone doc
+          just doc
