@@ -11,11 +11,10 @@ thread_stack_size: "24MiB"
 #
 # Max concurrent ledger-DB-backed GraphQL queries (issue #595): the bound that stops
 # unauthenticated ledger queries from exhausting the shared blocking pool and wedging
-# the runtime (which would also stall indexing). Unset = half of the ledger DB's
-# connection pool less the contract state cache's max_concurrent_loads; for SQLite
-# that is one connection, so this floors at one walk at a time — they serialize on
-# that connection regardless. Must stay below max_blocking_threads; startup fails
-# otherwise.
+# the runtime (which would also stall indexing). Unset = half of the read-only ledger
+# DB pool (ledger_db.read_max_connections) less the contract state cache's
+# max_concurrent_loads, floored at one: 16 / 2 - 6 = 2 with the defaults. Must stay below
+# max_blocking_threads; startup fails otherwise.
 # ledger_query_concurrency: 1
 
 application:
@@ -61,6 +60,12 @@ infra:
   ledger_db:
     cache_max_nodes: 100000
     cnn_url: "/data/ledger-db.sqlite"
+    # The API's read-only storage on the same file: its cache, in nodes (0 = unbounded; each
+    # load's pre_fetch bounds what it pulls in), and its pool, which the default ledger query
+    # concurrency is derived from and the leases' root checks also use. The loads issue their
+    # DB calls one at a time, on the storage's lock.
+    read_cache_max_nodes: 100000
+    read_max_connections: 16
 
   node:
     url: "ws://localhost:9944"

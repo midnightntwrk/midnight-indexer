@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{domain::storage::wallet::WalletStorage, infra::storage::Storage};
+use crate::{domain, infra::storage::WalletStorage};
 use chacha20poly1305::aead::{OsRng, rand_core::RngCore};
 use fastrace::trace;
 use futures::TryFutureExt;
@@ -24,7 +24,7 @@ use sqlx::types::{Uuid, time::OffsetDateTime};
 use std::time::Duration;
 use tokio::time::sleep;
 
-impl WalletStorage for Storage {
+impl domain::storage::wallet::WalletStorage for WalletStorage {
     #[trace]
     async fn connect_wallet(
         &self,
@@ -71,7 +71,7 @@ impl WalletStorage for Storage {
             .bind(start_index)
             .bind(OffsetDateTime::now_utc())
             .bind(session_id.expose_secret().as_slice())
-            .execute(&*self.pool)
+            .execute(&*self.write)
             .await?;
 
         Ok(session_id)
@@ -87,7 +87,7 @@ impl WalletStorage for Storage {
 
         sqlx::query(query)
             .bind(session_id.expose_secret().as_slice())
-            .execute(&*self.pool)
+            .execute(&*self.write)
             .await?;
 
         Ok(())
@@ -106,7 +106,7 @@ impl WalletStorage for Storage {
 
         sqlx::query_scalar::<_, Uuid>(query)
             .bind(session_id.expose_secret().as_slice())
-            .fetch_optional(&*self.pool)
+            .fetch_optional(&*self.read)
             .await
     }
 
@@ -125,7 +125,7 @@ impl WalletStorage for Storage {
             sqlx::query(query)
                 .bind(OffsetDateTime::now_utc())
                 .bind(wallet_id)
-                .execute(&*self.pool)
+                .execute(&*self.write)
                 .map_ok(|_| ())
         };
 

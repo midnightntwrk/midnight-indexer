@@ -97,15 +97,17 @@ mod tests {
     use crate::{
         domain::{
             LedgerVersion,
-            ledger::{
-                ContractZswapIndices, LedgerState, SerializableExt,
-                ledger_state::tests::init_ledger_db,
-            },
+            ledger::{ContractZswapIndices, SerializableExt, ledger_state::tests::init_ledger_db},
         },
         error::BoxError,
-        infra::ledger_db::v1_1::pinning::{clear_queue, pinned},
+        infra::ledger_db::v1_1::{
+            self,
+            pinning::{clear_queue, pinned},
+        },
     };
     use midnight_storage_core_v1::arena::ArenaHash;
+
+    type LedgerState = crate::domain::ledger::LedgerState<v1_1::LedgerDb>;
 
     /// Pinning per block, as indexing does: getting a contract state or its contract zswap state
     /// key queues its root, and `pin_roots` pins it once the ledger state is persisted, with no
@@ -368,7 +370,7 @@ mod tests {
                 "{ledger_version}: contract zswap state pinned"
             );
 
-            LedgerState::gc(Duration::from_secs(60));
+            LedgerState::gc(Duration::from_secs(60), []);
             assert_eq!(
                 pinned(&zswap_root),
                 Some(true),

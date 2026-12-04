@@ -94,6 +94,7 @@ async fn persisting_ledger_states_does_not_grow_the_heap() -> anyhow::Result<()>
     ledger_db::init(ledger_db::Config {
         cache_max_nodes: 1_024,
         cnn_url,
+        ..Default::default()
     })
     .await
     .context("init ledger DB")?;
@@ -150,7 +151,7 @@ fn index_next_block(
         LedgerState::unpersist(&key, ledger_version).context("unpersist ledger state")?;
     }
     if block.is_multiple_of(GC_INTERVAL) {
-        LedgerState::gc(Duration::from_secs(5));
+        LedgerState::gc(Duration::from_secs(5), []);
     }
 
     Ok(ledger_state)

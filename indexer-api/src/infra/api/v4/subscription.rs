@@ -25,7 +25,7 @@ mod unshielded;
 mod zswap_ledger_events;
 
 use crate::{
-    domain::storage::Storage,
+    domain::storage::{Storage, wallet::WalletStorage},
     infra::api::v4::subscription::{
         block::BlockSubscription, bridge_events::BridgeEventsSubscription,
         contract_action::ContractActionSubscription, contract_event::ContractEventsSubscription,
@@ -42,7 +42,7 @@ use async_graphql::MergedSubscription;
 use indexer_common::domain::Subscriber;
 
 #[derive(MergedSubscription)]
-pub struct Subscription<S, B>(
+pub struct Subscription<S, W: WalletStorage, B>(
     BlockSubscription<S, B>,
     BridgeEventsSubscription<S, B>,
     ContractActionSubscription<S, B>,
@@ -51,7 +51,7 @@ pub struct Subscription<S, B>(
     DustLedgerEventsSubscription<S, B>,
     DustNullifierTransactionsSubscription<S, B>,
     ShieldedNullifierTransactionsSubscription<S, B>,
-    ShieldedTransactionsSubscription<S, B>,
+    ShieldedTransactionsSubscription<S, W, B>,
     UnshieldedTransactionsSubscription<S, B>,
     ZswapLedgerEventsSubscription<S, B>,
 )
@@ -59,7 +59,7 @@ where
     S: Storage,
     B: Subscriber;
 
-impl<S, B> Default for Subscription<S, B>
+impl<S, W: WalletStorage, B> Default for Subscription<S, W, B>
 where
     S: Storage,
     B: Subscriber,

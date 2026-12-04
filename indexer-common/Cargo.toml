@@ -59,6 +59,7 @@ opentelemetry                = { workspace = true }
 opentelemetry_sdk            = { workspace = true }
 opentelemetry-otlp           = { workspace = true, features = [ "grpc-tonic", "trace" ] }
 parity-scale-codec           = { workspace = true, features = [ "std" ] }
+parking_lot                  = { workspace = true }
 # midnight-ledger's `Rng`/`CryptoRng` bounds require rand 0.8.
 rand                         = { version = "0.8", default-features = false, optional = true }
 secrecy                      = { workspace = true, features = [ "serde" ] }
