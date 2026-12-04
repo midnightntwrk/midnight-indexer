@@ -35,23 +35,23 @@ ARG FETCH=false
 # Offline builds fail if the planner missed a dependency.
 ENV CARGO_NET_OFFLINE=$FETCH
 # Same package and features as the build below, so cargo reuses every dependency compiled here.
-RUN cargo chef cook -p indexer-standalone --locked --profile $PROFILE --recipe-path recipe.json
+RUN cargo chef cook -p midnight-indexer --locked --profile $PROFILE --recipe-path recipe.json
 # The git commit, for `--version` and the startup journal, as .git is not in the build context.
 # Declared after cargo chef cook, so a new commit leaves the cached dependencies alone.
 ARG MIDNIGHT_INDEXER_GIT_SHA
 COPY --from=auditable /usr/local/cargo/bin/cargo-auditable /usr/local/cargo/bin/
 COPY . .
 RUN : "${MIDNIGHT_INDEXER_GIT_SHA:?build arg required}" && \
-    cargo auditable build -p indexer-standalone --locked \
+    cargo auditable build -p midnight-indexer --locked \
         --profile $PROFILE && \
-    if ! readelf -S "./target/${PROFILE/dev/debug}/indexer-standalone" | grep -q '\.dep-v0'; then \
-        echo "indexer-standalone binary lacks the .dep-v0 section embedded by cargo auditable" >&2; exit 1; \
+    if ! readelf -S "./target/${PROFILE/dev/debug}/midnight-indexer" | grep -q '\.dep-v0'; then \
+        echo "midnight-indexer binary lacks the .dep-v0 section embedded by cargo auditable" >&2; exit 1; \
     fi && \
     mkdir -p /runtime/usr/local/bin && \
-    mv "./target/${PROFILE/dev/debug}/indexer-standalone" /runtime/usr/local/bin && \
-    mv /build/indexer-standalone/bin/entrypoint.sh /runtime/usr/local/bin && \
-    mkdir -p /runtime/opt/indexer-standalone && \
-    mv /build/indexer-standalone/config.yaml /runtime/opt/indexer-standalone
+    mv "./target/${PROFILE/dev/debug}/midnight-indexer" /runtime/usr/local/bin && \
+    mv /build/midnight-indexer/bin/entrypoint.sh /runtime/usr/local/bin && \
+    mkdir -p /runtime/opt/midnight-indexer && \
+    mv /build/midnight-indexer/config.yaml /runtime/opt/midnight-indexer
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 RUN apt-get update && \
@@ -59,8 +59,8 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 RUN useradd -u 10001 -d /nonexistent -s /usr/sbin/nologin -M -c "" appuser && \
     passwd -l appuser && \
-    mkdir /var/run/indexer-standalone && \
-    chown appuser:appuser /var/run/indexer-standalone && \
+    mkdir /var/run/midnight-indexer && \
+    chown appuser:appuser /var/run/midnight-indexer && \
     mkdir /data && \
     chown appuser:appuser /data
 # Root-owned, so the service can run and read these but not replace them; it only writes
@@ -68,6 +68,6 @@ RUN useradd -u 10001 -d /nonexistent -s /usr/sbin/nologin -M -c "" appuser && \
 COPY --from=builder /runtime /
 # appuser, by UID: Kubernetes runAsNonRoot can only verify a numeric user.
 USER 10001
-WORKDIR /opt/indexer-standalone
+WORKDIR /opt/midnight-indexer
 ENTRYPOINT ["entrypoint.sh"]
 EXPOSE 8088

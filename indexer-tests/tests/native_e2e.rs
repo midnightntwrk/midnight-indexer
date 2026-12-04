@@ -68,8 +68,8 @@ static TARGET_DIR: LazyLock<String> = LazyLock::new(|| {
     env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| format!("{}/target", *WS_DIR))
 });
 
-/// Setup for e2e testing using workspace executables built by cargo. Sets up the Indexer with the
-/// "standalone" architecture, i.e. as a single process. This is intended to be executed locally
+/// Setup for e2e testing using workspace executables built by cargo. Sets up the Indexer, a single
+/// process. This is intended to be executed locally
 /// (`just test`) as well as on CI. This setup is also intended to be used for test coverage
 /// measurements using `cargo llvm-cov`.
 #[tokio::test]
@@ -103,9 +103,8 @@ async fn main() -> anyhow::Result<()> {
 
     // Start Indexer.
     let data_dir = tempfile::tempdir().context("cannot create tempdir")?;
-    let (mut indexer_standalone, api_port) =
-        start_indexer_standalone(&node_handle.node_url, data_dir.path())
-            .context("start indexer_standalone")?;
+    let (mut indexer, api_port) =
+        start(&node_handle.node_url, data_dir.path()).context("start midnight-indexer")?;
     println!("Indexer started");
 
     // Wait for indexer-api to become ready.
@@ -126,17 +125,11 @@ async fn main() -> anyhow::Result<()> {
         .to_owned();
 
     // Terminate Indexer, then start it again on the same data directory.
-    signal::kill(
-        Pid::from_raw(indexer_standalone.id() as i32),
-        Signal::SIGTERM,
-    )
-    .context("terminate Indexer")?;
-    indexer_standalone
-        .wait()
-        .context("wait for Indexer termination")?;
-    let (mut indexer_standalone, api_port) =
-        start_indexer_standalone(&node_handle.node_url, data_dir.path())
-            .context("start indexer_standalone again")?;
+    signal::kill(Pid::from_raw(indexer.id() as i32), Signal::SIGTERM)
+        .context("terminate Indexer")?;
+    indexer.wait().context("wait for Indexer termination")?;
+    let (mut indexer, api_port) =
+        start(&node_handle.node_url, data_dir.path()).context("start midnight-indexer again")?;
     println!("Indexer started again");
 
     // Wait for indexer-api to become ready again.
@@ -181,12 +174,9 @@ async fn main() -> anyhow::Result<()> {
     // Terminate Indexer using SIGTERM and wait which is imporant for coverage data to be written
     // and to avoid zombie processes.
     let shutdown_started = Instant::now();
-    signal::kill(
-        Pid::from_raw(indexer_standalone.id() as i32),
-        Signal::SIGTERM,
-    )
-    .context("terminate Indexer")?;
-    let status = wait_with_timeout(&mut indexer_standalone, SHUTDOWN_TIMEOUT).await?;
+    signal::kill(Pid::from_raw(indexer.id() as i32), Signal::SIGTERM)
+        .context("terminate Indexer")?;
+    let status = wait_with_timeout(&mut indexer, SHUTDOWN_TIMEOUT).await?;
 
     result?;
     anyhow::ensure!(
@@ -208,14 +198,14 @@ async fn main() -> anyhow::Result<()> {
 async fn exits_1_on_node_without_archive_methods() -> anyhow::Result<()> {
     let node_url = start_node_without_archive_methods().await?;
     let data_dir = tempfile::tempdir().context("cannot create tempdir")?;
-    let indexer_standalone = indexer_standalone_command(&node_url, data_dir.path())?
+    let indexer = indexer_command(&node_url, data_dir.path())?
         .0
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .context("spawn indexer-standalone process")?;
+        .context("spawn midnight-indexer process")?;
 
-    let (status, output) = wait_for_output(indexer_standalone, Duration::from_secs(60)).await?;
+    let (status, output) = wait_for_output(indexer, Duration::from_secs(60)).await?;
     anyhow::ensure!(status.code() == Some(1), "expected exit 1, got {status}");
     anyhow::ensure!(
         output.contains("chain-indexer exited with ERROR")
@@ -231,7 +221,7 @@ async fn exits_1_on_node_without_archive_methods() -> anyhow::Result<()> {
 #[tokio::test]
 async fn invalid_retention_config_exits_1() -> anyhow::Result<()> {
     let data_dir = tempfile::tempdir().context("cannot create tempdir")?;
-    let indexer_standalone = indexer_standalone_command(UNREACHABLE_URL, data_dir.path())?
+    let indexer = indexer_command(UNREACHABLE_URL, data_dir.path())?
         .0
         .env("APP__APPLICATION__LEDGER_STATE_RETENTION", "10")
         .env(
@@ -241,9 +231,9 @@ async fn invalid_retention_config_exits_1() -> anyhow::Result<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .context("spawn indexer-standalone process")?;
+        .context("spawn midnight-indexer process")?;
 
-    let (status, output) = wait_for_output(indexer_standalone, Duration::from_secs(60)).await?;
+    let (status, output) = wait_for_output(indexer, Duration::from_secs(60)).await?;
     anyhow::ensure!(status.code() == Some(1), "expected exit 1, got {status}");
     anyhow::ensure!(
         output.contains("ledger_state_retention (10) must exceed"),
@@ -265,15 +255,14 @@ async fn spo_failure_restarts_without_stopping_indexing() -> anyhow::Result<()> 
     let node_handle = start_node().await?;
     let data_dir = tempfile::tempdir().context("cannot create tempdir")?;
     let metrics_port = find_free_port()?;
-    let (mut command, api_port) =
-        indexer_standalone_command(&node_handle.node_url, data_dir.path())?;
-    let mut indexer_standalone = command
+    let (mut command, api_port) = indexer_command(&node_handle.node_url, data_dir.path())?;
+    let mut indexer = command
         .env("APP__INFRA__SPO_NODE__URL", UNREACHABLE_URL)
         .env("APP__INFRA__SPO_NODE__RECONNECT_MAX_ATTEMPTS", "1")
         .env("APP__TELEMETRY__METRICS__ENABLED", "true")
         .env("APP__TELEMETRY__METRICS__PORT", metrics_port.to_string())
         .spawn()
-        .context("spawn indexer-standalone process")?;
+        .context("spawn midnight-indexer process")?;
 
     let result = async {
         wait_for_api_ready(api_port, API_READY_TIMEOUT).await?;
@@ -283,11 +272,8 @@ async fn spo_failure_restarts_without_stopping_indexing() -> anyhow::Result<()> 
     }
     .await;
 
-    let _ = signal::kill(
-        Pid::from_raw(indexer_standalone.id() as i32),
-        Signal::SIGTERM,
-    );
-    let _ = indexer_standalone.wait();
+    let _ = signal::kill(Pid::from_raw(indexer.id() as i32), Signal::SIGTERM);
+    let _ = indexer.wait();
 
     result
 }
@@ -413,29 +399,29 @@ async fn start_node() -> anyhow::Result<NodeHandle> {
     })
 }
 
-fn start_indexer_standalone(node_url: &str, data_dir: &Path) -> anyhow::Result<(Child, u16)> {
-    let (mut command, api_port) = indexer_standalone_command(node_url, data_dir)?;
+fn start(node_url: &str, data_dir: &Path) -> anyhow::Result<(Child, u16)> {
+    let (mut command, api_port) = indexer_command(node_url, data_dir)?;
     command
         .spawn()
-        .context("spawn indexer-standalone process")
+        .context("spawn midnight-indexer process")
         .map(|child| (child, api_port))
 }
 
-/// The indexer-standalone command for the given node and data directory, with a free API port.
-fn indexer_standalone_command(node_url: &str, data_dir: &Path) -> anyhow::Result<(Command, u16)> {
+/// The midnight-indexer command for the given node and data directory, with a free API port.
+fn indexer_command(node_url: &str, data_dir: &Path) -> anyhow::Result<(Command, u16)> {
     let api_port = find_free_port()?;
     let sqlite_file = data_dir.join("indexer.sqlite").display().to_string();
     let sqlite_ledger_db_file = data_dir.join("ledger-db.sqlite").display().to_string();
 
-    let mut command = Command::new(format!("{}/debug/indexer-standalone", *TARGET_DIR));
+    let mut command = Command::new(format!("{}/debug/midnight-indexer", *TARGET_DIR));
     command
         .env(
             "RUST_LOG",
-            "indexer_standalone=info,chain_indexer=info,indexer_api=info,wallet_indexer=debug,fastrace_opentelemetry=off,error",
+            "midnight_indexer=info,chain_indexer=info,indexer_api=info,wallet_indexer=debug,fastrace_opentelemetry=off,error",
         )
         .env(
             "CONFIG_FILE",
-            format!("{}/indexer-standalone/config.yaml", *WS_DIR),
+            format!("{}/midnight-indexer/config.yaml", *WS_DIR),
         )
         .env("APP__INFRA__API__PORT", api_port.to_string())
         .env("APP__INFRA__API__MAX_COMPLEXITY", "600")
@@ -452,7 +438,7 @@ fn indexer_standalone_command(node_url: &str, data_dir: &Path) -> anyhow::Result
 async fn wait_with_timeout(child: &mut Child, timeout: Duration) -> anyhow::Result<ExitStatus> {
     let start_time = Instant::now();
     while start_time.elapsed() < timeout {
-        if let Some(status) = child.try_wait().context("poll indexer-standalone")? {
+        if let Some(status) = child.try_wait().context("poll midnight-indexer")? {
             return Ok(status);
         }
         sleep(Duration::from_millis(100)).await;
@@ -460,7 +446,7 @@ async fn wait_with_timeout(child: &mut Child, timeout: Duration) -> anyhow::Resu
 
     let _ = child.kill();
     let _ = child.wait();
-    anyhow::bail!("indexer-standalone has not exited within {timeout:?}")
+    anyhow::bail!("midnight-indexer has not exited within {timeout:?}")
 }
 
 /// Wait for the process, spawned with piped stdout and stderr, to exit within `timeout`, and
@@ -586,6 +572,6 @@ async fn wait_for_api_ready(api_port: u16, timeout: Duration) -> anyhow::Result<
 fn find_free_port() -> anyhow::Result<u16> {
     // Bind to port 0, which tells the OS to assign a free port.
     let listener = TcpListener::bind("127.0.0.1:0").context("bind to 127.0.0.1:0")?;
-    let standalone_address = listener.local_addr().context("get standalone address")?;
-    Ok(standalone_address.port())
+    let address = listener.local_addr().context("get local address")?;
+    Ok(address.port())
 }

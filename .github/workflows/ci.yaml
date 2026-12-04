@@ -128,7 +128,7 @@ jobs:
       # docs/heap-profiling.md, so that build keeps working.
       - name: just lint (jemalloc-profiling)
         run: |
-          cargo clippy -p indexer-standalone --no-deps \
+          cargo clippy -p midnight-indexer --no-deps \
             --features indexer-common/jemalloc-profiling -- -D warnings
 
   test-without-package-access:
