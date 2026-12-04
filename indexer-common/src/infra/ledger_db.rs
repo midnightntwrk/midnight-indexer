@@ -62,6 +62,7 @@ pub async fn init(config: Config) -> Result<(), Error> {
         cnn_url,
         max_connections: MAX_CONNECTIONS,
         synchronous_full: true,
+        ..Default::default()
     })
     .await?;
     migrations::sqlite::run_for_ledger_db(&pool).await?;

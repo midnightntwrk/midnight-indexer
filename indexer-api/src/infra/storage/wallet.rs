@@ -114,17 +114,40 @@ impl WalletStorage for Storage {
             AND session_id IS NOT NULL
         "};
 
-        let result = sqlx::query(query)
-            .bind(OffsetDateTime::now_utc())
-            .bind(wallet_id)
-            .execute(&*self.pool)
-            .map_ok(|_| ())
-            .await;
+        let update = || {
+            sqlx::query(query)
+                .bind(OffsetDateTime::now_utc())
+                .bind(wallet_id)
+                .execute(&*self.pool)
+                .map_ok(|_| ())
+        };
+        let result = update().await;
 
         #[cfg(feature = "cloud")]
         let result = result.or_else(|error| {
             indexer_common::infra::sqlx::postgres::ignore_deadlock_detected(error, || ())
         });
+
+        // Like the deadlock above, a writer busy past busy_timeout does not fail the request. But
+        // the keep-alive is retried a minute apart until it lands rather than skipped: the next
+        // one is a whole keep_wallet_alive_interval away, and skipping two would let the session
+        // run into active_wallets_ttl while its subscription is still open.
+        #[cfg(feature = "standalone")]
+        let result = {
+            use indexer_common::infra::pool::sqlite::is_busy_error;
+
+            const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+
+            let mut result = result;
+            let mut attempt = 1;
+            while matches!(&result, Err(error) if is_busy_error(error)) {
+                log::warn!(wallet_id:%, attempt; "sqlite writer is busy, retrying keep_wallet_active");
+                tokio::time::sleep(RETRY_DELAY).await;
+                result = update().await;
+                attempt += 1;
+            }
+            result
+        };
 
         result
     }
