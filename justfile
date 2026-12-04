@@ -38,7 +38,7 @@ test:
     # We must build the executables needed by the e2e tests!
     # Selecting the whole workspace with tests resolves the same dependency features as nextest, so nextest and the schema check reuse these artifacts.
     cargo build --workspace --tests --bin indexer-api-cli --bin indexer-standalone
-    cargo nextest run --workspace --exclude indexer-standalone
+    cargo nextest run --workspace
     # Check indexer-api schema:
     "${CARGO_TARGET_DIR:-target}/debug/indexer-api-cli" print-api-schema-v4 > \
         indexer-api/graphql/schema-v4.graphql.check
@@ -89,6 +89,7 @@ build-docker-image package profile="dev":
 
 run-indexer-standalone node="ws://localhost:9944" network_id="undeployed":
     mkdir -p target/data
+    LOG_FORMAT=text \
     RUST_LOG=indexer=debug,chain_indexer=debug,wallet_indexer=debug,spo_indexer=debug,indexer_api=debug,indexer_common=debug,fastrace_opentelemetry=off,info \
         CONFIG_FILE=indexer-standalone/config.yaml \
         APP__APPLICATION__NETWORK_ID={{network_id}} \

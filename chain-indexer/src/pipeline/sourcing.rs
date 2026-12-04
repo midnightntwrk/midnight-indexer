@@ -37,6 +37,7 @@ use http::{HeaderMap, HeaderValue, header::USER_AGENT};
 use indexer_common::domain::{
     BlockHash, BlockNumber, ByteArray, ByteVec, ProtocolVersion, ProtocolVersionError,
 };
+use indexer_common::telemetry::component as task;
 use log::{error, warn};
 use metrics::{counter, gauge};
 use parity_scale_codec::Decode;
@@ -61,7 +62,7 @@ use thiserror::Error;
 use tokio::{
     select,
     sync::{mpsc, watch},
-    task::{self, JoinError, JoinHandle},
+    task::{JoinError, JoinHandle},
     time::sleep,
 };
 

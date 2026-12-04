@@ -17,7 +17,10 @@ use async_stream::try_stream;
 use dashmap::DashMap;
 use fastrace::trace;
 use futures::{Stream, StreamExt, TryStreamExt, future::ok};
-use indexer_common::domain::{BlockIndexed, Publisher, Subscriber, WalletIndexed};
+use indexer_common::{
+    domain::{BlockIndexed, Publisher, Subscriber, WalletIndexed},
+    telemetry::component as task,
+};
 use itertools::Itertools;
 use log::{debug, warn};
 use serde::Deserialize;
@@ -29,7 +32,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{select, signal::unix::Signal, sync::Semaphore, task, time::sleep};
+use tokio::{select, signal::unix::Signal, sync::Semaphore, time::sleep};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Deserialize)]

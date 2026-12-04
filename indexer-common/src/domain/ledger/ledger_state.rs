@@ -1434,7 +1434,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 let timestamp = timestamp(block_timestamp);
                 let block_limits = ledger_state.parameters.limits.block_limits;
                 let normalized_fullness =
-                    clamp_and_normalize(block_fullness, &block_limits, "post_block_update");
+                    clamp_and_normalize(block_fullness, &block_limits, "post_block_update")?;
                 let overall_fullness = FixedPoint::max(
                     FixedPoint::max(
                         FixedPoint::max(
@@ -1470,7 +1470,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 let timestamp = timestamp(block_timestamp);
                 let block_limits = ledger_state.parameters.limits.block_limits;
                 let normalized_fullness =
-                    clamp_and_normalize(block_fullness, &block_limits, "post_block_update");
+                    clamp_and_normalize(block_fullness, &block_limits, "post_block_update")?;
                 let overall_fullness = FixedPoint::max(
                     FixedPoint::max(
                         FixedPoint::max(
@@ -2789,7 +2789,7 @@ fn clamp_and_normalize(
     cost: &SyntheticCost,
     limits: &SyntheticCost,
     context: &str,
-) -> NormalizedCost {
+) -> Result<NormalizedCost, Error> {
     let clamped = SyntheticCost {
         read_time: cost.read_time.min(limits.read_time),
         compute_time: cost.compute_time.min(limits.compute_time),
@@ -2805,7 +2805,11 @@ fn clamp_and_normalize(
             "block fullness exceeded limits, clamping"
         );
     }
-    clamped.normalize(*limits).expect("clamped cost normalises")
+    clamped.normalize(*limits).ok_or_else(|| {
+        Error::TransactionCost(
+            format!("cannot normalise block fullness {clamped:?} against limits {limits:?}").into(),
+        )
+    })
 }
 
 /// What [LedgerState::repair_root_counts] changed and what it deliberately left alone.
@@ -3847,7 +3851,7 @@ pub(super) mod tests {
             bytes_churned: limits.bytes_churned,
         };
 
-        let normalized = clamp_and_normalize(&overfull, &limits, "test");
+        let normalized = clamp_and_normalize(&overfull, &limits, "test").unwrap();
         assert_eq!(normalized.read_time, FixedPoint::ONE);
         assert_eq!(normalized.compute_time, FixedPoint::ONE);
         assert_eq!(normalized.block_usage, FixedPoint::ONE);
@@ -3876,13 +3880,39 @@ pub(super) mod tests {
             bytes_churned: 500,
         };
 
-        let normalized = clamp_and_normalize(&cost, &limits, "test");
+        let normalized = clamp_and_normalize(&cost, &limits, "test").unwrap();
         let half = FixedPoint::from_u64_div(1, 2);
         assert_eq!(normalized.read_time, half);
         assert_eq!(normalized.compute_time, half);
         assert_eq!(normalized.block_usage, half);
         assert_eq!(normalized.bytes_written, half);
         assert_eq!(normalized.bytes_churned, half);
+    }
+
+    /// A zero limit in any dimension cannot be normalised against: an error, not a panic.
+    #[test]
+    fn test_clamp_and_normalize_zero_limit_is_an_error() {
+        use super::clamp_and_normalize;
+        use crate::domain::ledger::Error;
+        use midnight_base_crypto_v1::cost_model::CostDuration;
+
+        let limits = SyntheticCost {
+            read_time: CostDuration::from_picoseconds(1_000),
+            compute_time: CostDuration::from_picoseconds(1_000),
+            block_usage: 0,
+            bytes_written: 1_000,
+            bytes_churned: 1_000,
+        };
+        let cost = SyntheticCost {
+            read_time: CostDuration::from_picoseconds(500),
+            compute_time: CostDuration::from_picoseconds(500),
+            block_usage: 0,
+            bytes_written: 500,
+            bytes_churned: 500,
+        };
+
+        let result = clamp_and_normalize(&cost, &limits, "test");
+        assert!(matches!(result, Err(Error::TransactionCost(_))));
     }
 
     #[test]

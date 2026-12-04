@@ -75,6 +75,7 @@ use indexer_common::domain::{
     ByteVec, CardanoRewardAddress as DomainCardanoRewardAddress, NetworkId, NoopSubscriber,
     Subscriber, UnshieldedAddress, ledger::Leases,
 };
+use indexer_common::telemetry::component;
 use serde::{Deserialize, Serialize};
 use std::{
     any::type_name,
@@ -467,21 +468,27 @@ where
     S: Storage,
     B: Subscriber,
 {
+    // The upgraded connection is served in a task of its own, which would lose the tag.
+    let component = component::current();
+
     upgrade
         .protocols(
             std::iter::once(ws_deflate::GRAPHQL_TRANSPORT_WS_DEFLATE)
                 .chain(ALL_WEBSOCKET_PROTOCOLS.iter().copied()),
         )
-        .on_upgrade(move |stream| async move {
-            let deflate = stream.protocol().is_some_and(|p| {
-                p.as_bytes() == ws_deflate::GRAPHQL_TRANSPORT_WS_DEFLATE.as_bytes()
-            });
+        .on_upgrade(move |stream| {
+            component::with(component, async move {
+                let deflate = stream.protocol().is_some_and(|p| {
+                    p.as_bytes() == ws_deflate::GRAPHQL_TRANSPORT_WS_DEFLATE.as_bytes()
+                });
 
-            if deflate {
-                serve_graphql_ws(ws_deflate::DeflateWebSocket::new(stream), schema, protocol).await
-            } else {
-                serve_graphql_ws(stream, schema, protocol).await
-            }
+                if deflate {
+                    let stream = ws_deflate::DeflateWebSocket::new(stream);
+                    serve_graphql_ws(stream, schema, protocol).await
+                } else {
+                    serve_graphql_ws(stream, schema, protocol).await
+                }
+            })
         })
 }
 
