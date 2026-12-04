@@ -52,11 +52,10 @@ source of truth - read it first.
    transitively (e.g. `midnight-ledger-static`, `midnight-zkir`) are pinned by
    the lockfile alone.
 
-3. **Build both features** (either can break alone):
+3. **Build**:
 
    ```bash
-   just feature=cloud check
-   just feature=standalone check
+   just check
    ```
 
 4. **Fix domain code if the API moved.** Ledger types are consumed in
@@ -92,7 +91,7 @@ source of truth - read it first.
    Drift is caught by `test_translate` (characterization guard) and the ported
    module's `table_is_closed` / `table_tags_match_types` tests.
 
-7. **Run** `just all-all`.
+7. **Run** `just all`.
 
 ## Adding a new ledger major
 

@@ -17,18 +17,17 @@ historical replay depending on the data already indexed; see
 
 The indexer refuses to apply that migration to a database that still
 holds contract states as blobs, so an accidental in-place upgrade fails safe and
-leaves the database readable by the version that wrote it. Every component that
-migrates on startup — chain-indexer, wallet-indexer, indexer-api, spo-indexer —
-performs the check, so it does not matter which one starts first.
+leaves the database readable by the version that wrote it. The check runs on
+startup, before the migrations.
 
 ## Why both stores, always together
 
 The indexer keeps its data in two places, and they reference each other:
 
-| Store           | cloud                      | standalone                                        |
-| --------------- | -------------------------- | ------------------------------------------------- |
-| Indexer DB      | PostgreSQL                 | `indexer.sqlite` (`APP__INFRA__STORAGE__CNN_URL`) |
-| Ledger DB       | the *same* PostgreSQL, in `ledger_db_nodes` and `ledger_db_roots` | `ledger-db.sqlite` (`APP__INFRA__LEDGER_DB__CNN_URL`) |
+| Store      | File                                                  |
+| ---------- | ----------------------------------------------------- |
+| Indexer DB | `indexer.sqlite` (`APP__INFRA__STORAGE__CNN_URL`)     |
+| Ledger DB  | `ledger-db.sqlite` (`APP__INFRA__LEDGER_DB__CNN_URL`) |
 
 The ledger DB is a content-addressed arena of ledger nodes. Rows in the indexer
 DB point into it: `blocks.ledger_state_key`, and — since contract states became
@@ -40,8 +39,7 @@ caught and reported — `no persisted ledger state root found within the retenti
 window; the ledger DB cannot be resumed` — but a key whose node is gone is only
 checked for loadability where the code does so explicitly; elsewhere using the
 pointer **panics inside storage-core** rather than reading back empty or
-returning an error. In cloud both stores live in one database, so a drop takes
-care of itself; in standalone they are two files and it is easy to delete one and
+returning an error. The two stores are two files, so it is easy to delete one and
 keep the other. Don't.
 
 ## When a reindex is required
@@ -140,56 +138,43 @@ window, and note that during a long reindex `gc_bound: "0s"` is **not** a safe
 shortcut: retention-window unpersists keep producing garbage, so with gc off the
 ledger DB grows without bound.
 
-### cloud — sync a new instance and cut over (preferred)
+### Sync a new instance and cut over (preferred)
 
-Every deployed environment runs two indexer instances behind
+Run a second complete instance — its own process and its own volume — and cut over
+to it once it has caught up (see [Operating the indexer](./operations.md#upgrades-without-downtime)).
+Deployed environments already run two instances behind
 `indexer.<env>.midnight.network`, and new versions go to the secondary first (see
-`qa/tests/environment/model.ts`). Use that: the reindex happens on the secondary
-while the primary keeps serving, so the downtime is zero and the rollback is
-"don't promote".
+`qa/tests/environment/model.ts`). The reindex happens on the secondary while the
+primary keeps serving, so the downtime is zero and the rollback is "don't
+promote".
 
-1. **Recreate the secondary's database empty.** Drop and recreate it (or drop the
-   schema) so the indexer tables and `ledger_db_nodes` / `ledger_db_roots` go
-   together.
+1. **Start the secondary on an empty volume.** Delete both files and their SQLite
+   sidecars (see the in-place procedure below), or give it a fresh volume.
 
    > [!WARNING]
-   > Do **not** clone, restore or replicate the primary's database onto the
-   > secondary to "get a head start". A copy carries the primary's blob-era
-   > contract actions, the migration is refused, and the sync window is wasted.
-   > Empty is the point.
+   > Do **not** copy or restore the primary's files onto the secondary to "get a
+   > head start". A copy carries the primary's blob-era contract actions, the
+   > migration is refused, and the sync window is wasted. Empty is the point.
 
 2. Deploy the new version to the secondary with `run_migrations: true`. It creates
-   the schema and begins at genesis.
+   both files and begins at genesis.
 3. Watch it converge: `indexer_uncaptured_contract_state_count` flat at zero, gc
    passes keeping up, and the ledger DB's node count settling rather than
    trending.
 4. Verify before promoting, ideally against the primary — see
    [Verifying](#verifying).
-5. Promote the secondary to primary.
+5. Promote the secondary to primary. Wallet sessions live in each instance's
+   database, so clients reconnect their wallets after the switch.
 
-### cloud — in place (single instance only)
+### In place (single instance only)
 
 Only when there is no second instance to sync. This costs a full reindex of
 downtime and has no rollback: once the schema is migrated, the previous version
 cannot read the database either.
 
-1. **Back up the database first.** It is the only way back.
-2. Stop chain-indexer, wallet-indexer, indexer-api and spo-indexer. Leaving any of
-   them up against a half-wiped database is what turns a maintenance window into
-   an incident.
-3. Drop and recreate the database (or drop the schema), so that the indexer tables
-   and `ledger_db_nodes` / `ledger_db_roots` all go together.
-4. Start chain-indexer with `run_migrations: true`. It creates the schema and
-   begins at genesis.
-5. Start the others once chain-indexer reports `caught_up`. Until then
-   indexer-api's `/ready` returns 503 by design.
-
-### standalone
-
-Standalone has no second instance, so this is in place by necessity. Back up both
-files first if the data matters.
-
-1. Stop the indexer.
+1. Stop the indexer, and back up both files first if the data matters (see
+   [Operating the indexer](./operations.md#backup)). The backup is the only way
+   back.
 2. Delete **both** files, and their SQLite sidecars:
 
    ```bash
@@ -201,7 +186,8 @@ files first if the data matters.
    `ledger-db.sqlite-wal` is normal — so deleting only the main file leaves most
    of the old database behind, not merely part of it.
 
-3. Start the indexer. It creates both files and begins at genesis.
+3. Start the indexer. It creates both files and begins at genesis. Until it reports
+   `caught_up`, `/ready` returns 503 by design.
 
 ## Verifying
 

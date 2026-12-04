@@ -9,14 +9,17 @@ and the parts that aren't obvious from the component list.
 ```
 node ──archive JSON-RPC──▶ chain-indexer ──writes──▶ DB ◀─reads/writes─▶ indexer-api ──GraphQL──▶ clients / wallets
                               │                    ▲
-                              └──event (IDs)──▶ NATS ──▶ wallet-indexer ──writes relevant txs──┘
+                              └──event (IDs)──▶ channels ──▶ wallet-indexer ──writes relevant txs──┘
 ```
+
+All four components run in the one `midnight-indexer` process; "DB" is its two SQLite files, the
+indexer DB and the ledger DB, and "channels" are in-process broadcast channels.
 
 - **chain-indexer** is the **single writer**. It sources finalized blocks from the node through
   the new JSON-RPC spec (see [Block sourcing](#block-sourcing)), applies each block to its **own**
   `LedgerState` - recomputing and
   [guarding the merkle roots](./testing.md) - and writes blocks, transactions and ledger state to
-  the DB. Only one may run per environment (two would race the DB). It publishes small indexing
+  the DB. Only one process may use a given pair of database files. It publishes small indexing
   events (`BlockIndexed`, `UnshieldedUtxoIndexed`).
 - **wallet-indexer** does the per-wallet work **asynchronously in the background** - the
   least-obvious component. It subscribes to `BlockIndexed` (the new-data signal) and polls the
@@ -79,25 +82,32 @@ next chunk confirms it: (8 + 8 + 1 + 2 + 1) × 64 + 1 ≈ 1,300 blocks with the 
 How fast blocks can be sourced depends mostly on the node. `just source-throughput <url>` measures
 the pipeline alone against a node, with per-interval rates and per-block sizes.
 
-## NATS is a signal bus, not a data bus
+## The channels carry signals, not data
 
-NATS carries **small event messages - IDs only** (block ID, transaction ID, wallet); the data
-itself stays in the DB. So the queue stays light regardless of chain size. Ledger state used to
-live in NATS and was **moved to the DB** (more reliable across abrupt restarts) - NATS remains for
-messaging only.
+The channels carry **small event messages - IDs only** (block ID, transaction ID, wallet); the
+data itself stays in the DB, so they stay light regardless of chain size. The ledger state lives
+in the ledger DB.
 
-Deployed clusters run a **NATS quorum of 3** and typically **2 wallet-indexer** replicas for
-redundancy, alongside the single chain-indexer and the HPA'd indexer-api.
+The messaging seam is `indexer-common`'s `pub_sub` (in-memory broadcast channels); the SQL
+migrations also live in `indexer-common/migrations`.
 
-## Run modes
+## One process, supervised
 
-- **cloud** - the four services (chain-indexer, indexer-api, wallet-indexer, spo-indexer) +
-  PostgreSQL + NATS, as separate images. This is what runs in Kubernetes.
-- **standalone** - one `indexer-standalone` binary with SQLite and an **in-memory** pub/sub in
-  place of NATS. For local dev / single-operator use.
+`midnight-indexer` runs the four components in one Tokio runtime under a supervisor
+(`midnight-indexer/src/supervisor.rs`):
 
-The messaging seam is `indexer-common`'s `pub_sub` (NATS for cloud, in-memory channels for
-standalone); the SQL migrations also live in `indexer-common/migrations`.
+- **chain-indexer** is fatal: an error ends the process with exit code 1.
+- **indexer-api**, **wallet-indexer** and **spo-indexer** are restarted on error, with backoff
+  from 1 s doubling to 60 s, each restart logged and counted in `component_restarts_total`. They
+  share no in-memory state with indexing beyond pools and caches, so a restart is safe.
+- A **panic** in any component exits 1: an unwind does not reset storage-core's in-memory state,
+  so continuing could run on a bad state.
+- **SIGTERM** shuts every component down gracefully and exits 0; what still runs 60 s later is
+  aborted.
+
+The API reads through `query_only` pools of its own and a read-only ledger storage, so its queries
+cannot write, nor hold the connections the indexers write through. See
+[Operating the indexer](./operations.md) for what this means for deployment.
 
 ## What the chain-indexer follows: the outcome on chain
 

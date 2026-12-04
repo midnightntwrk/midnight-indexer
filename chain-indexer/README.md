@@ -35,7 +35,7 @@ few chunks.
 
 ## Tools
 
-- `cargo run -p chain-indexer --features standalone --example source -- --node <url> --from <height> --count <n>`
+- `cargo run -p chain-indexer --example source -- --node <url> --from <height> --count <n>`
   prints sourced and decoded blocks.
 - `just source-throughput <url> [from] [count]` measures block sourcing and decoding against a
   node, from genesis to the finalized height by default. Env vars select the settings;
