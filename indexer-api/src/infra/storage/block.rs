@@ -54,6 +54,16 @@ impl BlockStorage for Storage {
     }
 
     #[trace]
+    async fn get_latest_block_height(&self) -> Result<Option<u32>, sqlx::Error> {
+        sqlx::query_scalar::<_, i64>("SELECT height FROM blocks ORDER BY height DESC LIMIT 1")
+            .fetch_optional(&*self.pool)
+            .await?
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|error| sqlx::Error::Decode(error.into()))
+    }
+
+    #[trace]
     async fn get_latest_protocol_version(&self) -> Result<Option<ProtocolVersion>, sqlx::Error> {
         let query = indoc! {"
             SELECT protocol_version

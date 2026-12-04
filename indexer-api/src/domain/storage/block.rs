@@ -24,6 +24,9 @@ where
     /// Get the latest block.
     async fn get_latest_block(&self) -> Result<Option<Block>, sqlx::Error>;
 
+    /// Get the highest indexed block height, or `None` for an empty database.
+    async fn get_latest_block_height(&self) -> Result<Option<u32>, sqlx::Error>;
+
     /// Get the protocol version of the latest (tip) block, or `None` if no block is indexed yet.
     async fn get_latest_protocol_version(&self) -> Result<Option<ProtocolVersion>, sqlx::Error>;
 
@@ -57,6 +60,10 @@ where
 #[allow(unused_variables)]
 impl BlockStorage for NoopStorage {
     async fn get_latest_block(&self) -> Result<Option<Block>, sqlx::Error> {
+        unimplemented!()
+    }
+
+    async fn get_latest_block_height(&self) -> Result<Option<u32>, sqlx::Error> {
         unimplemented!()
     }
 
