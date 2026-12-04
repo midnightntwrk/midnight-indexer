@@ -9,6 +9,41 @@
 # shellcheck disable=SC2034 # read by the scripts that source this file
 ALPINE_IMAGE="alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
 
+# Validate FLAVOUR and export it, defaulting to `standalone`. The flavour names the
+# docker compose profile of the root docker-compose.yaml to run:
+#   cloud      - chain-indexer + wallet-indexer + indexer-api + postgres + nats
+#   standalone - a single indexer-standalone container (SQLite, in-memory pub/sub)
+# Returns non-zero with a message for any other value.
+resolve_flavour() {
+    FLAVOUR="${FLAVOUR:-standalone}"
+    case "$FLAVOUR" in
+        cloud|standalone) ;;
+        *)
+            echo "ERROR: unknown FLAVOUR='$FLAVOUR'. Expected one of: cloud, standalone." >&2
+            return 1
+            ;;
+    esac
+    export FLAVOUR
+    echo "Using stack flavour: $FLAVOUR"
+}
+
+# `docker compose` scoped to the profile of the current flavour. Named so it
+# cannot collide with the `compose` wrapper test-hardfork-8to9.sh defines.
+flavour_compose() {
+    docker compose --profile "${FLAVOUR:-standalone}" "$@"
+}
+
+# The compose service that serves the indexer API (and so the /ready endpoint)
+# under the current flavour. Its image exists for every published indexer build,
+# and its logs are the ones worth reading when the API does not come up.
+indexer_api_service() {
+    if [ "${FLAVOUR:-standalone}" = "standalone" ]; then
+        echo "indexer-standalone"
+    else
+        echo "indexer-api"
+    fi
+}
+
 # Default node tag for a run that did not set NODE_TAG: the stable entry of the
 # repo's NODE_VERSIONS file. This mirrors readSupportedNodeVersion() in
 # qa/tests/environment/model.ts, which reads the same file and takes the second
@@ -62,6 +97,10 @@ resolve_indexer_image() {
 
     echo "Looking for a published indexer build at or below $(git rev-parse --short=8 "$base")..."
 
+    # Probe the image this flavour will actually run.
+    local probe_image
+    probe_image=$(indexer_api_service)
+
     local sha version candidate registry
     for sha in $(git rev-list --max-count="${INDEXER_TAG_SEARCH_DEPTH:-10}" "$base"); do
         version=$(git show "$sha:Cargo.toml" 2>/dev/null \
@@ -72,7 +111,7 @@ resolve_indexer_image() {
 
         # `docker manifest inspect` asks the registry without downloading the image.
         for registry in $registries; do
-            if docker manifest inspect "${registry}/indexer-api:${candidate}" >/dev/null 2>&1; then
+            if docker manifest inspect "${registry}/${probe_image}:${candidate}" >/dev/null 2>&1; then
                 export INDEXER_TAG="$candidate"
                 export IMAGE_REGISTRY="$registry"
                 echo "Using indexer images ${registry}/*:${candidate}"
@@ -102,8 +141,10 @@ derive_docker_project_name() {
 teardown_prior_stack() {
     local project_name="$1"
 
+    # Both profiles, whatever the flavour of this run: a stack left over from the
+    # other flavour still holds port 8088 and the node_data volume.
     echo "Tearing down any prior compose stack..."
-    docker compose --profile cloud down --remove-orphans 2>&1 \
+    docker compose --profile cloud --profile standalone down --remove-orphans 2>&1 \
         || echo "[startup] No prior stack to remove (normal on first run; if docker daemon is down, subsequent steps will fail)."
 
     # Belt-and-suspenders: stop any container still holding the node_data volume.
@@ -133,9 +174,21 @@ teardown_prior_stack() {
 # in a couple of seconds; the budget only bounds genuinely slow cold starts
 # (image pulls plus initial chain catch-up), which exceeded the old 20s cap.
 # Override the budget with INDEXER_READY_TIMEOUT_SECONDS. Exits non-zero on
-# timeout after dumping container state and indexer-api logs.
+# timeout after dumping container state and the logs of the service that serves
+# the API under the current flavour.
+#
+# /ready only answers once the indexer has caught up with the node, so on a
+# with-data stack the budget has to cover indexing the whole pre-seeded chain.
+# The standalone flavour (SQLite) indexes markedly slower than cloud, hence its
+# larger default.
 wait_for_indexer_ready() {
-    local budget="${INDEXER_READY_TIMEOUT_SECONDS:-120}"
+    local default_budget=120
+    if [ "${FLAVOUR:-standalone}" = "standalone" ]; then
+        default_budget=600
+    fi
+    local budget="${INDEXER_READY_TIMEOUT_SECONDS:-$default_budget}"
+    local api_service
+    api_service=$(indexer_api_service)
     local interval=2
     # Ceiling division so elapsed time always covers the budget and there is at
     # least one attempt even for small overrides (e.g. budget=1 → 1 attempt,
@@ -154,9 +207,9 @@ wait_for_indexer_ready() {
     done
     if [ "$ready" -ne 1 ]; then
         echo "ERROR: Indexer API did not become ready within ${budget}s. Dumping container state:"
-        docker compose --profile cloud ps
-        echo "Last 50 lines of indexer-api logs:"
-        docker compose --profile cloud logs --tail=50 indexer-api 2>&1 || true
+        flavour_compose ps
+        echo "Last 50 lines of ${api_service} logs:"
+        flavour_compose logs --tail=50 "$api_service" 2>&1 || true
         exit 1
     fi
 }

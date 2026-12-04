@@ -20,12 +20,17 @@
  *
  * Undeployed-only: it requires the docker compose stack of this repository
  * to be running on the local docker daemon.
+ *
+ * Cloud flavour only: the standalone flavour stores its data in SQLite inside
+ * the indexer container and runs no Postgres. Tests that use this module must
+ * skip under `env.isStandalone()`.
  */
 
 import { execFile } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
+import { parseFlavour } from './flavour';
 
 const execFileAsync = promisify(execFile);
 
@@ -50,6 +55,12 @@ function resolveRepoRoot(): string {
  */
 async function getPostgresContainerId(): Promise<string> {
   if (!cachedContainerId) {
+    if (parseFlavour(process.env.FLAVOUR) === 'standalone') {
+      throw new Error(
+        'The standalone flavour has no indexer Postgres (it uses SQLite) — ' +
+          'skip this check under env.isStandalone().',
+      );
+    }
     const { stdout } = await execFileAsync(
       'docker',
       ['compose', '--profile', 'cloud', 'ps', '-q', POSTGRES_SERVICE],

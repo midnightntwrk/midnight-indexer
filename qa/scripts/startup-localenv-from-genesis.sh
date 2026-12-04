@@ -3,6 +3,8 @@
 # shellcheck source=qa/scripts/_lib.sh
 . "$(dirname "$0")/_lib.sh"
 
+resolve_flavour || exit 1
+
 DOCKER_PROJECT_NAME=$(derive_docker_project_name)
 
 teardown_prior_stack "$DOCKER_PROJECT_NAME"
@@ -17,8 +19,12 @@ if [ -d "target/data/postgres" ] || [ -d "target/data/nats" ]; then
 fi
 
 mkdir -p target/data
-mkdir -p target/data/postgres
-mkdir -p target/data/nats
+# Bind-mount targets of the cloud profile's postgres and nats; the standalone
+# flavour keeps its SQLite databases inside the container.
+if [ "$FLAVOUR" = "cloud" ]; then
+    mkdir -p target/data/postgres
+    mkdir -p target/data/nats
+fi
 mkdir -p target/debug
 
 tree target/data
@@ -60,11 +66,11 @@ echo " NODE_TAG: $NODE_TAG"
 echo " INDEXER_TAG: $INDEXER_TAG"
 echo " NODE_TOOLKIT_TAG: $NODE_TOOLKIT_TAG"
 
-docker compose --profile cloud up -d
+flavour_compose up -d
 
 wait_for_indexer_ready
 
-docker compose --profile cloud logs | grep "Highest known block"
+flavour_compose logs | grep "Highest known block"
 
 
 docker ps --format "table {{.Image}}\t{{.Names}}\t{{.Status}}"

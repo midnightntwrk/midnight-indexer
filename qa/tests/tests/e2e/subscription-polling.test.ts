@@ -63,7 +63,8 @@ interface ProgressSample {
 }
 
 // The asserted timing bounds are only trustworthy against a dedicated local
-// stack, and the keep-alive check reads the stack's Postgres directly.
+// stack, and the keep-alive check reads the stack's Postgres directly (so that
+// one is further limited to the cloud flavour, see below).
 describe.skipIf(!env.isUndeployedEnv())('subscription polling', () => {
   let toolkit: ToolkitWrapper;
 
@@ -214,92 +215,97 @@ describe.skipIf(!env.isUndeployedEnv())('subscription polling', () => {
     );
   });
 
-  describe('the keep-alive heartbeat of a shielded transactions subscription', () => {
-    let wsClient: IndexerWsClient;
-    let unsubscribe: (() => void) | undefined;
-    let sessionId: string | undefined;
+  // Cloud flavour only: the heartbeat is observed through `wallets.last_active`
+  // in the indexer's Postgres, which the standalone flavour (SQLite) does not run.
+  describe.skipIf(env.isStandalone())(
+    'the keep-alive heartbeat of a shielded transactions subscription',
+    () => {
+      let wsClient: IndexerWsClient;
+      let unsubscribe: (() => void) | undefined;
+      let sessionId: string | undefined;
 
-    beforeAll(async () => {
-      wsClient = new IndexerWsClient();
-      await wsClient.connectionInit();
-    }, 30_000);
+      beforeAll(async () => {
+        wsClient = new IndexerWsClient();
+        await wsClient.connectionInit();
+      }, 30_000);
 
-    afterAll(async () => {
-      unsubscribe?.();
-      if (sessionId) {
-        await wsClient.closeWalletSession(sessionId);
-      }
-      await wsClient.connectionClose();
-    });
+      afterAll(async () => {
+        unsubscribe?.();
+        if (sessionId) {
+          await wsClient.closeWalletSession(sessionId);
+        }
+        await wsClient.connectionClose();
+      });
 
-    /**
-     * The wallet keep-alive heartbeat is throttled: it still fires once
-     * immediately when the subscription starts, but no longer refreshes the
-     * wallet's last-active timestamp every minute (the default interval is
-     * now 10 minutes).
-     *
-     * @given a wallet session opened for a fresh viewing key
-     * @when a shielded transactions subscription is held open while the
-     *       wallet's last-active timestamp is sampled from the indexer database
-     * @then the timestamp is refreshed once at subscription start
-     * @and it is not refreshed again within the following 90 seconds
-     */
-    test(
-      'should refresh wallet activity once at subscription start and then throttle',
-      { timeout: 180_000 },
-      async (ctx: TestContext) => {
-        ctx.task!.meta.custom = { labels: ['Subscription', 'Polling', 'Wallet'] };
+      /**
+       * The wallet keep-alive heartbeat is throttled: it still fires once
+       * immediately when the subscription starts, but no longer refreshes the
+       * wallet's last-active timestamp every minute (the default interval is
+       * now 10 minutes).
+       *
+       * @given a wallet session opened for a fresh viewing key
+       * @when a shielded transactions subscription is held open while the
+       *       wallet's last-active timestamp is sampled from the indexer database
+       * @then the timestamp is refreshed once at subscription start
+       * @and it is not refreshed again within the following 90 seconds
+       */
+      test(
+        'should refresh wallet activity once at subscription start and then throttle',
+        { timeout: 180_000 },
+        async (ctx: TestContext) => {
+          ctx.task!.meta.custom = { labels: ['Subscription', 'Polling', 'Wallet'] };
 
-        const viewingKey = await deriveViewingKey(randomBytes(32).toString('hex'), toolkit);
-        sessionId = await wsClient.openWalletSession(viewingKey);
-        const connectedSessionId = sessionId;
+          const viewingKey = await deriveViewingKey(randomBytes(32).toString('hex'), toolkit);
+          sessionId = await wsClient.openWalletSession(viewingKey);
+          const connectedSessionId = sessionId;
 
-        const lastActiveAtConnect = await retry(
-          async () => {
-            const value = await getWalletLastActiveEpochMicros(connectedSessionId);
-            if (value === undefined) {
-              throw new Error('wallet row not visible yet');
-            }
-            return value;
-          },
-          { maxRetries: 5, delayMs: 1000, retryLabel: 'read last_active after connect' },
-        );
+          const lastActiveAtConnect = await retry(
+            async () => {
+              const value = await getWalletLastActiveEpochMicros(connectedSessionId);
+              if (value === undefined) {
+                throw new Error('wallet row not visible yet');
+              }
+              return value;
+            },
+            { maxRetries: 5, delayMs: 1000, retryLabel: 'read last_active after connect' },
+          );
 
-        // Ensure the heartbeat gets a strictly later timestamp than the
-        // connect mutation's own last-active write.
-        await sleep(2_000);
+          // Ensure the heartbeat gets a strictly later timestamp than the
+          // connect mutation's own last-active write.
+          await sleep(2_000);
 
-        unsubscribe = wsClient.subscribeToShieldedTransactionEvents({}, connectedSessionId);
+          unsubscribe = wsClient.subscribeToShieldedTransactionEvents({}, connectedSessionId);
 
-        // The first keep-alive tick fires immediately on subscribing.
-        const lastActiveAtSubscribe = await retry(
-          async () => {
-            const value = await getWalletLastActiveEpochMicros(connectedSessionId);
-            if (value === undefined || value <= lastActiveAtConnect) {
-              throw new Error('immediate keep-alive heartbeat not written yet');
-            }
-            return value;
-          },
-          { maxRetries: 15, delayMs: 1000, retryLabel: 'read last_active after subscribing' },
-        );
+          // The first keep-alive tick fires immediately on subscribing.
+          const lastActiveAtSubscribe = await retry(
+            async () => {
+              const value = await getWalletLastActiveEpochMicros(connectedSessionId);
+              if (value === undefined || value <= lastActiveAtConnect) {
+                throw new Error('immediate keep-alive heartbeat not written yet');
+              }
+              return value;
+            },
+            { maxRetries: 15, delayMs: 1000, retryLabel: 'read last_active after subscribing' },
+          );
 
-        // The previous default heartbeat interval (1m) would rewrite the
-        // timestamp within this window; the throttled one (10m jittered, so
-        // 8m at the earliest) must not.
-        await sleep(90_000);
-        const lastActiveAfterIdle = await getWalletLastActiveEpochMicros(connectedSessionId);
+          // The previous default heartbeat interval (1m) would rewrite the
+          // timestamp within this window; the throttled one (10m jittered, so
+          // 8m at the earliest) must not.
+          await sleep(90_000);
+          const lastActiveAfterIdle = await getWalletLastActiveEpochMicros(connectedSessionId);
 
-        expect(lastActiveAtSubscribe).toBeGreaterThan(lastActiveAtConnect);
-        expect(lastActiveAfterIdle).toBe(lastActiveAtSubscribe);
-      },
-    );
+          expect(lastActiveAtSubscribe).toBeGreaterThan(lastActiveAtConnect);
+          expect(lastActiveAfterIdle).toBe(lastActiveAtSubscribe);
+        },
+      );
 
-    // Deferred end-to-end proof that the throttled heartbeat keeps a wallet
-    // active beyond the wallet-indexer's 30m inactivity TTL: it needs
-    // interval/TTL environment pass-throughs in docker-compose.yaml to run in
-    // reasonable time — tracked in midnightntwrk/midnight-indexer#1372.
-    test.todo('should keep a subscribed wallet active beyond the wallet-indexer inactivity TTL');
-  });
+      // Deferred end-to-end proof that the throttled heartbeat keeps a wallet
+      // active beyond the wallet-indexer's 30m inactivity TTL: it needs
+      // interval/TTL environment pass-throughs in docker-compose.yaml to run in
+      // reasonable time — tracked in midnightntwrk/midnight-indexer#1372.
+      test.todo('should keep a subscribed wallet active beyond the wallet-indexer inactivity TTL');
+    },
+  );
 
   describe('a shielded transactions subscription on an idle wallet', () => {
     let wsClient: IndexerWsClient;

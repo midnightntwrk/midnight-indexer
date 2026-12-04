@@ -35,7 +35,7 @@ cd ../.. && source .envrc
 #     NODE_TAG must be one of the values listed in NODE_VERSIONS (repo root);
 #     INDEXER_TAG must be an indexer version compatible with that node version.
 cd qa/tests
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:smoke
+NODE_TAG=2.1.101 INDEXER_TAG=4.4.101 TARGET_ENV=undeployed bun run test:smoke
 
 # 3b) Or run against a DEPLOYED environment (versions are fixed by the env — do NOT set NODE_TAG/INDEXER_TAG).
 #     Deployed environments have no built-in hosts: supply them.
@@ -184,9 +184,9 @@ When running against undeployed (local) environments, you may override Node, Ind
 
 ```bash
 # Set desired versions of Indexer + Node + Toolkit (must be done BEFORE running the startup scripts)
-export NODE_TAG=1.0.0
-export INDEXER_TAG=4.3.2
-export NODE_TOOLKIT_TAG=1.0.0
+export NODE_TAG=2.1.101
+export INDEXER_TAG=4.4.101
+export NODE_TOOLKIT_TAG=2.1.101
 ```
 
 > ⚠️ **`NODE_TAG` must be one of the versions listed in [`NODE_VERSIONS`](../../NODE_VERSIONS)** (in the repo root) — only those node versions have published images and prepared chain data. The chosen **`INDEXER_TAG` must be an indexer version compatible with the selected node version**; an incompatible pair will fail to index.
@@ -275,7 +275,7 @@ suite finishes. **No manual script invocation is required.**
 > and `INDEXER_TAG` must be an indexer version compatible with that node
 > version. `NODE_TOOLKIT_TAG` defaults to `latest-main` if unset.
 
-Stack flavour by suite:
+Chain state by suite:
 
 | Suite         | Provisioning script invoked                   | Chain state                                |
 | ------------- | --------------------------------------------- | ------------------------------------------ |
@@ -283,7 +283,7 @@ Stack flavour by suite:
 | `integration` | `qa/scripts/startup-localenv-with-data.sh`    | pre-seeded from `.node/<NODE_TAG>/`        |
 | `e2e`         | `qa/scripts/startup-localenv-from-genesis.sh` | fresh (toolkit generates data dynamically) |
 
-> ℹ️ **`.node/<NODE_TAG>/` must exist** for the with-data flavour. Generate it
+> ℹ️ **`.node/<NODE_TAG>/` must exist** for the with-data stack. Generate it
 > via `./generate_node_data.sh <NODE_TAG>` from the repo root if it isn't there.
 > The script needs `docker` and the `compact` CLI. For compactc versions with no
 > final release (e.g. `0.33.0-rc.2`, used for node `2.1.*`), it also needs an
@@ -292,12 +292,55 @@ Stack flavour by suite:
 > [Upgrading the node version](../../docs/updating-node-version.md#2-generate-data--metadata)
 > for details.
 
+### Stack flavour: cloud or standalone
+
+`FLAVOUR` picks the shape of the indexer the stack runs. It names the docker
+compose profile of the root [`docker-compose.yaml`](../../docker-compose.yaml):
+
+| `FLAVOUR`              | Containers                                                                          | Storage and pub/sub       |
+| ---------------------- | ----------------------------------------------------------------------------------- | ------------------------- |
+| `standalone` (default) | `indexer-standalone`                                                                | SQLite, in-memory pub/sub |
+| `cloud`                | `chain-indexer`, `wallet-indexer`, `spo-indexer`, `indexer-api`, `postgres`, `nats` | PostgreSQL, NATS          |
+
+The node runs in both, and the API is served on port 8088 in both, so the same
+suites run unchanged against either flavour. A run that does not set `FLAVOUR`
+tests standalone; set `FLAVOUR=cloud` to test the microservices:
+
+```bash
+cd qa/tests
+FLAVOUR=cloud NODE_TAG=2.1.101 INDEXER_TAG=4.4.101 NODE_TOOLKIT_TAG=2.1.101 \
+  TARGET_ENV=undeployed bun run test:smoke
+```
+
+`FLAVOUR` applies to the smoke, integration and e2e suites, and to the
+provisioning scripts when they are run by hand. Things to know:
+
+- **Undeployed only.** The variable is ignored for deployed environments.
+- **Unknown values fail fast.** Anything other than `cloud` or `standalone`
+  stops the run before the stack starts; unset or empty means `standalone`.
+- **Image.** `INDEXER_TAG` must exist for the image the flavour runs:
+  `indexer-standalone` for standalone, the four component images for cloud.
+- **Readiness budget.** The scripts wait for `/ready` for up to 120s on cloud
+  and 600s on standalone, because `/ready` only answers once the indexer has
+  caught up and SQLite indexes more slowly. Override with
+  `INDEXER_READY_TIMEOUT_SECONDS`.
+- **Tests that do not run on standalone.** The keep-alive heartbeat test in
+  `tests/e2e/subscription-polling.test.ts` reads `wallets.last_active` from the
+  indexer's Postgres to check that subscribing refreshes it once and then
+  leaves it unchanged for 90 seconds. Standalone has no Postgres, so the test
+  is skipped there and only runs with `FLAVOUR=cloud`. `env.isStandalone()` is
+  the guard for any test with the same need.
+- **Tests that only run on standalone.** The SPO queries that skip on cloud for
+  lack of epoch data (`currentEpochInfo` is null) run on standalone.
+- **The sync suite is separate.** It has its own stack and its own variable,
+  `SYNC_TOPOLOGY`; `FLAVOUR` does not affect it.
+
 ### Smoke and integration
 
 ```bash
 cd qa/tests
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:smoke
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:integration
+NODE_TAG=2.1.101 INDEXER_TAG=4.4.101 TARGET_ENV=undeployed bun run test:smoke
+NODE_TAG=2.1.101 INDEXER_TAG=4.4.101 TARGET_ENV=undeployed bun run test:integration
 ```
 
 Smoke uses the same with-data stack as integration, so a smoke pass is a
@@ -312,7 +355,7 @@ cache). Start it once before running:
 bash qa/scripts/start-toolkit-postgres.sh
 
 cd qa/tests
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:e2e
+NODE_TAG=2.1.101 INDEXER_TAG=4.4.101 TARGET_ENV=undeployed bun run test:e2e
 ```
 
 #### Transaction backend: toolkit or moth
@@ -350,6 +393,17 @@ framework starts, it treats this as a manually-managed stack: it **skips
 provisioning** and **skips teardown**. You can keep a stack running between
 runs by spinning it up yourself first.
 
+A reused stack must be of the requested flavour. If the running stack is
+`cloud` while the run asks for `standalone` (the default when `FLAVOUR` is
+unset), or the other way round, the framework stops with an error instead of
+testing the wrong indexer.
+
+The flavour is read from the container that publishes port 8088, whichever
+compose project or checkout started it. An indexer that is not a local
+container (for example `just run-indexer-standalone`) cannot be identified, and
+the run stops for it as well. Set `ALLOW_UNVERIFIED_FLAVOUR=true` to reuse such
+an indexer and trust `FLAVOUR`.
+
 ### Manual stack management (optional)
 
 The provisioning scripts remain available for direct invocation if you prefer
@@ -357,15 +411,20 @@ to manage the stack yourself (e.g. to keep it up across many `bun run test:*`
 runs, or for debugging):
 
 ```bash
-# pre-seeded data flavour
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 bash qa/scripts/startup-localenv-with-data.sh
+# pre-seeded chain
+NODE_TAG=2.1.101 INDEXER_TAG=4.4.101 bash qa/scripts/startup-localenv-with-data.sh
 
-# fresh-from-genesis flavour
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 bash qa/scripts/startup-localenv-from-genesis.sh
+# fresh from genesis
+NODE_TAG=2.1.101 INDEXER_TAG=4.4.101 bash qa/scripts/startup-localenv-from-genesis.sh
 
-# teardown
-docker compose --profile cloud down
+# the same, on the cloud flavour
+FLAVOUR=cloud NODE_TAG=2.1.101 INDEXER_TAG=4.4.101 bash qa/scripts/startup-localenv-with-data.sh
+
+# teardown (both profiles, so it works whichever flavour is up)
+docker compose --profile cloud --profile standalone down
 ```
+
+Each script tears down a stack left over from either flavour before it starts.
 
 See the individual project README files for detailed information about each test suite.
 
@@ -484,6 +543,9 @@ TARGET_ENV=<env> INDEXER_HOST=<indexer host> NODE_HOST=<node host> INDEXER_API_V
 | `VITEST_MAX_WORKERS`  | No                                | all available CPUs     | Cap the Vitest worker pool. Accepts a positive integer (`1`, `2`, …) or a percentage (`"50%"`).       |
 | `MN_FETCH_CACHE`      | No (managed by harness)           | auto                   | Postgres-backed toolkit fetch cache. The `toolkit-postgres` container is started automatically.       |
 | `INDEXER_INSTANCE`    | No                                | (primary)              | Blue/green indexer instance to target: `blue` / `green`. Unset → primary (bare `indexer.<env>`). Only meaningful on blue/green environments such as `preview`; ignored for `undeployed`. A `/ready` preflight fails fast if the colour isn't routed. |
+| `FLAVOUR`             | No                                | `standalone`           | Shape of the undeployed stack: `standalone` (single container, SQLite) or `cloud` (microservices, PostgreSQL, NATS). Ignored for deployed envs. See [Stack flavour](#stack-flavour-cloud-or-standalone). |
+| `ALLOW_UNVERIFIED_FLAVOUR` | No                           | unset                  | Set to `true` to reuse an already running undeployed indexer whose flavour cannot be read from a local container, trusting `FLAVOUR`. See [Clash safety](#clash-safety). |
+| `INDEXER_READY_TIMEOUT_SECONDS` | No                      | `120` cloud / `600` standalone | How long the provisioning scripts wait for the indexer's `/ready` on an undeployed stack. |
 | `TX_BACKEND`          | No                                | `toolkit`              | What builds e2e transactions: `toolkit` (container) or `moth` (in-process moth-wallet). See [Transaction backend](#transaction-backend-toolkit-or-moth). |
 | `TX_BACKEND_MOTH_WALLET` | No                                | `qa-<seed fingerprint>` | Name of moth's on-disk wallet cache under `~/.moth/sync/<network>/`, to keep a dedicated light wallet warm. |
 | `FUNDING_SEED_<ENV>_LIGHT` | No                                | `FUNDING_SEED_<ENV>`   | Under `TX_BACKEND=moth`, a funded wallet with little history for transfers; its restore cost tracks the wallet's state, not the chain. |

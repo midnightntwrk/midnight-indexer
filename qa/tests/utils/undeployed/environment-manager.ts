@@ -18,10 +18,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
+import { API_SERVICE_BY_FLAVOUR, KNOWN_FLAVOURS, parseFlavour, type Flavour } from './flavour';
 
-export type Flavour = 'cloud' | 'standalone';
-
-const KNOWN_FLAVOURS: readonly Flavour[] = ['cloud', 'standalone'];
+export type { Flavour };
 
 export interface UndeployedEnvironmentOptions {
   withData: boolean;
@@ -30,7 +29,11 @@ export interface UndeployedEnvironmentOptions {
   flavour?: string;
 }
 
-const READY_URL = 'http://localhost:8088/ready';
+const API_PORT = 8088;
+const READY_URL = `http://localhost:${API_PORT}/ready`;
+// Opt-in for reusing an indexer whose flavour cannot be read from a local
+// container (see assertRunningStackMatchesFlavour).
+const ALLOW_UNVERIFIED_FLAVOUR_VAR = 'ALLOW_UNVERIFIED_FLAVOUR';
 // Bash provisioning script already enforces its own ~20s readiness budget and
 // exits non-zero on failure. This is a belt-and-suspenders post-script check
 // for the narrow window between script exit and the first test query.
@@ -61,23 +64,7 @@ export class UndeployedEnvironmentManager {
 
   constructor(options: UndeployedEnvironmentOptions) {
     this.withData = options.withData;
-    const requested = options.flavour ?? 'cloud';
-    if (!KNOWN_FLAVOURS.includes(requested as Flavour)) {
-      throw new Error(
-        `[undeployed] Unknown FLAVOUR='${requested}'. ` +
-          `Expected one of: ${KNOWN_FLAVOURS.join(', ')}.`,
-      );
-    }
-    this.flavour = requested as Flavour;
-    if (this.flavour === 'standalone') {
-      // TODO: phase 2 — the existing scripts hardcode `--profile cloud`. Wiring
-      // standalone requires either a script modification or a Node-side docker
-      // compose invocation that accepts the profile inline.
-      throw new Error(
-        'FLAVOUR=standalone is not yet supported by the test framework provisioner. ' +
-          'Use FLAVOUR=cloud (or omit) for now.',
-      );
-    }
+    this.flavour = parseFlavour(options.flavour);
   }
 
   /**
@@ -115,6 +102,7 @@ export class UndeployedEnvironmentManager {
    */
   async ensureRunning(): Promise<void> {
     if (await this.isIndexerReady()) {
+      this.assertRunningStackMatchesFlavour();
       console.log(
         '[undeployed] Existing indexer detected on ' +
           READY_URL +
@@ -139,11 +127,15 @@ export class UndeployedEnvironmentManager {
     // cached moth wallet state describes is about to stop existing.
     this.purgeMothSyncCache();
 
-    console.log(`[undeployed] Provisioning stack via ${scriptName} (cwd=${repoRoot})`);
+    console.log(
+      `[undeployed] Provisioning ${this.flavour} stack via ${scriptName} (cwd=${repoRoot})`,
+    );
+    // FLAVOUR is set explicitly: the script selects the compose profile from it,
+    // and the flavour this manager resolved must be the one it provisions.
     const result = spawnSync('bash', [scriptName], {
       cwd: repoRoot,
       stdio: 'inherit',
-      env: process.env,
+      env: { ...process.env, FLAVOUR: this.flavour },
     });
 
     // Mark startedByUs eagerly: the script may have created containers even on
@@ -198,6 +190,76 @@ export class UndeployedEnvironmentManager {
           'Inspect docker state manually.',
       );
     }
+  }
+
+  /**
+   * Guard for the manually-managed path: an indexer already answering on the
+   * ready URL is used as-is, whatever its shape. Without this check a run with
+   * `FLAVOUR=standalone` against a leftover cloud stack would test cloud and
+   * report the result as standalone (and the other way round).
+   *
+   * The running flavour is read from the container that publishes the API port,
+   * whichever compose project (or plain `docker run`) started it. An indexer
+   * that is not a local container (`just run-indexer-standalone`, a port
+   * forward) cannot be identified: the run then stops, unless
+   * `ALLOW_UNVERIFIED_FLAVOUR=true` says to trust FLAVOUR.
+   */
+  private assertRunningStackMatchesFlavour(): void {
+    const running = this.detectRunningFlavour();
+    if (running === undefined) {
+      const unverified =
+        `[undeployed] An indexer answers on ${READY_URL}, but no local container ` +
+        `publishing port ${API_PORT} identifies it as cloud or standalone`;
+      if (process.env[ALLOW_UNVERIFIED_FLAVOUR_VAR] !== 'true') {
+        throw new Error(
+          `${unverified}, so this run cannot confirm it is the requested ` +
+            `FLAVOUR=${this.flavour}. Stop that indexer so the stack can be provisioned, ` +
+            `or set ${ALLOW_UNVERIFIED_FLAVOUR_VAR}=true to trust FLAVOUR.`,
+        );
+      }
+      console.warn(
+        `${unverified} — trusting FLAVOUR=${this.flavour} ` +
+          `(${ALLOW_UNVERIFIED_FLAVOUR_VAR}=true).`,
+      );
+      return;
+    }
+    if (running !== this.flavour) {
+      throw new Error(
+        `[undeployed] A ${running} indexer is already running on port ${API_PORT}, but ` +
+          `this run asked for FLAVOUR=${this.flavour}. Stop it (for a stack of this ` +
+          'checkout: `docker compose --profile cloud --profile standalone down`) so the ' +
+          `requested flavour can be provisioned, or run with FLAVOUR=${running}.`,
+      );
+    }
+  }
+
+  /**
+   * The flavour of the container publishing the API port on this host, read
+   * from its compose service label or, failing that, its image name. Looks at
+   * every container rather than this repository's compose project, so a stack
+   * started from another checkout or project name is identified too.
+   */
+  private detectRunningFlavour(): Flavour | undefined {
+    const result = spawnSync(
+      'docker',
+      ['ps', '--format', '{{.Label "com.docker.compose.service"}}\t{{.Image}}\t{{.Ports}}'],
+      { encoding: 'utf8', env: process.env },
+    );
+    if (result.status !== 0) return undefined;
+    const publishesApiPort = new RegExp(`:${API_PORT}->`);
+    const flavours = result.stdout
+      .split('\n')
+      .map((line) => line.split('\t'))
+      .filter(([, , ports]) => publishesApiPort.test(ports ?? ''))
+      .map(([service, image]) => {
+        // `registry/org/indexer-api:tag@sha256:…` → `indexer-api`
+        const imageName = (image ?? '').split('@')[0].split('/').pop()?.split(':')[0];
+        return KNOWN_FLAVOURS.find((flavour) =>
+          [service, imageName].includes(API_SERVICE_BY_FLAVOUR[flavour]),
+        );
+      })
+      .filter((flavour) => flavour !== undefined);
+    return flavours[0];
   }
 
   private assertRequiredEnvVars(): void {

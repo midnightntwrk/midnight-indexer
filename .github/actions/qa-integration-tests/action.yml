@@ -134,6 +134,8 @@ runs:
         APP__INFRA__SECRET: ${{ inputs.app_infra_secret }}
         APP__INFRA__STORAGE__PASSWORD: ${{ inputs.storage_password }}
         APP__INFRA__PUB_SUB__PASSWORD: ${{ inputs.pub_sub_password }}
+        # This action pulls and tests the cloud profile; the scripts default to standalone.
+        FLAVOUR: cloud
       run: |
         # No APP__INFRA__* secrets are configured for this repo (repo and org
         # level), leaving these empty - an empty POSTGRES_PASSWORD makes the
@@ -161,6 +163,8 @@ runs:
       working-directory: qa/tests
       env:
         TARGET_ENV: undeployed
+        # Must match the cloud stack started above.
+        FLAVOUR: cloud
         NODE_IMAGE: ${{ inputs.node_image }}
         LOG_LEVEL: DEBUG
         NODE_TAG: ${{ inputs.node_tag }}
@@ -172,6 +176,8 @@ runs:
       working-directory: qa/tests
       env:
         TARGET_ENV: undeployed
+        # Must match the cloud stack started above.
+        FLAVOUR: cloud
         NODE_IMAGE: ${{ inputs.node_image }}
         LOG_LEVEL: DEBUG
         NODE_TAG: ${{ inputs.node_tag }}
