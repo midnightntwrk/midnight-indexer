@@ -26,7 +26,7 @@ export default defineConfig({
     globalSetup: [
       // Smoke uses the same with-data env as integration so a smoke pass is a
       // meaningful precursor to integration (validates the actual stack shape
-      // integration will run against, not a separate genesis-only flavour).
+      // integration will run against, not a separate genesis-only setup).
       path.resolve(__dirname, './setup/undeployed-with-data-setup.ts'),
       path.resolve(__dirname, './utils/logging/setup.ts'),
     ],

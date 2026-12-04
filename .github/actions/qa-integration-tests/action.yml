@@ -47,14 +47,6 @@ inputs:
     description: APP__INFRA__SECRET for the local stack
     required: false
     default: ""
-  storage_password:
-    description: APP__INFRA__STORAGE__PASSWORD for the local stack
-    required: false
-    default: ""
-  pub_sub_password:
-    description: APP__INFRA__PUB_SUB__PASSWORD for the local stack
-    required: false
-    default: ""
 
 runs:
   using: composite
@@ -115,10 +107,10 @@ runs:
         IMAGE_REGISTRY: ${{ inputs.image_registry }}
       run: |
         # Compose skips the node image because the pre-pull step handles its credentials.
-        compose_services=$(docker compose --profile cloud config --services)
+        compose_services=$(docker compose config --services)
         mapfile -t services < <(grep -vx node <<< "$compose_services")
         (( ${#services[@]} > 0 ))
-        docker compose --profile cloud pull "${services[@]}"
+        docker compose pull "${services[@]}"
         # Used by qa/scripts/startup-localenv-with-data.sh for volume setup.
         docker pull "$(. ./qa/scripts/_lib.sh && printf '%s' "$ALPINE_IMAGE")"
 
@@ -132,17 +124,15 @@ runs:
         # Empty falls through to the docker-compose default (midnightntwrk).
         IMAGE_REGISTRY: ${{ inputs.image_registry }}
         APP__INFRA__SECRET: ${{ inputs.app_infra_secret }}
-        APP__INFRA__STORAGE__PASSWORD: ${{ inputs.storage_password }}
-        APP__INFRA__PUB_SUB__PASSWORD: ${{ inputs.pub_sub_password }}
       run: |
-        # No APP__INFRA__* secrets are configured for this repo (repo and org
-        # level), leaving these empty - an empty POSTGRES_PASSWORD makes the
-        # postgres container restart-loop and the whole environment never comes
-        # up. The local environment is ephemeral, so random values suffice (same
-        # approach as .github/actions/init-env); secrets still win when present.
+        # No APP__INFRA__SECRET is configured for this repo (repo and org
+        # level), leaving it empty, and the indexer refuses to start without
+        # one. The local environment is ephemeral, so a random value suffices
+        # (same approach as .github/actions/init-env); the secret still wins
+        # when present.
         export APP__INFRA__SECRET="${APP__INFRA__SECRET:-$(openssl rand -hex 32)}"
-        export APP__INFRA__STORAGE__PASSWORD="${APP__INFRA__STORAGE__PASSWORD:-$(openssl rand -hex 32)}"
-        export APP__INFRA__PUB_SUB__PASSWORD="${APP__INFRA__PUB_SUB__PASSWORD:-$(openssl rand -hex 32)}"
+        # Compose takes the Blockfrost key as a secret, which needs a value; QA never queries it.
+        export APP__INFRA__SPO_NODE__BLOCKFROST_ID="${APP__INFRA__SPO_NODE__BLOCKFROST_ID:-$(openssl rand -hex 16)}"
 
         . ./.envrc
         echo "NODE_IMAGE: $NODE_IMAGE"
@@ -177,6 +167,19 @@ runs:
         NODE_TAG: ${{ inputs.node_tag }}
         NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
       run: bun run test integration
+
+    # The only test of the SQLite helper that reads the local indexer's database (`indexer-db.ts`);
+    # it needs the local stack this action started.
+    - name: Run subscription polling tests
+      shell: bash
+      working-directory: qa/tests
+      env:
+        TARGET_ENV: undeployed
+        NODE_IMAGE: ${{ inputs.node_image }}
+        LOG_LEVEL: DEBUG
+        NODE_TAG: ${{ inputs.node_tag }}
+        NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
+      run: bun run test subscription-polling
 
     - name: Generate API coverage report (non-blocking)
       if: always()

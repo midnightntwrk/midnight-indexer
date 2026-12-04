@@ -22,10 +22,10 @@ import { IndexerWsClient } from '@utils/indexer/websocket-client';
 import { ToolkitWrapper } from '@utils/toolkit/toolkit-wrapper';
 import dataProvider from '@utils/testdata-provider';
 import { retry } from '@utils/retry-helper';
-import { getWalletLastActiveEpochMicros } from '@utils/undeployed/indexer-postgres';
+import { getWalletLastActiveEpochMicros } from '@utils/undeployed/indexer-db';
 import { deriveAddresses, deriveViewingKey } from '@utils/moth/moth-addresses';
 
-// Server-side polling parameters under test (indexer-api/config.yaml:
+// Server-side polling parameters under test (midnight-indexer/config.yaml:
 // progress_update_interval 30s, keep_wallet_alive_interval 10m; polling.rs:
 // JITTER_FRACTION 0.2, IDLE_BACKOFF_MAX_MULTIPLE 8; progress cache TTL 5s).
 const BASE_INTERVAL_MS = 30_000;
@@ -63,7 +63,7 @@ interface ProgressSample {
 }
 
 // The asserted timing bounds are only trustworthy against a dedicated local
-// stack, and the keep-alive check reads the stack's Postgres directly.
+// stack, and the keep-alive check reads the indexer's SQLite database directly.
 describe.skipIf(!env.isUndeployedEnv())('subscription polling', () => {
   let toolkit: ToolkitWrapper;
 

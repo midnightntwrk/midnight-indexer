@@ -7,19 +7,6 @@ DOCKER_PROJECT_NAME=$(derive_docker_project_name)
 
 teardown_prior_stack "$DOCKER_PROJECT_NAME"
 
-# Use docker to clean postgres and nats data (avoids sudo issues)
-if [ -d "target/data/postgres" ] || [ -d "target/data/nats" ]; then
-    echo "Cleaning postgres and nats data directories..."
-    docker run --rm \
-        -v "$(pwd):/project" \
-        "$ALPINE_IMAGE" sh -c "rm -rf /project/target/data /project/target/postgres /project/target/nats"
-    echo "Data directories cleaned"
-fi
-
-docker run --rm \
-    -v "$(pwd):/project" \
-    "$ALPINE_IMAGE" sh -c "mkdir -p /project/target/data /project/target/postgres /project/target/nats"
-
 if [ -z "${NODE_TAG:-}" ]; then
   NODE_TAG=$(resolve_node_tag) || exit 1
   echo "NODE_TAG not set; using $NODE_TAG from the repo's node versions file"
@@ -84,12 +71,12 @@ echo " NODE_TAG: $NODE_TAG"
 echo " INDEXER_TAG: $INDEXER_TAG"
 echo " NODE_TOOLKIT_TAG: $NODE_TOOLKIT_TAG"
 
-docker compose --profile cloud up -d "$@"
+docker compose up -d "$@"
 
 wait_for_indexer_ready
 
 echo "Chain startup info:"
-docker compose --profile cloud logs | grep "Highest known block"
+docker compose logs | grep "Highest known block"
 
 docker ps --format "table {{.Image}}\t{{.Names}}\t{{.Status}}"
 
