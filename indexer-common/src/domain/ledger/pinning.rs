@@ -124,11 +124,17 @@ mod tests {
             coin::{TokenType as TokenTypeV9, UnshieldedTokenType as UnshieldedTokenTypeV9},
             contract::ContractAddress as ContractAddressV9,
         };
+        use midnight_coin_structure_v4::{
+            coin::{TokenType as TokenTypeV10, UnshieldedTokenType as UnshieldedTokenTypeV10},
+            contract::ContractAddress as ContractAddressV10,
+        };
         use midnight_onchain_runtime_v3::state::ContractState as ContractStateV3;
         use midnight_onchain_runtime_v4::state::ContractState as ContractStateV4;
+        use midnight_onchain_runtime_v5::state::ContractState as ContractStateV5;
         use midnight_storage_core_v1::arena::Sp;
         use midnight_transient_crypto_v2::curve::Fr as FrV8;
         use midnight_transient_crypto_v3::curve::Fr as FrV9;
+        use midnight_transient_crypto_v4::curve::Fr as FrV10;
         use std::ops::Deref;
 
         let _ledger_db = init_ledger_db().await?;
@@ -138,7 +144,11 @@ mod tests {
 
         // A contract of its own per version, owning a coin commitment of its own, as a translated
         // state keeps its contracts' nodes.
-        for (ledger_version, byte) in [(LedgerVersion::V8, 12), (LedgerVersion::V9, 13)] {
+        for (ledger_version, byte) in [
+            (LedgerVersion::V8, 12),
+            (LedgerVersion::V9, 13),
+            (LedgerVersion::V10, 16),
+        ] {
             state = state.translate(ledger_version)?;
             let hash = HashOutput([byte; 32]);
             let address = match &mut state {
@@ -171,6 +181,23 @@ mod tests {
                     zswap.coin_coms = zswap
                         .coin_coms
                         .try_update(zswap.first_free, &FrV9::from(byte), Some(Sp::new(address)))
+                        .expect("insert coin commitment");
+                    zswap.first_free += 1;
+                    ledger_state.zswap = Sp::new(zswap);
+                    address.serialize()?
+                }
+                LedgerState::V10 { ledger_state, .. } => {
+                    let address = ContractAddressV10(hash);
+                    let mut contract_state = ContractStateV5::default();
+                    contract_state.balance = contract_state.balance.insert(
+                        TokenTypeV10::Unshielded(UnshieldedTokenTypeV10(hash)),
+                        byte.into(),
+                    );
+                    ledger_state.contract = ledger_state.contract.insert(address, contract_state);
+                    let mut zswap = ledger_state.zswap.deref().to_owned();
+                    zswap.coin_coms = zswap
+                        .coin_coms
+                        .try_update(zswap.first_free, &FrV10::from(byte), Some(Sp::new(address)))
                         .expect("insert coin commitment");
                     zswap.first_free += 1;
                     ledger_state.zswap = Sp::new(zswap);
@@ -240,7 +267,7 @@ mod tests {
                 );
                 ledger_state.contract = ledger_state.contract.insert(address, contract_state);
             }
-            LedgerState::V9 { .. } => unreachable!("constructed as V8"),
+            LedgerState::V9 { .. } | LedgerState::V10 { .. } => unreachable!("constructed as V8"),
         }
 
         let (key, _) = state
@@ -303,11 +330,14 @@ mod tests {
         use midnight_base_crypto_v1::hash::HashOutput;
         use midnight_coin_structure_v2::contract::ContractAddress as ContractAddressV8;
         use midnight_coin_structure_v3::contract::ContractAddress as ContractAddressV9;
+        use midnight_coin_structure_v4::contract::ContractAddress as ContractAddressV10;
         use midnight_onchain_runtime_v3::state::ContractState as ContractStateV3;
         use midnight_onchain_runtime_v4::state::ContractState as ContractStateV4;
+        use midnight_onchain_runtime_v5::state::ContractState as ContractStateV5;
         use midnight_storage_core_v1::arena::Sp;
         use midnight_transient_crypto_v2::curve::Fr as FrV8;
         use midnight_transient_crypto_v3::curve::Fr as FrV9;
+        use midnight_transient_crypto_v4::curve::Fr as FrV10;
         use std::{ops::Deref, time::Duration};
 
         let _ledger_db = init_ledger_db().await?;
@@ -315,7 +345,11 @@ mod tests {
         let mut state = LedgerState::new("undeployed".try_into()?, LedgerVersion::V8)
             .expect("ledger state can be constructed");
 
-        for (ledger_version, byte) in [(LedgerVersion::V8, 14), (LedgerVersion::V9, 15)] {
+        for (ledger_version, byte) in [
+            (LedgerVersion::V8, 14),
+            (LedgerVersion::V9, 15),
+            (LedgerVersion::V10, 17),
+        ] {
             state = state.translate(ledger_version)?;
             let hash = HashOutput([byte; 32]);
             let address = match &mut state {
@@ -342,6 +376,20 @@ mod tests {
                     zswap.coin_coms = zswap
                         .coin_coms
                         .try_update(zswap.first_free, &FrV9::from(byte), Some(Sp::new(address)))
+                        .expect("insert coin commitment");
+                    zswap.first_free += 1;
+                    ledger_state.zswap = Sp::new(zswap);
+                    address.serialize()?
+                }
+                LedgerState::V10 { ledger_state, .. } => {
+                    let address = ContractAddressV10(hash);
+                    ledger_state.contract = ledger_state
+                        .contract
+                        .insert(address, ContractStateV5::default());
+                    let mut zswap = ledger_state.zswap.deref().to_owned();
+                    zswap.coin_coms = zswap
+                        .coin_coms
+                        .try_update(zswap.first_free, &FrV10::from(byte), Some(Sp::new(address)))
                         .expect("insert coin commitment");
                     zswap.first_free += 1;
                     ledger_state.zswap = Sp::new(zswap);

@@ -74,7 +74,7 @@ impl Transaction {
     /// for it.
     pub fn hash(&self, ledger_version: LedgerVersion) -> TransactionHash {
         match ledger_version {
-            LedgerVersion::V8 | LedgerVersion::V9 => {
+            LedgerVersion::V8 | LedgerVersion::V9 | LedgerVersion::V10 => {
                 <[u8; 32]>::from(Sha256::digest(self.bytes())).into()
             }
         }
@@ -594,12 +594,12 @@ mod tests {
 
     #[tokio::test]
     async fn midnight_transaction_block_of_undeployed_runtime_3_0_0() {
-        let details = decode("undeployed-5", "3.0.0-c3a556864675").await.unwrap();
+        let details = decode("undeployed-5", "3.0.0-alpha.1").await.unwrap();
         assert_eq!(
             summary(&details),
             [
-                "timestamp Some(1794932838003)",
-                "R 3642 6d69646e..adbc2c04 ApplyExtrinsic(4) fully bc18d29c",
+                "timestamp Some(1796317650004)",
+                "R 3707 6d69646e..74643602 ApplyExtrinsic(4) fully 43762a5e",
                 "registrations: 2",
                 "registrations first: (ApplyExtrinsic(1), 1, Registration { cardano_stake_key: dc2064a8…, dust_address: 0270cc28… })",
                 "registrations last: (ApplyExtrinsic(1), 2, MappingAdded { cardano_stake_key: dc2064a8…, dust_address: 0270cc28…, utxo_id: 04000000…, utxo_index: 1 })",
@@ -609,15 +609,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_rotation_block_of_undeployed_runtime_3_0_0() {
-        let details = decode("undeployed-32", "3.0.0-c3a556864675").await.unwrap();
+    async fn registrations_only_block_of_undeployed_runtime_3_0_0() {
+        let details = decode("undeployed-32", "3.0.0-alpha.1").await.unwrap();
         assert_eq!(
             summary(&details),
             [
-                "timestamp Some(1794933000005)",
+                "timestamp Some(1796317812003)",
                 "registrations: 2",
-                "registrations first: (ApplyExtrinsic(2), 4, Registration { cardano_stake_key: 69788796…, dust_address: 0224edb6… })",
-                "registrations last: (ApplyExtrinsic(2), 5, MappingAdded { cardano_stake_key: 69788796…, dust_address: 0224edb6…, utxo_id: 1f000000…, utxo_index: 1 })",
+                "registrations first: (ApplyExtrinsic(1), 1, Registration { cardano_stake_key: 69788796…, dust_address: 0224edb6… })",
+                "registrations last: (ApplyExtrinsic(1), 2, MappingAdded { cardano_stake_key: 69788796…, dust_address: 0224edb6…, utxo_id: 1f000000…, utxo_index: 1 })",
                 "bridge events: 0",
             ]
         );
@@ -635,7 +635,7 @@ mod tests {
             ("devnet-0", "1.0.400", V8),
             ("devnet-2", "1.0.400", V8),
             ("devnet-8464", "1.0.400", V8),
-            ("undeployed-5", "3.0.0-c3a556864675", V9),
+            ("undeployed-5", "3.0.0-alpha.1", V10),
         ];
         for (name, metadata_dir, ledger_version) in blocks {
             let details = decode(name, metadata_dir).await?;
@@ -915,7 +915,7 @@ mod tests {
         ("2.0.0-rc.4", 2_000_000),
         ("2.1.0-rc.4", 2_001_000),
         ("2.1.101", 2_001_100),
-        ("3.0.0-c3a556864675", 3_000_000),
+        ("3.0.0-alpha.1", 3_000_000),
     ];
 
     /// The storage key block sourcing reads `Midnight.StateKey` from against the statically typed
@@ -966,7 +966,7 @@ mod tests {
             &state_key_storage_key,
             &state_key,
             |value| value,
-            "3.0.0-c3a556864675",
+            "3.0.0-alpha.1",
             3_000_000,
         );
     }
