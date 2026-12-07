@@ -31,7 +31,7 @@
 //! ```text
 //! SPIKE_INDEXER_DB=/abs/path/indexer.sqlite \
 //! SPIKE_LEDGER_DB=/abs/path/ledger-db.sqlite \
-//! cargo nextest run -p chain-indexer --features standalone --run-ignored all \
+//! cargo nextest run -p chain-indexer --run-ignored all \
 //!     --no-capture -E 'binary(contract_state_arena)'
 //! ```
 //!
@@ -92,8 +92,6 @@
 //!   sizing of indexer-api's `contract_state_cache` or its `max_concurrent_loads`.
 //! - Stagenet runs `V2_0` throughout, so only the `LedgerVersion::V9` / `ContractStateV4` arm is
 //!   exercised. The V8 / `ContractStateV3` arm needs a preprod prefix and is still unmeasured.
-
-#![cfg(feature = "standalone")]
 
 use anyhow::{Context, bail};
 use indexer_common::{

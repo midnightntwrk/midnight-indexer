@@ -14,8 +14,6 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod application;
-#[cfg(feature = "cloud")]
-pub mod config;
 pub mod domain;
 pub mod infra;
 pub mod pipeline;

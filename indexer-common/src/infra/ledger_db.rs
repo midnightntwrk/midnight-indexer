@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#[cfg_attr(docsrs, doc(cfg(any(feature = "cloud", feature = "standalone"))))]
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 pub mod v1_1;
 
 use serde::Deserialize;
@@ -20,24 +18,8 @@ use serde::Deserialize;
 /// Connections held by the ledger DB's pool. storage-core assumes a single writer (see [init]),
 /// so this is pinned at one rather than configurable; callers that size concurrent ledger work
 /// against it read this rather than assume it.
-#[cfg_attr(docsrs, doc(cfg(feature = "standalone")))]
-#[cfg(feature = "standalone")]
 pub const MAX_CONNECTIONS: u32 = 1;
 
-#[cfg(feature = "cloud")]
-pub fn init(config: Config, pool: crate::infra::pool::postgres::PostgresPool) {
-    let Config { cache_max_nodes } = config;
-
-    let _ = OBSERVER.set(v1_1::LedgerDb::new(pool.clone()));
-    v1_1::pinning::init(v1_1::LedgerDb::new(pool.clone()), cache_max_nodes);
-
-    let db = v1_1::LedgerDb::new(pool);
-    let _ = midnight_storage_core_v1::storage::set_default_storage(|| {
-        midnight_storage_core_v1::Storage::new(cache_max_nodes, db)
-    });
-}
-
-#[cfg(feature = "standalone")]
 pub async fn init(config: Config) -> Result<(), Error> {
     use crate::infra::{migrations, pool::sqlite};
 
@@ -81,8 +63,6 @@ pub async fn init(config: Config) -> Result<(), Error> {
 /// A second handle on the ledger DB, held only for observability: storage-core keeps its own `DB`
 /// private behind `StorageBackend`, so there is no way to ask the arena how many rows its database
 /// has.
-#[cfg_attr(docsrs, doc(cfg(any(feature = "cloud", feature = "standalone"))))]
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 static OBSERVER: std::sync::OnceLock<v1_1::LedgerDb> = std::sync::OnceLock::new();
 
 /// The number of rows in `ledger_db_nodes`, or `None` before [init] has run.
@@ -90,8 +70,6 @@ static OBSERVER: std::sync::OnceLock<v1_1::LedgerDb> = std::sync::OnceLock::new(
 /// This is a full count, not an estimate, so it is proportional to the size of the arena and has no
 /// business running per block on a large network. Sample it on an interval; see chain-indexer's
 /// `arena_metrics_interval`.
-#[cfg_attr(docsrs, doc(cfg(any(feature = "cloud", feature = "standalone"))))]
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 pub fn node_count() -> Option<usize> {
     use midnight_storage_core_v1::db::DB;
 
@@ -100,8 +78,6 @@ pub fn node_count() -> Option<usize> {
 
 /// The number of rows in `ledger_db_roots`, or `None` before [init] has run. Changes not yet
 /// flushed are not counted, see [v1_1::LedgerDb::root_count].
-#[cfg_attr(docsrs, doc(cfg(any(feature = "cloud", feature = "standalone"))))]
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 pub fn root_count() -> Option<usize> {
     OBSERVER.get().map(|db| db.root_count())
 }
@@ -115,11 +91,9 @@ pub struct Config {
     /// `0` means unbounded.
     pub cache_max_nodes: usize,
 
-    #[cfg(feature = "standalone")]
     pub cnn_url: String,
 }
 
-#[cfg(feature = "standalone")]
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("cannot create DB pool for SQLite")]

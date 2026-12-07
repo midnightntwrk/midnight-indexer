@@ -19,7 +19,7 @@
 //! The indexer tests run the release build of `indexer-standalone`:
 //!
 //! ```text
-//! cargo build --release -p indexer-standalone --features standalone
+//! cargo build --release -p indexer-standalone
 //! ```
 
 use anyhow::{Context, bail, ensure};

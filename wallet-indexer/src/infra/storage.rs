@@ -28,30 +28,16 @@ use sqlx::{
 };
 use std::{num::NonZeroUsize, time::Duration};
 
-/// Unified storage implementation for PostgreSQL (cloud) and SQLite (standalone). Uses Cargo
-/// features to select the appropriate database backend at build time.
+/// Storage implementation on SQLite.
 #[derive(Debug, Clone)]
 pub struct Storage {
     #[debug(skip)]
     cipher: ChaCha20Poly1305,
 
-    #[cfg(feature = "cloud")]
-    pool: indexer_common::infra::pool::postgres::PostgresPool,
-
-    #[cfg(feature = "standalone")]
     pool: indexer_common::infra::pool::sqlite::SqlitePool,
 }
 
 impl Storage {
-    #[cfg(feature = "cloud")]
-    pub fn new(
-        cipher: ChaCha20Poly1305,
-        pool: indexer_common::infra::pool::postgres::PostgresPool,
-    ) -> Self {
-        Self { cipher, pool }
-    }
-
-    #[cfg(feature = "standalone")]
     pub fn new(
         cipher: ChaCha20Poly1305,
         pool: indexer_common::infra::pool::sqlite::SqlitePool,
@@ -61,33 +47,6 @@ impl Storage {
 }
 
 impl domain::storage::Storage for Storage {
-    #[cfg(feature = "cloud")]
-    #[trace(properties = { "wallet_id": "{wallet_id}" })]
-    async fn acquire_lock(
-        &self,
-        wallet_id: Uuid,
-    ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, sqlx::Error> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-
-        let mut tx = self.pool.begin().await?;
-
-        // Convert UUID to two i32 values by hashing to u64 and splitting into two.
-        let mut hasher = DefaultHasher::new();
-        wallet_id.hash(&mut hasher);
-        let hash = hasher.finish();
-        let high = (hash >> 32) as i32;
-        let low = hash as i32;
-
-        let lock_acquired = sqlx::query("SELECT pg_try_advisory_xact_lock($1, $2)")
-            .bind(high)
-            .bind(low)
-            .fetch_one(&mut *tx)
-            .await
-            .and_then(|row| row.try_get::<bool, _>(0))?;
-
-        Ok(lock_acquired.then_some(tx))
-    }
-
     #[trace(properties = { "from": "{from}", "limit": "{limit}" })]
     async fn get_transactions(
         &self,
@@ -269,32 +228,6 @@ impl domain::storage::Storage for Storage {
             .filter_map(|&(id, last_active)| (last_active < min_last_active).then_some(id))
             .collect::<Vec<_>>();
 
-        if !outdated_ids.is_empty() {
-            #[cfg(feature = "cloud")]
-            {
-                use indexer_common::infra::sqlx::postgres::ignore_deadlock_detected;
-
-                let query = indoc! {"
-                    UPDATE wallets
-                    SET session_id = NULL
-                    WHERE id = ANY($1)
-                    AND last_active < $2
-                "};
-
-                // This could cause a "deadlock_detected" error when the indexer-api updates a
-                // wallet session_id at the same time. These errors can be ignored, because this
-                // operation will be executed "very soon" again.
-                sqlx::query(query)
-                    .bind(outdated_ids)
-                    .bind(min_last_active)
-                    .execute(&*self.pool)
-                    .await
-                    .map(|_| ())
-                    .or_else(|error| ignore_deadlock_detected(error, || ()))?;
-            }
-        }
-
-        #[cfg(feature = "standalone")]
         {
             for id in outdated_ids {
                 let query = indoc! {"
@@ -306,7 +239,7 @@ impl domain::storage::Storage for Storage {
 
                 // Housekeeping: if the shared writer is starved past busy_timeout, skip this
                 // wallet instead of failing the poll (which would take down the whole
-                // standalone process); the next poll retries.
+                // process); the next poll retries.
                 let result = sqlx::query(query)
                     .bind(id)
                     .bind(min_last_active)
@@ -371,7 +304,30 @@ pub struct Wallet {
     pub last_indexed_transaction_id: u64,
 }
 
-#[cfg(all(test, feature = "standalone"))]
+impl TryFrom<(Wallet, &ChaCha20Poly1305)> for domain::Wallet {
+    type Error = DecryptViewingKeyError;
+
+    fn try_from((wallet, cipher): (Wallet, &ChaCha20Poly1305)) -> Result<Self, Self::Error> {
+        let Wallet {
+            id,
+            viewing_key,
+            wanted_start_index,
+            first_indexed_transaction_id,
+            last_indexed_transaction_id,
+        } = wallet;
+
+        let viewing_key = ViewingKey::decrypt(&viewing_key, id, cipher)?;
+
+        Ok(domain::Wallet {
+            viewing_key,
+            wanted_start_index,
+            first_indexed_transaction_id,
+            last_indexed_transaction_id,
+        })
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use crate::{
         application::index_wallet, domain::storage::Storage as _, infra::storage::Storage,
@@ -657,28 +613,5 @@ mod tests {
         assert_eq!(relevant_count, 0);
 
         Ok(())
-    }
-}
-
-impl TryFrom<(Wallet, &ChaCha20Poly1305)> for domain::Wallet {
-    type Error = DecryptViewingKeyError;
-
-    fn try_from((wallet, cipher): (Wallet, &ChaCha20Poly1305)) -> Result<Self, Self::Error> {
-        let Wallet {
-            id,
-            viewing_key,
-            wanted_start_index,
-            first_indexed_transaction_id,
-            last_indexed_transaction_id,
-        } = wallet;
-
-        let viewing_key = ViewingKey::decrypt(&viewing_key, id, cipher)?;
-
-        Ok(domain::Wallet {
-            viewing_key,
-            wanted_start_index,
-            first_indexed_transaction_id,
-            last_indexed_transaction_id,
-        })
     }
 }

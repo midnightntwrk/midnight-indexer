@@ -22,9 +22,6 @@ use serde_json::Value;
 use sqlx::types::Json;
 use std::time::SystemTime;
 
-#[cfg(feature = "cloud")]
-type Pool = crate::infra::pool::postgres::PostgresPool;
-#[cfg(feature = "standalone")]
 type Pool = crate::infra::pool::sqlite::SqlitePool;
 
 const APPEND: &str = indoc! {"
@@ -116,7 +113,7 @@ async fn assert_latest_entry_per_task(pool: &Pool) -> Result<(), BoxError> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod sqlite_tests {
     use super::assert_latest_entry_per_task;
     use crate::{
@@ -131,49 +128,6 @@ mod sqlite_tests {
     async fn latest_entry_per_task() -> Result<(), BoxError> {
         let pool = SqlitePool::new(Config::default()).await?;
         run(&pool).await?;
-        assert_latest_entry_per_task(&pool).await
-    }
-}
-
-#[cfg(all(test, feature = "cloud"))]
-mod postgres_tests {
-    use super::assert_latest_entry_per_task;
-    use crate::{
-        error::BoxError,
-        infra::{
-            migrations::postgres::run,
-            pool::postgres::{Config, PostgresPool},
-        },
-    };
-    use sqlx::postgres::PgSslMode;
-    use std::time::Duration;
-    use testcontainers::{ImageExt, runners::AsyncRunner};
-    use testcontainers_modules::postgres::Postgres;
-
-    #[tokio::test]
-    async fn latest_entry_per_task() -> Result<(), BoxError> {
-        let container = Postgres::default()
-            .with_db_name("indexer")
-            .with_user("indexer")
-            .with_password(env!("APP__INFRA__STORAGE__PASSWORD"))
-            .with_tag("17.1-alpine")
-            .start()
-            .await?;
-        let pool = PostgresPool::new(Config {
-            host: "localhost".to_string(),
-            port: container.get_host_port_ipv4(5432).await?,
-            dbname: "indexer".to_string(),
-            user: "indexer".to_string(),
-            password: env!("APP__INFRA__STORAGE__PASSWORD").into(),
-            sslmode: PgSslMode::Prefer,
-            max_connections: 10,
-            idle_timeout: Duration::from_secs(60),
-            max_lifetime: Duration::from_secs(5 * 60),
-            test_before_acquire: true,
-        })
-        .await?;
-        run(&pool).await?;
-
         assert_latest_entry_per_task(&pool).await
     }
 }

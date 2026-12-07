@@ -59,11 +59,9 @@
 //! the release build of `indexer-standalone`. Run it with
 //!
 //! ```text
-//! cargo build --release -p indexer-standalone --features standalone
-//! cargo nextest run -p indexer-tests --features standalone --run-ignored all hardfork
+//! cargo build --release -p indexer-standalone
+//! cargo nextest run -p indexer-tests --run-ignored all hardfork
 //! ```
-
-#![cfg(feature = "standalone")]
 
 use anyhow::{Context, bail};
 use futures::StreamExt;
@@ -1822,9 +1820,7 @@ fn start_indexer(dir: &Path, node_rpc_port: u16, api_port: u16) -> anyhow::Resul
     let target_dir = env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| format!("{WS_DIR}/target"));
     let binary = format!("{target_dir}/release/indexer-standalone");
     if !Path::new(&binary).exists() {
-        bail!(
-            "{binary} not found; build it with `cargo build --release -p indexer-standalone --features standalone`"
-        );
+        bail!("{binary} not found; build it with `cargo build --release -p indexer-standalone`");
     }
     let log = fs::File::create(dir.join("indexer.log")).context("create indexer log")?;
     let errors = log.try_clone().context("clone indexer log handle")?;
@@ -1876,7 +1872,6 @@ fn start_indexer(dir: &Path, node_rpc_port: u16, api_port: u16) -> anyhow::Resul
         .stderr(Stdio::from(errors))
         .spawn()
         .context(
-            "spawn indexer-standalone; build it with `cargo build --release -p indexer-standalone \
-             --features standalone`",
+            "spawn indexer-standalone; build it with `cargo build --release -p indexer-standalone`",
         )
 }

@@ -25,19 +25,13 @@
 //!
 //! A root a flush cannot pin is pinned after it by walking the ledger DB, see [pin_queued].
 
-#[cfg(feature = "standalone")]
 use super::BATCH_DELETE_SIZE;
-#[cfg(feature = "cloud")]
-use super::BATCH_ROWS;
 use super::{LedgerDb, ResultExt};
 use crate::domain::ledger;
 use indoc::indoc;
-#[cfg(feature = "cloud")]
-use itertools::{EitherOrBoth, Itertools};
 use log::{info, warn};
 use midnight_serialize_v1::Deserializable;
 use midnight_storage_core_v1::{DefaultHasher, arena::ArenaHash, backend::OnDiskObject};
-#[cfg(feature = "standalone")]
 use sqlx::QueryBuilder;
 use std::{
     collections::{HashMap, HashSet},
@@ -393,11 +387,8 @@ pub(crate) fn pinned(key: &ArenaHash<DefaultHasher>) -> Option<bool> {
         .pinned(key)
 }
 
-// Keys per read while pinning: one bind each on SQLite, one array parameter on Postgres.
-#[cfg(feature = "standalone")]
+// Keys per read while pinning, one bind each.
 const PIN_READ_SIZE: usize = BATCH_DELETE_SIZE;
-#[cfg(feature = "cloud")]
-const PIN_READ_SIZE: usize = BATCH_ROWS;
 
 // Roots pinned per transaction: an interrupted pin loses at most one batch.
 const PIN_BATCH_ROOTS: usize = 20_000;
@@ -660,7 +651,6 @@ impl LedgerDb {
         block_in_place(|| {
             Handle::current().block_on(async {
                 // At most `PIN_READ_SIZE` keys, within SQLite's bind limit.
-                #[cfg(feature = "standalone")]
                 {
                     let mut query = QueryBuilder::new(indoc! {"
                         SELECT key, CASE WHEN pinned THEN NULL ELSE object END
@@ -678,21 +668,6 @@ impl LedgerDb {
                         .await
                         .unwrap_or_panic("cannot get nodes to pin")
                 }
-
-                #[cfg(feature = "cloud")]
-                {
-                    let query = indoc! {"
-                        SELECT key, CASE WHEN pinned THEN NULL ELSE object END
-                        FROM ledger_db_nodes
-                        WHERE key = ANY($1::bytea[])
-                    "};
-
-                    sqlx::query_as::<_, (Vec<u8>, Option<Vec<u8>>)>(query)
-                        .bind(keys.iter().map(|key| key.0.as_slice()).collect::<Vec<_>>())
-                        .fetch_all(&*self.pool)
-                        .await
-                        .unwrap_or_panic("cannot get nodes to pin")
-                }
             })
         })
     }
@@ -701,7 +676,6 @@ impl LedgerDb {
 // Sets `pinned` on the root rows of `roots` not flagged yet, so a root pinned before is not written
 // again, and on the nodes with the given keys. SQLite has no array parameters, so keys are bound
 // one each in chunks. In one transaction, so no root is flagged without its nodes pinned.
-#[cfg(feature = "standalone")]
 async fn pin_keys(pool: &sqlx::SqlitePool, roots: &[Vec<u8>], nodes: &[Vec<u8>]) {
     let updates = [
         (
@@ -758,78 +732,6 @@ async fn pin_keys(pool: &sqlx::SqlitePool, roots: &[Vec<u8>], nodes: &[Vec<u8>])
             "wrote pinned flags"
         )
     });
-}
-
-// Sets `pinned` on the root rows of `roots` not flagged yet, so a root pinned before is not written
-// again, and on the nodes with the given keys, both in one statement per chunk. A single statement
-// is atomic, so it is sent alone, in one round trip; more chunks run in one transaction, so no root
-// is flagged without its nodes pinned.
-#[cfg(feature = "cloud")]
-async fn pin_keys(pool: &sqlx::PgPool, roots: &[Vec<u8>], nodes: &[Vec<u8>]) {
-    let chunks = roots
-        .chunks(BATCH_ROWS)
-        .zip_longest(nodes.chunks(BATCH_ROWS))
-        .map(EitherOrBoth::or_default)
-        .collect::<Vec<_>>();
-
-    match chunks.as_slice() {
-        [] => {}
-        [(roots, nodes)] => pin_chunk(pool, roots, nodes).await,
-        chunks => {
-            let mut tx = pool
-                .begin()
-                .await
-                .unwrap_or_panic("begin transaction for pinning");
-            let mut progress = Progress::new();
-            for (written, (roots, nodes)) in chunks.iter().enumerate() {
-                pin_chunk(&mut *tx, roots, nodes).await;
-                progress.log(|elapsed| {
-                    info!(
-                        chunks_written = written + 1,
-                        chunks = chunks.len(),
-                        elapsed:?;
-                        "writing pinned flags"
-                    )
-                });
-            }
-            // Commit, logging the commit's time and the write's if the write is long.
-            let started = Instant::now();
-            tx.commit()
-                .await
-                .unwrap_or_panic("commit transaction for pinning");
-            let commit = started.elapsed();
-            progress.complete(|elapsed| {
-                info!(
-                    roots = roots.len(),
-                    nodes = nodes.len(),
-                    commit:?,
-                    elapsed:?;
-                    "wrote pinned flags"
-                )
-            });
-        }
-    }
-}
-
-#[cfg(feature = "cloud")]
-async fn pin_chunk<'e>(executor: impl sqlx::PgExecutor<'e>, roots: &[Vec<u8>], nodes: &[Vec<u8>]) {
-    let query = indoc! {"
-        WITH roots AS (
-            UPDATE ledger_db_roots
-            SET pinned = TRUE
-            WHERE key = ANY($1::bytea[]) AND NOT pinned
-        )
-        UPDATE ledger_db_nodes
-        SET pinned = TRUE
-        WHERE key = ANY($2::bytea[])
-    "};
-
-    sqlx::query(query)
-        .bind(roots)
-        .bind(nodes)
-        .execute(executor)
-        .await
-        .unwrap_or_panic("cannot pin keys");
 }
 
 #[cfg(test)]
@@ -1464,7 +1366,6 @@ mod tests {
         assert!(!unset.contains(&key(1)), "none before a limit is set");
     }
 
-    #[cfg(feature = "standalone")]
     mod sqlite {
         use super::{
             assert_bounded_gc_keeps_nodes_pinned_between_passes, assert_gc_keeps_pinned_nodes,
@@ -1530,78 +1431,6 @@ mod tests {
         #[tokio::test(flavor = "multi_thread")]
         async fn pinning_on_write_batches() -> Result<(), Box<dyn StdError>> {
             let pool = setup_pool().await?;
-            let mut db = LedgerDb::new(pool);
-            assert_pinning_on_write_batches(&mut db);
-            Ok(())
-        }
-    }
-
-    #[cfg(feature = "cloud")]
-    mod postgres {
-        use super::{
-            assert_bounded_gc_keeps_nodes_pinned_between_passes, assert_gc_keeps_pinned_nodes,
-            assert_pinning_crosses_batches, assert_pinning_on_write,
-            assert_pinning_on_write_batches, assert_pinning_resumes_after_committed_batches,
-        };
-        use crate::infra::ledger_db::v1_1::{LedgerDb, postgres_tests::setup_pool};
-        use midnight_storage_core_v1::Storage;
-        use std::error::Error as StdError;
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn gc_keeps_pinned_nodes() -> Result<(), Box<dyn StdError>> {
-            let (_container, pool) = setup_pool().await?;
-            let storage = Storage::new(16, LedgerDb::new(pool.clone()));
-            let mut db = LedgerDb::new(pool);
-            assert_gc_keeps_pinned_nodes(&storage, &mut db);
-            Ok(())
-        }
-
-        // See `assert_pinning_crosses_batches`.
-        #[tokio::test(flavor = "multi_thread")]
-        async fn pinning_crosses_batches() -> Result<(), Box<dyn StdError>> {
-            let (_container, pool) = setup_pool().await?;
-            let storage = Storage::new(16, LedgerDb::new(pool.clone()));
-            let mut db = LedgerDb::new(pool);
-            assert_pinning_crosses_batches(&storage, &mut db);
-            Ok(())
-        }
-
-        // See `assert_pinning_resumes_after_committed_batches`.
-        #[tokio::test(flavor = "multi_thread")]
-        async fn pinning_resumes_after_committed_batches() -> Result<(), Box<dyn StdError>> {
-            let (_container, pool) = setup_pool().await?;
-            let storage = Storage::new(16, LedgerDb::new(pool.clone()));
-            let mut db = LedgerDb::new(pool);
-            assert_pinning_resumes_after_committed_batches(&storage, &mut db);
-            Ok(())
-        }
-
-        // See `assert_bounded_gc_keeps_nodes_pinned_between_passes`.
-        #[tokio::test(flavor = "multi_thread")]
-        async fn bounded_gc_keeps_nodes_pinned_between_passes() -> Result<(), Box<dyn StdError>> {
-            let (_container, pool) = setup_pool().await?;
-            let storage = Storage::new(16, LedgerDb::new(pool.clone()));
-            let gc = Storage::new(16, LedgerDb::new(pool.clone()));
-            let mut db = LedgerDb::new(pool);
-            assert_bounded_gc_keeps_nodes_pinned_between_passes(&storage, &gc, &mut db);
-            Ok(())
-        }
-
-        // See `assert_pinning_on_write`.
-        #[tokio::test(flavor = "multi_thread")]
-        async fn pinning_on_write() -> Result<(), Box<dyn StdError>> {
-            let (_container, pool) = setup_pool().await?;
-            let storage = Storage::new(16, LedgerDb::new(pool.clone()));
-            let other = Storage::new(16, LedgerDb::new(pool.clone()));
-            let mut db = LedgerDb::new(pool);
-            assert_pinning_on_write(&storage, &other, &mut db);
-            Ok(())
-        }
-
-        // See `assert_pinning_on_write_batches`.
-        #[tokio::test(flavor = "multi_thread")]
-        async fn pinning_on_write_batches() -> Result<(), Box<dyn StdError>> {
-            let (_container, pool) = setup_pool().await?;
             let mut db = LedgerDb::new(pool);
             assert_pinning_on_write_batches(&mut db);
             Ok(())

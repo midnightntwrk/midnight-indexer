@@ -35,32 +35,16 @@ use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Type, types::Json};
 use std::{num::NonZeroUsize, time::SystemTime};
 
-#[cfg(feature = "cloud")]
-/// Sqlx transaction for Postgres.
-type SqlxTransaction = sqlx::Transaction<'static, sqlx::Postgres>;
-
-#[cfg(feature = "standalone")]
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 
-/// Unified storage implementation for PostgreSQL (cloud) and SQLite (standalone). Uses Cargo
-/// features to select the appropriate database backend at build time.
+/// Storage implementation on SQLite.
 #[derive(Debug, Clone)]
 pub struct Storage {
-    #[cfg(feature = "cloud")]
-    pool: indexer_common::infra::pool::postgres::PostgresPool,
-
-    #[cfg(feature = "standalone")]
     pool: indexer_common::infra::pool::sqlite::SqlitePool,
 }
 
 impl Storage {
-    #[cfg(feature = "cloud")]
-    pub fn new(pool: indexer_common::infra::pool::postgres::PostgresPool) -> Self {
-        Self { pool }
-    }
-
-    #[cfg(feature = "standalone")]
     pub fn new(pool: indexer_common::infra::pool::sqlite::SqlitePool) -> Self {
         Self { pool }
     }
@@ -216,14 +200,6 @@ impl domain::storage::Storage for Storage {
     async fn get_latest_contract_actions(
         &self,
     ) -> Result<Vec<(u64, LatestContractAction)>, sqlx::Error> {
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            SELECT DISTINCT ON (address) id, address, state_key
-            FROM contract_actions
-            ORDER BY address, id DESC
-        "};
-
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT id, address, state_key
             FROM contract_actions
@@ -358,7 +334,6 @@ impl Journal for Storage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[cfg_attr(feature = "cloud", sqlx(type_name = "CONTRACT_ACTION_VARIANT"))]
 enum ContractActionVariant {
     Deploy,
     Call,
@@ -376,7 +351,6 @@ impl From<&ContractAttributes> for ContractActionVariant {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[cfg_attr(feature = "cloud", sqlx(type_name = "LEDGER_EVENT_VARIANT"))]
 pub enum LedgerEventVariant {
     ZswapInput,
     ZswapOutput,
@@ -566,24 +540,6 @@ async fn save_regular_transaction(
     block_id: i64,
     tx: &mut SqlxTransaction,
 ) -> Result<u64, sqlx::Error> {
-    #[cfg(feature = "cloud")]
-    let query = indoc! {"
-        INSERT INTO regular_transactions (
-            id,
-            transaction_result,
-            zswap_merkle_tree_root,
-            zswap_start_index,
-            zswap_end_index,
-            dust_commitment_start_index,
-            dust_commitment_end_index,
-            dust_generation_start_index,
-            dust_generation_end_index,
-            paid_fees,
-            estimated_fees,
-            identifiers
-        )
-    "};
-    #[cfg(feature = "standalone")]
     let query = indoc! {"
         INSERT INTO regular_transactions (
             id,
@@ -613,8 +569,6 @@ async fn save_regular_transaction(
                 .push_bind(transaction.dust_generation_end_index as i64)
                 .push_bind(U128BeBytes::from(transaction.paid_fees))
                 .push_bind(U128BeBytes::from(transaction.estimated_fees));
-            #[cfg(feature = "cloud")]
-            q.push_bind(&transaction.identifiers);
         })
         .push(" RETURNING id")
         .build_query_as::<(i64,)>()
@@ -622,7 +576,6 @@ async fn save_regular_transaction(
         .map_ok(|(id,)| id)
         .await?;
 
-    #[cfg(feature = "standalone")]
     save_identifiers(&transaction.identifiers, transaction_id, tx).await?;
 
     let contract_action_ids =
@@ -682,8 +635,8 @@ async fn save_system_transaction(
     .await
 }
 
-/// Rows per contract state translation insert: three binds each, within the bind limits of SQLite
-/// (32,766) and Postgres (65,535).
+/// Rows per contract state translation insert: three binds each, within SQLite's bind limit
+/// (32,766).
 const CONTRACT_STATE_TRANSLATION_CHUNK: usize = 1_000;
 
 /// Save the given contract state translations against the block `block_id`, `chunk_size` rows per
@@ -857,32 +810,6 @@ async fn save_spent_unshielded_utxos(
 
     let rows_affected;
 
-    #[cfg(feature = "cloud")]
-    {
-        let query = indoc! {"
-            UPDATE unshielded_utxos
-            SET spending_transaction_id = $1
-            WHERE (intent_hash, output_index) IN (
-                SELECT * FROM UNNEST($2::BYTEA[], $3::BIGINT[])
-            )
-            AND spending_transaction_id IS NULL
-        "};
-
-        let (intent_hashes, output_indices) = utxos
-            .iter()
-            .map(|utxo| (utxo.intent_hash.as_ref(), utxo.output_index as i64))
-            .unzip::<_, _, Vec<_>, Vec<_>>();
-
-        rows_affected = sqlx::query(query)
-            .bind(transaction_id)
-            .bind(&intent_hashes)
-            .bind(&output_indices)
-            .execute(&mut **tx)
-            .await?
-            .rows_affected();
-    }
-
-    #[cfg(feature = "standalone")]
     {
         // One indexed update per UTXO. With the pairs in a CTE and a correlated EXISTS (or a
         // row-value IN), SQLite drives the update from `unshielded_spending_idx` and visits
@@ -974,7 +901,7 @@ async fn save_ledger_events(
     );
     qb.push(" RETURNING id");
 
-    // SQLite + Postgres both return RETURNING rows in the order the rows
+    // SQLite returns RETURNING rows in the order the rows
     // were inserted (the multi-row INSERT is one statement so row order is
     // deterministic), so we can zip ids back onto ledger_events by index.
     let inserted_ids = qb.build_query_as::<(i64,)>().fetch_all(&mut **tx).await?;
@@ -1284,7 +1211,6 @@ async fn save_contract_balances(
     Ok(())
 }
 
-#[cfg(feature = "standalone")]
 async fn save_identifiers(
     identifiers: &[indexer_common::domain::SerializedTransactionIdentifier],
     transaction_id: i64,
@@ -1885,7 +1811,7 @@ mod contract_event_correlation_tests {
     }
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod contract_state_translation_tests {
     use super::{testing::storage, *};
     use crate::domain::storage::Storage as _;
@@ -2109,7 +2035,7 @@ mod contract_state_translation_tests {
     }
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod system_parameters_tests {
     use super::testing::storage;
     use crate::domain::storage::Storage as _;
@@ -2131,7 +2057,7 @@ mod system_parameters_tests {
     }
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 pub(crate) mod testing {
     use super::Storage;
     use indexer_common::infra::{

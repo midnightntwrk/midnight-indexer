@@ -29,14 +29,10 @@ use indexer_common::{
     stream::flatten_chunks,
 };
 use indoc::indoc;
-#[cfg(feature = "standalone")]
 use sqlx::Sqlite;
 use sqlx::{FromRow, QueryBuilder, Row, types::Uuid};
 use std::{collections::HashMap, num::NonZeroU32};
 
-#[cfg(feature = "cloud")]
-type Db = sqlx::Postgres;
-#[cfg(feature = "standalone")]
 type Db = sqlx::Sqlite;
 
 /// Build a `BridgeClaim` from a `bridge_claims` row selecting `recipient` and `amount`.
@@ -105,70 +101,6 @@ impl TransactionStorage for Storage {
             return Ok(vec![]);
         }
 
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            SELECT
-                transactions.id,
-                transactions.variant,
-                transactions.hash,
-                transactions.protocol_version,
-                transactions.raw,
-                blocks.hash AS block_hash,
-                regular_transactions.transaction_result,
-                regular_transactions.zswap_merkle_tree_root,
-                regular_transactions.zswap_start_index,
-                regular_transactions.zswap_end_index,
-                regular_transactions.dust_commitment_start_index,
-                regular_transactions.dust_commitment_end_index,
-                regular_transactions.dust_generation_start_index,
-                regular_transactions.dust_generation_end_index,
-                regular_transactions.paid_fees,
-                regular_transactions.estimated_fees,
-                regular_transactions.identifiers
-            FROM transactions
-            INNER JOIN blocks ON blocks.id = transactions.block_id
-            INNER JOIN regular_transactions ON regular_transactions.id = transactions.id
-            WHERE transactions.id = ANY($1)
-
-            UNION ALL
-
-            SELECT
-                transactions.id,
-                transactions.variant,
-                transactions.hash,
-                transactions.protocol_version,
-                transactions.raw,
-                blocks.hash AS block_hash,
-                NULL AS transaction_result,
-                NULL AS zswap_merkle_tree_root,
-                NULL AS zswap_start_index,
-                NULL AS zswap_end_index,
-                NULL AS dust_commitment_start_index,
-                NULL AS dust_commitment_end_index,
-                NULL AS dust_generation_start_index,
-                NULL AS dust_generation_end_index,
-                NULL AS paid_fees,
-                NULL AS estimated_fees,
-                NULL AS identifiers
-            FROM transactions
-            INNER JOIN blocks ON blocks.id = transactions.block_id
-            WHERE transactions.id = ANY($1)
-            AND transactions.variant = 'System'
-        "};
-
-        #[cfg(feature = "cloud")]
-        let ids = ids.iter().map(|id| *id as i64).collect::<Vec<_>>();
-
-        #[cfg(feature = "cloud")]
-        let mut transactions = sqlx::query(query)
-            .bind(ids)
-            .fetch(&*self.pool)
-            .map_ok(make_transaction)
-            .map(|result| result.flatten())
-            .try_collect::<Vec<_>>()
-            .await?;
-
-        #[cfg(feature = "standalone")]
         let mut transactions = {
             let mut qb = QueryBuilder::<Sqlite>::new("WITH ids(id) AS (VALUES (");
             let mut sep = qb.separated("), (");
@@ -230,7 +162,6 @@ impl TransactionStorage for Storage {
                 .await?
         };
 
-        #[cfg(feature = "standalone")]
         for transaction in transactions.iter_mut() {
             if let Transaction::Regular(transaction) = transaction {
                 transaction.identifiers =
@@ -261,60 +192,6 @@ impl TransactionStorage for Storage {
         &self,
         hash: TransactionHash,
     ) -> Result<Vec<Transaction>, sqlx::Error> {
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            SELECT
-                transactions.id,
-                transactions.variant,
-                transactions.hash,
-                transactions.protocol_version,
-                transactions.raw,
-                blocks.hash AS block_hash,
-                regular_transactions.transaction_result,
-                regular_transactions.zswap_merkle_tree_root,
-                regular_transactions.zswap_start_index,
-                regular_transactions.zswap_end_index,
-                regular_transactions.dust_commitment_start_index,
-                regular_transactions.dust_commitment_end_index,
-                regular_transactions.dust_generation_start_index,
-                regular_transactions.dust_generation_end_index,
-                regular_transactions.paid_fees,
-                regular_transactions.estimated_fees,
-                regular_transactions.identifiers
-            FROM transactions
-            INNER JOIN blocks ON blocks.id = transactions.block_id
-            INNER JOIN regular_transactions ON regular_transactions.id = transactions.id
-            WHERE transactions.hash = $1
-
-            UNION ALL
-
-            SELECT
-                transactions.id,
-                transactions.variant,
-                transactions.hash,
-                transactions.protocol_version,
-                transactions.raw,
-                blocks.hash AS block_hash,
-                NULL AS transaction_result,
-                NULL AS zswap_merkle_tree_root,
-                NULL AS zswap_start_index,
-                NULL AS zswap_end_index,
-                NULL AS dust_commitment_start_index,
-                NULL AS dust_commitment_end_index,
-                NULL AS dust_generation_start_index,
-                NULL AS dust_generation_end_index,
-                NULL AS paid_fees,
-                NULL AS estimated_fees,
-                NULL AS identifiers
-            FROM transactions
-            INNER JOIN blocks ON blocks.id = transactions.block_id
-            WHERE transactions.hash = $1
-            AND transactions.variant = 'System'
-
-            ORDER BY id DESC
-        "};
-
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT
                 transactions.id as id,
@@ -365,7 +242,6 @@ impl TransactionStorage for Storage {
             ORDER BY id
         "};
 
-        #[cfg_attr(feature = "cloud", allow(unused_mut))]
         let mut transactions = sqlx::query(query)
             .bind(hash.as_ref())
             .fetch(&*self.pool)
@@ -374,7 +250,6 @@ impl TransactionStorage for Storage {
             .try_collect::<Vec<_>>()
             .await?;
 
-        #[cfg(feature = "standalone")]
         for transaction in transactions.iter_mut() {
             if let Transaction::Regular(transaction) = transaction {
                 transaction.identifiers =
@@ -392,34 +267,6 @@ impl TransactionStorage for Storage {
         &self,
         identifier: &SerializedTransactionIdentifier,
     ) -> Result<Vec<Transaction>, sqlx::Error> {
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            SELECT
-                transactions.id,
-                transactions.variant,
-                transactions.hash,
-                transactions.protocol_version,
-                transactions.raw,
-                blocks.hash AS block_hash,
-                regular_transactions.transaction_result,
-                regular_transactions.zswap_merkle_tree_root,
-                regular_transactions.zswap_start_index,
-                regular_transactions.zswap_end_index,
-                regular_transactions.dust_commitment_start_index,
-                regular_transactions.dust_commitment_end_index,
-                regular_transactions.dust_generation_start_index,
-                regular_transactions.dust_generation_end_index,
-                regular_transactions.paid_fees,
-                regular_transactions.estimated_fees,
-                regular_transactions.identifiers
-            FROM transactions
-            INNER JOIN blocks ON blocks.id = transactions.block_id
-            INNER JOIN regular_transactions ON regular_transactions.id = transactions.id
-            WHERE $1 = ANY(regular_transactions.identifiers)
-            ORDER BY transactions.id
-        "};
-
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT
                 transactions.id,
@@ -448,7 +295,6 @@ impl TransactionStorage for Storage {
             ORDER BY transactions.id
         "};
 
-        #[cfg_attr(feature = "cloud", allow(unused_mut))]
         let mut transactions = sqlx::query_as::<_, RegularTransaction>(query)
             .bind(identifier)
             .fetch(&*self.pool)
@@ -456,7 +302,6 @@ impl TransactionStorage for Storage {
             .try_collect::<Vec<_>>()
             .await?;
 
-        #[cfg(feature = "standalone")]
         for transaction in transactions.iter_mut() {
             if let Transaction::Regular(transaction) = transaction {
                 transaction.identifiers =
@@ -527,8 +372,8 @@ impl TransactionStorage for Storage {
     ) -> Result<Option<u64>, sqlx::Error> {
         // Highest transaction id across both link columns for the owner. Each
         // inner MAX is a top-1 reverse probe of unshielded_utxos(owner, <link>);
-        // aggregate MAX ignores NULLs (unspent rows, absent owner) in both
-        // Postgres and SQLite, so no IS NOT NULL guards are needed.
+        // aggregate MAX ignores NULLs (unspent rows, absent owner), so no
+        // IS NOT NULL guards are needed.
         let query = indoc! {"
             SELECT MAX(tx_id) FROM (
                 SELECT MAX(creating_transaction_id) AS tx_id
@@ -613,39 +458,6 @@ impl Storage {
         from_transaction_id: u64,
         batch_size: NonZeroU32,
     ) -> Result<Vec<RegularTransaction>, sqlx::Error> {
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            SELECT
-                transactions.id,
-                transactions.hash,
-                transactions.protocol_version,
-                transactions.raw,
-                blocks.hash AS block_hash,
-                regular_transactions.transaction_result,
-                regular_transactions.zswap_merkle_tree_root,
-                regular_transactions.zswap_start_index,
-                regular_transactions.zswap_end_index,
-                regular_transactions.dust_commitment_start_index,
-                regular_transactions.dust_commitment_end_index,
-                regular_transactions.dust_generation_start_index,
-                regular_transactions.dust_generation_end_index,
-                regular_transactions.paid_fees,
-                regular_transactions.estimated_fees,
-                regular_transactions.identifiers
-            FROM transactions
-            INNER JOIN blocks ON blocks.id = transactions.block_id
-            INNER JOIN regular_transactions ON regular_transactions.id = transactions.id
-            INNER JOIN relevant_transactions ON transactions.id = relevant_transactions.transaction_id
-            INNER JOIN wallets ON wallets.id = relevant_transactions.wallet_id
-            WHERE wallets.id = $1
-            AND wallets.session_id IS NOT NULL
-            AND regular_transactions.zswap_start_index >= $2
-            AND transactions.id >= $3
-            ORDER BY transactions.id
-            LIMIT $4
-        "};
-
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT
                 transactions.id,
@@ -676,7 +488,6 @@ impl Storage {
             LIMIT $4
         "};
 
-        #[cfg_attr(feature = "cloud", allow(unused_mut))]
         let mut transactions = sqlx::query_as::<_, RegularTransaction>(query)
             .bind(wallet_id)
             .bind(index as i64)
@@ -686,7 +497,6 @@ impl Storage {
             .try_collect::<Vec<_>>()
             .await?;
 
-        #[cfg(feature = "standalone")]
         for transaction in transactions.iter_mut() {
             transaction.identifiers =
                 get_identifiers_for_transaction(transaction.id, &self.pool).await?;
@@ -710,48 +520,6 @@ impl Storage {
         // the old SELECT DISTINCT), then probe transactions by primary key.
         // LEFT JOIN regular_transactions: the chain-indexer writes exactly one
         // such row per Regular tx (atomically), so NULLs occur exactly for System.
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            SELECT
-                transactions.id,
-                transactions.variant,
-                transactions.hash,
-                transactions.protocol_version,
-                transactions.raw,
-                blocks.hash AS block_hash,
-                regular_transactions.transaction_result,
-                regular_transactions.zswap_merkle_tree_root,
-                regular_transactions.zswap_start_index,
-                regular_transactions.zswap_end_index,
-                regular_transactions.dust_commitment_start_index,
-                regular_transactions.dust_commitment_end_index,
-                regular_transactions.dust_generation_start_index,
-                regular_transactions.dust_generation_end_index,
-                regular_transactions.paid_fees,
-                regular_transactions.estimated_fees,
-                regular_transactions.identifiers
-            FROM transactions
-            INNER JOIN blocks ON blocks.id = transactions.block_id
-            LEFT JOIN regular_transactions ON regular_transactions.id = transactions.id
-            WHERE transactions.id IN (
-                SELECT creating_transaction_id
-                FROM unshielded_utxos
-                WHERE owner = $1
-                AND creating_transaction_id >= $2
-
-                UNION
-
-                SELECT spending_transaction_id
-                FROM unshielded_utxos
-                WHERE owner = $1
-                AND spending_transaction_id IS NOT NULL
-                AND spending_transaction_id >= $2
-            )
-            ORDER BY transactions.id
-            LIMIT $3
-        "};
-
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT
                 transactions.id,
@@ -791,7 +559,6 @@ impl Storage {
             LIMIT $3
         "};
 
-        #[cfg_attr(feature = "cloud", allow(unused_mut))]
         let mut transactions = sqlx::query(query)
             .bind(address.as_ref())
             .bind(transaction_id as i64)
@@ -802,7 +569,6 @@ impl Storage {
             .try_collect::<Vec<_>>()
             .await?;
 
-        #[cfg(feature = "standalone")]
         for transaction in transactions.iter_mut() {
             if let Transaction::Regular(transaction) = transaction {
                 transaction.identifiers =
@@ -815,77 +581,6 @@ impl Storage {
         Ok(transactions)
     }
 
-    #[cfg(feature = "cloud")]
-    async fn fetch_transactions_by_block_ids(
-        &self,
-        ids: &[u64],
-    ) -> Result<Vec<(u64, Transaction)>, sqlx::Error> {
-        let ids = ids.iter().map(|id| *id as i64).collect::<Vec<_>>();
-
-        let query = indoc! {"
-            SELECT
-                transactions.block_id,
-                transactions.id,
-                transactions.variant,
-                transactions.hash,
-                transactions.protocol_version,
-                transactions.raw,
-                blocks.hash AS block_hash,
-                regular_transactions.transaction_result,
-                regular_transactions.zswap_merkle_tree_root,
-                regular_transactions.zswap_start_index,
-                regular_transactions.zswap_end_index,
-                regular_transactions.dust_commitment_start_index,
-                regular_transactions.dust_commitment_end_index,
-                regular_transactions.dust_generation_start_index,
-                regular_transactions.dust_generation_end_index,
-                regular_transactions.paid_fees,
-                regular_transactions.estimated_fees,
-                regular_transactions.identifiers
-            FROM transactions
-            INNER JOIN blocks ON blocks.id = transactions.block_id
-            INNER JOIN regular_transactions ON regular_transactions.id = transactions.id
-            WHERE transactions.block_id = ANY($1)
-
-            UNION ALL
-
-            SELECT
-                transactions.block_id,
-                transactions.id,
-                transactions.variant,
-                transactions.hash,
-                transactions.protocol_version,
-                transactions.raw,
-                blocks.hash AS block_hash,
-                NULL AS transaction_result,
-                NULL AS zswap_merkle_tree_root,
-                NULL AS zswap_start_index,
-                NULL AS zswap_end_index,
-                NULL AS dust_commitment_start_index,
-                NULL AS dust_commitment_end_index,
-                NULL AS dust_generation_start_index,
-                NULL AS dust_generation_end_index,
-                NULL AS paid_fees,
-                NULL AS estimated_fees,
-                NULL AS identifiers
-            FROM transactions
-            INNER JOIN blocks ON blocks.id = transactions.block_id
-            WHERE transactions.block_id = ANY($1)
-            AND transactions.variant = 'System'
-
-            ORDER BY block_id, id
-        "};
-
-        sqlx::query(query)
-            .bind(ids)
-            .fetch(&*self.pool)
-            .map_ok(make_transaction_with_block_id)
-            .map(|result| result.flatten())
-            .try_collect()
-            .await
-    }
-
-    #[cfg(feature = "standalone")]
     async fn fetch_transactions_by_block_ids(
         &self,
         ids: &[u64],
@@ -966,17 +661,6 @@ impl Storage {
     }
 }
 
-#[cfg(feature = "cloud")]
-fn make_transaction(row: sqlx::postgres::PgRow) -> Result<Transaction, sqlx::Error> {
-    let variant = row.try_get::<TransactionVariant, _>("variant")?;
-    let transaction = match variant {
-        TransactionVariant::Regular => Transaction::Regular(RegularTransaction::from_row(&row)?),
-        TransactionVariant::System => Transaction::System(SystemTransaction::from_row(&row)?),
-    };
-    Ok(transaction)
-}
-
-#[cfg(feature = "standalone")]
 fn make_transaction(row: sqlx::sqlite::SqliteRow) -> Result<Transaction, sqlx::Error> {
     let variant = row.try_get::<TransactionVariant, _>("variant")?;
     let transaction = match variant {
@@ -986,16 +670,6 @@ fn make_transaction(row: sqlx::sqlite::SqliteRow) -> Result<Transaction, sqlx::E
     Ok(transaction)
 }
 
-#[cfg(feature = "cloud")]
-fn make_transaction_with_block_id(
-    row: sqlx::postgres::PgRow,
-) -> Result<(u64, Transaction), sqlx::Error> {
-    let block_id = row.try_get::<i64, _>("block_id")? as u64;
-    let transaction = make_transaction(row)?;
-    Ok((block_id, transaction))
-}
-
-#[cfg(feature = "standalone")]
 fn make_transaction_with_block_id(
     row: sqlx::sqlite::SqliteRow,
 ) -> Result<(u64, Transaction), sqlx::Error> {
@@ -1004,7 +678,6 @@ fn make_transaction_with_block_id(
     Ok((block_id, transaction))
 }
 
-#[cfg(feature = "standalone")]
 async fn get_identifiers_for_transaction(
     transaction_id: u64,
     pool: &indexer_common::infra::pool::sqlite::SqlitePool,

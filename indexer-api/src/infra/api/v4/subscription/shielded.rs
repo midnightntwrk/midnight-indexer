@@ -475,7 +475,7 @@ async fn get_next_transaction<E>(
         .await
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod tests {
     use crate::infra::{api::v4::subscription::shielded::Cursor, storage::Storage};
     use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit};

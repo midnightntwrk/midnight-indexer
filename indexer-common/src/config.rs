@@ -175,8 +175,8 @@ impl Provider for SecretFiles {
     }
 }
 
-/// Split `APP__INFRA__STORAGE__PASSWORD_FILE` into `["infra", "storage", "password"]`, matching how
-/// [`Env`] with `split("__")` lowercases and nests `APP__INFRA__STORAGE__PASSWORD`.
+/// Split `APP__INFRA__SECRET_FILE` into `["infra", "secret"]`, matching how [`Env`] with
+/// `split("__")` lowercases and nests `APP__INFRA__SECRET`.
 fn key_path(key: &str) -> impl Iterator<Item = String> {
     key[ENV_PREFIX.len()..key.len() - FILE_SUFFIX.len()]
         .split(ENV_SEPARATOR)
@@ -277,12 +277,7 @@ mod tests {
     /// may be. Extend alongside `SECRET_MARKERS` when a new `SecretString` config field appears.
     #[test]
     fn test_is_env_secret() {
-        let secrets = [
-            "APP__INFRA__SECRET",
-            "APP__INFRA__STORAGE__PASSWORD",
-            "APP__INFRA__PUB_SUB__PASSWORD",
-            "APP__INFRA__NODE__BLOCKFROST_ID",
-        ];
+        let secrets = ["APP__INFRA__SECRET", "APP__INFRA__SPO_NODE__BLOCKFROST_ID"];
         for key in secrets {
             assert!(is_env_secret(key, true), "{key} should be flagged");
             assert!(
@@ -294,11 +289,11 @@ mod tests {
         let benign = [
             // The reason `ID` is not itself a marker.
             "APP__APPLICATION__NETWORK_ID",
-            "APP__INFRA__STORAGE__PORT",
+            "APP__INFRA__API__PORT",
             "APP__INFRA__NODE__URL",
             // Already doing the right thing.
             "APP__INFRA__SECRET_FILE",
-            "APP__INFRA__STORAGE__PASSWORD_FILE",
+            "APP__INFRA__SPO_NODE__BLOCKFROST_ID_FILE",
             // Not ours.
             "POSTGRES_PASSWORD",
             "RUST_LOG",
@@ -310,26 +305,23 @@ mod tests {
 
     #[test]
     fn test_key_path() {
-        let segments = key_path("APP__INFRA__STORAGE__PASSWORD_FILE").collect::<Vec<_>>();
-        assert_eq!(segments, ["infra", "storage", "password"]);
+        let segments = key_path("APP__INFRA__SECRET_FILE").collect::<Vec<_>>();
+        assert_eq!(segments, ["infra", "secret"]);
     }
 
     #[test]
     fn test_secret_files_nests_and_lowercases() {
         let secrets = SecretFiles(vec![
+            ("APP__INFRA__SECRET_FILE".to_owned(), secret_file("secret")),
             (
-                "APP__INFRA__STORAGE__PASSWORD_FILE".to_owned(),
-                secret_file("storage-password"),
-            ),
-            (
-                "APP__INFRA__PUB_SUB__PASSWORD_FILE".to_owned(),
-                secret_file("pub-sub-password"),
+                "APP__INFRA__SPO_NODE__BLOCKFROST_ID_FILE".to_owned(),
+                secret_file("blockfrost-id"),
             ),
         ]);
 
         let infra = extract::<Infra>(secrets);
-        assert_eq!(infra.infra.storage.password, "storage-password");
-        assert_eq!(infra.infra.pub_sub.password, "pub-sub-password");
+        assert_eq!(infra.infra.secret, "secret");
+        assert_eq!(infra.infra.spo_node.blockfrost_id, "blockfrost-id");
     }
 
     #[test]
@@ -482,13 +474,13 @@ mod tests {
 
     #[derive(Debug, Deserialize)]
     struct InfraInner {
-        storage: Password,
-        pub_sub: Password,
+        secret: String,
+        spo_node: SpoNode,
     }
 
     #[derive(Debug, Deserialize)]
-    struct Password {
-        password: String,
+    struct SpoNode {
+        blockfrost_id: String,
     }
 
     #[derive(Debug, Clone, Deserialize)]

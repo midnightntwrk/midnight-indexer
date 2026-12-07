@@ -60,8 +60,7 @@ impl SqlitePool {
     /// `busy_timeout` bounds a single lock wait, but SQLite's busy handler is unfair polling,
     /// not a queue: under back-to-back writers (chain-indexer catching up) a waiter can lose
     /// every retry window and starve past the timeout. A begin failure is fatal to the whole
-    /// standalone process (components propagate it and main exits), so retry a few times
-    /// before giving up.
+    /// process (components propagate it and main exits), so retry a few times before giving up.
     pub async fn begin(&self) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
         const ATTEMPTS: u32 = 4;
 
