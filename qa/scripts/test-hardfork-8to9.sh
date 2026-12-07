@@ -2,8 +2,8 @@
 # Devnet rehearsal of the ledger 8 -> 9 hard fork.
 #
 # Boots a fresh ledger-8 dev chain on the *2.1.0 migration node binary* (so the
-# `migrate_state_v8_to_v9` host fn is present from genesis), attaches the cloud
-# indexer stack, submits v8 transactions, drives the governance runtime upgrade to
+# `migrate_state_v8_to_v9` host fn is present from genesis), attaches the
+# midnight-indexer, submits v8 transactions, drives the governance runtime upgrade to
 # the 2.1.0 WASM (spec_version -> 2_001_000, migration fires at apply+1), then
 # submits v9 transactions. The indexer must cross the boundary without a ledger
 # state root mismatch and keep indexing.
@@ -52,8 +52,6 @@ COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-hardfork8to9}"
 TMPDIR="${REPO_ROOT}/target/hardfork-8to9-test/${COMPOSE_PROJECT_NAME}"
 NODE_RPC_PORT="${NODE_RPC_PORT:-9944}"
 INDEXER_API_PORT="${INDEXER_API_PORT:-8088}"
-POSTGRES_PORT="${POSTGRES_PORT:-5432}"
-NATS_PORT="${NATS_PORT:-4222}"
 NODE_RPC_HTTP="http://localhost:${NODE_RPC_PORT}"
 NODE_RPC_WS_HOST="ws://localhost:${NODE_RPC_PORT}" # from a --network host toolkit container
 NODE_RPC_WS_COMPOSE="ws://node:9944"             # from inside the compose network
@@ -66,12 +64,13 @@ echo "Compose project: ${COMPOSE_PROJECT_NAME}   RPC/API ports: ${NODE_RPC_PORT}
 
 mkdir -p "$TMPDIR"
 
-# The cloud services need non-empty credentials. Keep rehearsal defaults local to this isolated
-# Compose project; callers can still supply their normal environment values.
-: "${APP__INFRA__STORAGE__PASSWORD:=hardfork-test-password}"
-: "${APP__INFRA__PUB_SUB__PASSWORD:=hardfork-test-password}"
+# The indexer needs a secret. Keep a rehearsal default local to this isolated Compose project;
+# callers can still supply their normal environment value.
 : "${APP__INFRA__SECRET:=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
-export APP__INFRA__STORAGE__PASSWORD APP__INFRA__PUB_SUB__PASSWORD APP__INFRA__SECRET
+export APP__INFRA__SECRET
+# Likewise the Blockfrost key, which Compose takes as a secret; the rehearsal never queries it.
+: "${APP__INFRA__SPO_NODE__BLOCKFROST_ID:=$(openssl rand -hex 16)}"
+export APP__INFRA__SPO_NODE__BLOCKFROST_ID
 
 # Read the current on-chain specVersion from the node RPC. Empty on failure.
 spec_version() {
@@ -231,14 +230,8 @@ cat > "$COMPOSE_OVERRIDE" <<EOF
 services:
   node:
     ports: !override ["${NODE_RPC_PORT}:9944"]
-  indexer-api:
+  indexer:
     ports: !override ["${INDEXER_API_PORT}:8088"]
-  postgres:
-    ports: !override ["${POSTGRES_PORT}:5432"]
-    volumes: !override ["${TMPDIR}/postgres:/var/lib/postgresql/data"]
-  nats:
-    ports: !override ["${NATS_PORT}:4222"]
-    volumes: !override ["${TMPDIR}/nats:/tmp/nats"]
 EOF
 COMPOSE_FILES+=(-f "$COMPOSE_OVERRIDE")
 
@@ -261,7 +254,7 @@ if [ -n "${STORAGE_SEPARATION:-}${TBLOCK_CORRECTION_OFFSET:-}${TBLOCK_CORRECTION
   echo "Applying node-env override:"; cat "$NODE_ENV_OVERRIDE"
 fi
 
-compose --profile cloud up -d
+compose up -d
 
 echo "Waiting for indexer API to become ready..."
 for i in {1..60}; do
@@ -345,23 +338,41 @@ sleep 6
 # --- Step 8: assert the crossing ---
 echo ""
 echo ">>> Step 8: Asserting the indexer crossed the boundary..."
-# A failed crossing bails in chain-indexer with one of these (application.rs); older images may
+# A failed crossing bails in the chain-indexer with one of these (application.rs); older images may
 # also report "zswap state root mismatch ...":
 #   "translate ledger state" | "ledger state root mismatch ..."
-if compose --profile cloud logs chain-indexer 2>&1 \
+if compose logs indexer 2>&1 \
      | grep -Eiq "ledger state root mismatch|zswap state root mismatch|translate ledger state"; then
   echo "ERROR: chain-indexer reported a boundary failure. Offending log lines:" >&2
-  compose --profile cloud logs chain-indexer 2>&1 \
+  compose logs indexer 2>&1 \
     | grep -Ei "ledger state root mismatch|zswap state root mismatch|translate ledger state" >&2
   exit 1
 fi
 
-FINAL_HEIGHT=$(indexer_height)
+# The indexer must also have indexed a block of the new runtime: without one (an indexer that
+# died at the boundary serves nothing at all) the log check above proves nothing.
+FINAL_HEIGHT=""
+for i in {1..20}; do
+  LATEST=$(curl -sf -H "Content-Type: application/json" \
+    -d '{"query":"{ block { height protocolVersion } }"}' \
+    "${INDEXER_API}/api/v4/graphql" 2>/dev/null \
+    | python3 -c "import json,sys; b=json.load(sys.stdin)['data']['block']; print(b['height'], b['protocolVersion'])" 2>/dev/null || echo "")
+  if [ -n "$LATEST" ] && [ "${LATEST#* }" -ge "$POST_SPEC" ]; then
+    FINAL_HEIGHT="${LATEST% *}"
+    break
+  fi
+  echo "Waiting for the indexer to index a post-fork block... ($i)"; sleep 6
+done
+if [ -z "$FINAL_HEIGHT" ]; then
+  echo "ERROR: the indexer has not indexed a block of specVersion ${POST_SPEC} (latest: ${LATEST:-none})." >&2
+  compose logs --tail=50 indexer >&2 || true
+  exit 1
+fi
 echo "Final indexed height: ${FINAL_HEIGHT} (post-fork specVersion ${POST_SPEC})"
 echo ""
 echo "SUCCESS: no boundary root/translate mismatch; the indexer crossed 8 -> 9 and kept indexing."
 echo "Inspect further:"
-echo "  compose --profile cloud logs -f chain-indexer"
+echo "  compose logs -f indexer"
 echo "  curl -s ${INDEXER_API}/api/v4/graphql -H 'Content-Type: application/json' -d '{\"query\":\"{ block { height } }\"}'"
 echo "Tear down:"
-echo "  compose --profile cloud down --volumes --remove-orphans"
+echo "  compose down --volumes --remove-orphans"

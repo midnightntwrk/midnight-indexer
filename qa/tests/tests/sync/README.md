@@ -4,7 +4,7 @@
 
 Sync tests answer one question: **can this indexer version index this chain at all?**
 
-They start a local indexer stack of a chosen image tag, point it at a deployed
+They start a local `midnight-indexer` of a chosen image tag, point it at a deployed
 chain's public RPC endpoint, and watch it index from genesis. The indexer
 re-executes every block through the ledger library, so a version that disagrees
 with the node derives a different state and bails out — at which point the block
@@ -17,7 +17,7 @@ precondition to wait for. Here the sync itself is the subject.
 
 ## Test Scope
 
-- **Sync liveness**: the stack indexes blocks and no container exits.
+- **Sync liveness**: the indexer indexes blocks and its container does not exit.
 - **State root agreement**: no `ledger state root mismatch` in the container logs (older
   images may also report `zswap state root mismatch`).
 - **Migration and decode failures**: surface as a non-zero container exit.
@@ -50,11 +50,11 @@ days if unbounded.
 ```bash
 # From qa/tests. SYNC_INDEXER_TAG names the image tag under test.
 export INDEXER_HOST=<indexer host> NODE_HOST=<node host>
-TARGET_ENV=<env> SYNC_INDEXER_TAG=4.3.7 bun run test:sync
+TARGET_ENV=<env> SYNC_INDEXER_TAG=4.5.0 bun run test:sync
 
-# A larger budget, and the standalone topology instead of the deployed shape.
-TARGET_ENV=<env> SYNC_INDEXER_TAG=4.3.7 MAX_BLOCKS=50000 MAX_DURATION_MS=7200000 \
-  SYNC_TOPOLOGY=standalone bun run test:sync
+# A larger budget.
+TARGET_ENV=<env> SYNC_INDEXER_TAG=4.5.0 MAX_BLOCKS=50000 MAX_DURATION_MS=7200000 \
+  bun run test:sync
 ```
 
 `TARGET_ENV` selects the **chain** (its network id comes from `environment/model.ts`),
@@ -81,7 +81,7 @@ A missing host needs no check here: `environment/model.ts` throws while being im
 and names the missing variable. That applies to every suite in the framework, not just
 this one.
 
-The images are declared `pull_policy: always`, so the run always tests the published
+The image is declared `pull_policy: always`, so the run always tests the published
 image for the tag rather than a local build that happens to share it — `just
 build-docker-image` tags local builds `:latest` and `:<short-sha>`, which compose would
 otherwise reuse from the local image store silently.
@@ -97,22 +97,20 @@ is unset or `docker compose` is unavailable, so the unit-level cases still run.
 | `TARGET_ENV` | Yes | — | Chain to index: `devnet`, `qanet`, `preview`, `preprod`, `stagenet`, `mainnet`. `undeployed` is rejected (see above). |
 | `NODE_HOST` | Yes | — | RPC host of the chain to sync from, with optional port, no scheme or path. |
 | `INDEXER_HOST` | Yes | — | Required by the environment model but never contacted by this suite; any bare host. |
-| `SYNC_INDEXER_TAG` | Yes | — | Indexer image tag under test. Deliberately not `INDEXER_TAG`, which must not be set for deployed environments. |
-| `SYNC_TOPOLOGY` | No | `cloud` | `cloud` (chain-indexer + wallet-indexer + indexer-api + postgres + nats) or `standalone` (single container, SQLite). |
-| `SYNC_IMAGE_REGISTRY` | No | `midnightntwrk` | Image registry. |
+| `SYNC_INDEXER_TAG` | Yes | — | Indexer image tag under test, 4.5.0 or later: earlier releases did not publish the `midnight-indexer` image. Deliberately not `INDEXER_TAG`, which must not be set for deployed environments. |
+| `SYNC_IMAGE_REGISTRY` | No | `midnightntwrk` | Image registry of the `midnight-indexer` image. |
 | `MAX_BLOCKS` | No | `2000` | Blocks to index before the run passes. **`0` means no block bound — sync to the chain tip.** It does not mean "index zero blocks". |
 | `MAX_DURATION_MS` | No | `1800000` (30 min) | Wall-clock bound. The only bound when `MAX_BLOCKS=0`. |
 | `SYNC_PROGRESS` | No | auto | `live` or `plain`. Auto-detected from `CI` and whether stdout is a terminal. |
 | `SYNC_API_PORT` | No | `8188` | Host port for the local indexer API. |
 | `SYNC_METRICS_PORT` | No | `9100` | Host port for the Prometheus endpoint the harness reads progress from. |
-| `SYNC_POSTGRES_PORT` / `SYNC_NATS_PORT` | No | `5433` / `4422` | Host ports for the cloud profile's infrastructure. |
 
 ## Progress Reporting
 
 Progress comes from the indexer's own Prometheus metrics
 (`indexer_block_height`, `indexer_node_block_height`, `indexer_caught_up`), which
-give height, chain tip and caught-up state in a single scrape and work even for a
-bare `chain-indexer` with no API. None of them are published until the first block
+give height, chain tip and caught-up state in a single scrape, independently of the
+API. None of them are published until the first block
 batch is processed, so an absent metric is reported as "not known yet" and the chain
 tip falls back to a direct JSON-RPC read.
 
@@ -139,7 +137,7 @@ rather than a misleading `0.0`.
 
 A failing run reports the last indexed height, the chain tip, any container exit code,
 the bail-out line matched in the logs and a log tail. Matched bail-out lines are held
-outside the tail's ring buffer, because with several containers logging at debug level a
+outside the tail's ring buffer, because with every component logging at debug level a
 tail can span less time than one poll interval and would otherwise evict the very line
 that explains the failure. For a state root mismatch the offending block height is
 parsed out and named directly — that height is the point of the suite.
@@ -147,15 +145,13 @@ parsed out and named directly — that height is the point of the suite.
 ## Runtime Expectations
 
 Deployed chains are millions of blocks deep, which is why the default is bounded.
-Measured against qanet on the `cloud` topology, indexing runs at roughly **3.4
-blocks/s** over public RPC — so the 2000-block default takes about ten minutes, and
 `MAX_BLOCKS=0` on a chain of 2.3 M blocks is a multi-day run. Size `MAX_BLOCKS` and
 `MAX_DURATION_MS` accordingly.
 
-The `standalone` topology is markedly slower — about **0.2 blocks/s** on the same
-chain, some seventeen times slower than `cloud`. Its SPO task cannot be switched off
-and, while it works through its epoch backlog, it contends with the chain indexer for
-SQLite's single writer (`spo-indexer/src/application.rs` sleeps between polls only
-once it has caught up). `cloud` is the default for that reason, and because it is the
-shape actually deployed. Use `standalone` for what it uniquely covers — the
-single-binary build — with a small `MAX_BLOCKS` and a generous `MAX_DURATION_MS`.
+The last measurement against qanet predates the API's own read pools and the
+supervisor: the single binary then indexed at about **0.2 blocks/s** over public RPC,
+its SPO indexer contending with the chain indexer for SQLite's single writer while it
+worked through its epoch backlog (`spo-indexer/src/application.rs` sleeps between polls
+only once it has caught up). At that rate the 2000-block default takes close to three
+hours, beyond the 30-minute `MAX_DURATION_MS` default. Until it is re-measured, run with
+a small `MAX_BLOCKS` or a generous `MAX_DURATION_MS`.

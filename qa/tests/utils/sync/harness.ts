@@ -42,8 +42,6 @@ export const DEFAULT_MAX_DURATION_MS = 30 * 60_000;
 
 const DEFAULT_API_PORT = 8188;
 const DEFAULT_METRICS_PORT = 9100;
-const DEFAULT_POSTGRES_PORT = 5433;
-const DEFAULT_NATS_PORT = 4422;
 const POLL_INTERVAL_MS = 5_000;
 /** Live-line redraw cadence, so the spinner animates between polls. */
 const SPINNER_REFRESH_MS = 120;
@@ -64,7 +62,7 @@ const DIVERGENCE_PATTERN =
   /ledger state root mismatch|zswap state root mismatch|translate ledger state/i;
 
 /**
- * The line every indexer binary logs on its way out (see each crate's `main.rs`),
+ * The line the indexer binary logs on its way out (see `midnight-indexer/src/main.rs`),
  * carrying the fatal error in its `error` field.
  *
  * Matching on it as well as on the divergence phrases matters: an incompatible image
@@ -72,8 +70,8 @@ const DIVERGENCE_PATTERN =
  * fails with "malformed transaction: invalid network ID" and matches none of the
  * divergence patterns. Without this the run would report only an exit code.
  *
- * A main-thread panic takes the other exit: every binary installs a panic hook logging
- * "process panicked", which never reaches the line above, so both are matched.
+ * A panic takes the other exit: the binary installs a panic hook logging "process
+ * panicked", which never reaches the line above, so both are matched.
  */
 const FATAL_PATTERN = /process exited with ERROR|process panicked/;
 
@@ -136,12 +134,7 @@ export function parseStateRootMismatch(line: string): StateRootMismatch | undefi
   };
 }
 
-export type SyncTopology = 'cloud' | 'standalone';
-
-const TOPOLOGIES: readonly SyncTopology[] = ['cloud', 'standalone'];
-
 export interface SyncHarnessOptions {
-  topology: SyncTopology;
   indexerTag: string;
   imageRegistry: string;
   nodeUrl: string;
@@ -151,8 +144,6 @@ export interface SyncHarnessOptions {
   maxDurationMs: number;
   apiPort: number;
   metricsPort: number;
-  postgresPort: number;
-  natsPort: number;
   progressMode: ProgressMode;
 }
 
@@ -259,15 +250,7 @@ export function readSyncOptions(): SyncHarnessOptions {
   }
   const indexerTag = process.env.SYNC_INDEXER_TAG!.trim();
 
-  const topology = (process.env.SYNC_TOPOLOGY?.trim() || 'cloud') as SyncTopology;
-  if (!TOPOLOGIES.includes(topology)) {
-    throw new Error(
-      `Unknown SYNC_TOPOLOGY='${topology}'. Expected one of: ${TOPOLOGIES.join(', ')}.`,
-    );
-  }
-
   return {
-    topology,
     indexerTag,
     imageRegistry: process.env.SYNC_IMAGE_REGISTRY?.trim() || 'midnightntwrk',
     nodeUrl: env.getNodeWebsocketBaseURL(),
@@ -288,13 +271,6 @@ export function readSyncOptions(): SyncHarnessOptions {
       'SYNC_METRICS_PORT',
       1,
     ),
-    postgresPort: parseIntOption(
-      process.env.SYNC_POSTGRES_PORT,
-      DEFAULT_POSTGRES_PORT,
-      'SYNC_POSTGRES_PORT',
-      1,
-    ),
-    natsPort: parseIntOption(process.env.SYNC_NATS_PORT, DEFAULT_NATS_PORT, 'SYNC_NATS_PORT', 1),
     progressMode: process.env.SYNC_PROGRESS === 'live' ? 'live' : 'plain',
   };
 }
@@ -377,7 +353,7 @@ export class IndexerSyncHarness {
   };
 
   constructor(private readonly options: SyncHarnessOptions) {
-    this.project = `midnight-indexer-sync-${options.topology}-${process.pid}`;
+    this.project = `midnight-indexer-sync-${process.pid}`;
     // utils/sync/harness.ts -> qa/tests/utils/sync, so four levels up is the repo root.
     const here = path.dirname(fileURLToPath(import.meta.url));
     this.composeFile = path.resolve(
@@ -393,15 +369,13 @@ export class IndexerSyncHarness {
     // to require the developer's real secrets. APP__INFRA__SECRET must be >= 32 hex bytes.
     this.secrets = {
       APP__INFRA__SECRET: randomBytes(32).toString('hex'),
-      APP__INFRA__STORAGE__PASSWORD: randomBytes(16).toString('hex'),
-      APP__INFRA__PUB_SUB__PASSWORD: randomBytes(16).toString('hex'),
     };
   }
 
   /** Bring the stack up and start following its logs. */
   async start(): Promise<void> {
     console.log(
-      `[SYNC] Starting ${this.options.topology} stack, image tag ${this.options.indexerTag}, ` +
+      `[SYNC] Starting midnight-indexer, image tag ${this.options.indexerTag}, ` +
         `indexing ${this.options.nodeUrl} as network '${this.options.networkId}'.`,
     );
 
@@ -539,16 +513,8 @@ export class IndexerSyncHarness {
    * interrupted run otherwise surfaces only as `up exited with status 1`.
    */
   private async assertPortsFree(): Promise<void> {
-    const { topology, apiPort, metricsPort, postgresPort, natsPort } = this.options;
-    const ports =
-      topology === 'cloud'
-        ? {
-            SYNC_API_PORT: apiPort,
-            SYNC_METRICS_PORT: metricsPort,
-            SYNC_POSTGRES_PORT: postgresPort,
-            SYNC_NATS_PORT: natsPort,
-          }
-        : { SYNC_API_PORT: apiPort, SYNC_METRICS_PORT: metricsPort };
+    const { apiPort, metricsPort } = this.options;
+    const ports = { SYNC_API_PORT: apiPort, SYNC_METRICS_PORT: metricsPort };
 
     const taken: string[] = [];
     for (const [name, port] of Object.entries(ports)) {
@@ -563,16 +529,7 @@ export class IndexerSyncHarness {
   }
 
   private composeArgs(extra: string[]): string[] {
-    return [
-      'compose',
-      '-p',
-      this.project,
-      '--profile',
-      this.options.topology,
-      '-f',
-      this.composeFile,
-      ...extra,
-    ];
+    return ['compose', '-p', this.project, '-f', this.composeFile, ...extra];
   }
 
   private composeEnv(): Record<string, string | undefined> {
@@ -585,8 +542,6 @@ export class IndexerSyncHarness {
       SYNC_NETWORK_ID: this.options.networkId,
       SYNC_API_PORT: String(this.options.apiPort),
       SYNC_METRICS_PORT: String(this.options.metricsPort),
-      SYNC_POSTGRES_PORT: String(this.options.postgresPort),
-      SYNC_NATS_PORT: String(this.options.natsPort),
     };
   }
 
@@ -644,8 +599,8 @@ export class IndexerSyncHarness {
   }
 
   /**
-   * The first indexer service that exited non-zero, if any. Postgres and NATS are
-   * `restart: always`, so only the indexer containers can be found stopped here.
+   * The first service that exited non-zero, if any: the stack is the one
+   * `indexer` service, so in practice that one.
    */
   private exitedService(): ServiceExit | undefined {
     const result = spawnSync('docker', this.composeArgs(['ps', '--all', '--format', 'json']), {
