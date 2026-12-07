@@ -19,6 +19,7 @@ use crate::domain::{
 };
 use derive_more::derive::Deref;
 use fastrace::trace;
+use indexer_common::domain::ledger as domain;
 use indexer_common::domain::{
     ApplyRegularTransactionOutcome, ApplySystemTransactionOutcome, BlockHash, LedgerVersion,
     NetworkId, ProtocolVersion, SerializedContractAddress, SerializedLedgerStateKey,
@@ -193,10 +194,9 @@ impl LedgerState {
         indexer_common::domain::ledger::LedgerState::repair_root_counts(window)
     }
 
-    /// Run a time-bounded mark-and-sweep gc on the ledger DB and return the
-    /// number of arena nodes culled.
-    pub fn gc(bound: std::time::Duration) -> usize {
-        indexer_common::domain::ledger::LedgerState::gc(bound)
+    /// See [`domain::LedgerState::gc`].
+    pub fn gc(bound: std::time::Duration, leased: impl IntoIterator<Item = ArenaHash>) -> usize {
+        domain::LedgerState::gc(bound, leased)
     }
 
     /// See [`indexer_common::domain::ledger::LedgerState::pin_roots`].

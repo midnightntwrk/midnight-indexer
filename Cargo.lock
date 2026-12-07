@@ -3748,6 +3748,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "parity-scale-codec",
+ "parking_lot",
  "rand 0.8.8",
  "reqwest 0.13.5",
  "secrecy",

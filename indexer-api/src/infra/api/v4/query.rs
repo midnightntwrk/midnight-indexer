@@ -20,12 +20,13 @@ use crate::{
     infra::api::{
         ApiError, ApiResult, ContextExt, OptionExt, ResultExt,
         v4::{
-            CardanoNetworkId, CardanoRewardAddress, HexEncoded,
+            CardanoNetworkId, CardanoRewardAddress, HexEncoded, LEDGER_STATE_UNAVAILABLE,
             block::{Block, BlockOffset},
             bridge::{
                 BridgeBalance, BridgeEvent, BridgeEventVariant, BridgePoolSummary,
                 BridgeTreasuryReason,
             },
+            claimable_bridge_balance,
             contract::Contract,
             contract_action::{ContractAction, ContractActionOffset},
             contract_event::{ContractEvent, ContractEventFilter},
@@ -134,21 +135,23 @@ where
             .map_err_into_server_error(|| "get highest ledger state")?
             .some_or_server_error(|| "no ledger state available")?;
 
-        cx.get_ledger_state_cache()
+        let (ledger_state, protocol_version, _lease) = cx
+            .get_ledger_state_cache()
             .at_least(height, &key, protocol_version)
             .await
-            .map(|(ledger_state, protocol_version)| {
-                ledger_state.make_zswap_collapsed_update(start_index, end_index, protocol_version)
-            })
             .map_err_into_server_error(|| "load ledger state")?
-            .map_err(|error| match error {
-                error @ ledger::Error::InvalidUpdate(_) => {
-                    ApiError::client("invalid start_index and/or end_index", error)
-                }
+            .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
+        tokio::task::block_in_place(|| {
+            ledger_state.make_zswap_collapsed_update(start_index, end_index, protocol_version)
+        })
+        .map_err(|error| match error {
+            error @ ledger::Error::InvalidUpdate(_) => {
+                ApiError::client("invalid start_index and/or end_index", error)
+            }
 
-                error => ApiError::server("create zswap Merkle tree collapsed update", error),
-            })
-            .map(MerkleTreeCollapsedUpdate::from)
+            error => ApiError::server("create zswap Merkle tree collapsed update", error),
+        })
+        .map(MerkleTreeCollapsedUpdate::from)
     }
 
     /// Find transactions for the given offset.
@@ -415,25 +418,23 @@ where
             .map_err_into_server_error(|| "get highest ledger state")?
             .some_or_server_error(|| "no ledger state available")?;
 
-        cx.get_ledger_state_cache()
+        let (ledger_state, protocol_version, _lease) = cx
+            .get_ledger_state_cache()
             .at_least(height, &key, protocol_version)
             .await
-            .map(|(ledger_state, protocol_version)| {
-                ledger_state.dust_commitments_collapsed_update(
-                    start_index,
-                    end_index,
-                    protocol_version,
-                )
-            })
             .map_err_into_server_error(|| "load ledger state")?
-            .map_err(|error| match error {
-                error @ ledger::Error::InvalidUpdate(_) => {
-                    ApiError::client("invalid start_index and/or end_index", error)
-                }
+            .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
+        tokio::task::block_in_place(|| {
+            ledger_state.dust_commitments_collapsed_update(start_index, end_index, protocol_version)
+        })
+        .map_err(|error| match error {
+            error @ ledger::Error::InvalidUpdate(_) => {
+                ApiError::client("invalid start_index and/or end_index", error)
+            }
 
-                error => ApiError::server("create dust commitment collapsed update", error),
-            })
-            .map(MerkleTreeCollapsedUpdate::from)
+            error => ApiError::server("create dust commitment collapsed update", error),
+        })
+        .map(MerkleTreeCollapsedUpdate::from)
     }
 
     /// Get a collapsed Merkle tree update for the dust generation tree.
@@ -460,25 +461,23 @@ where
             .map_err_into_server_error(|| "get highest ledger state")?
             .some_or_server_error(|| "no ledger state available")?;
 
-        cx.get_ledger_state_cache()
+        let (ledger_state, protocol_version, _lease) = cx
+            .get_ledger_state_cache()
             .at_least(height, &key, protocol_version)
             .await
-            .map(|(ledger_state, protocol_version)| {
-                ledger_state.dust_generations_collapsed_update(
-                    start_index,
-                    end_index,
-                    protocol_version,
-                )
-            })
             .map_err_into_server_error(|| "load ledger state")?
-            .map_err(|error| match error {
-                error @ ledger::Error::InvalidUpdate(_) => {
-                    ApiError::client("invalid start_index and/or end_index", error)
-                }
+            .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
+        tokio::task::block_in_place(|| {
+            ledger_state.dust_generations_collapsed_update(start_index, end_index, protocol_version)
+        })
+        .map_err(|error| match error {
+            error @ ledger::Error::InvalidUpdate(_) => {
+                ApiError::client("invalid start_index and/or end_index", error)
+            }
 
-                error => ApiError::server("create dust generation collapsed update", error),
-            })
-            .map(MerkleTreeCollapsedUpdate::from)
+            error => ApiError::server("create dust generation collapsed update", error),
+        })
+        .map(MerkleTreeCollapsedUpdate::from)
     }
 
     /// Find contract events matching the filter, ordered by ID; `limit` defaults to 100 and is
@@ -1024,18 +1023,8 @@ where
         // Override `balance` with the authoritative remaining-claimable from the ledger's
         // `bridge_receiving` map (net of fees, zero once fully claimed). `deposited - claimed` over
         // events would instead carry the bridge fee as a residual.
-        balance.balance = match storage
-            .get_highest_ledger_state()
-            .await
-            .map_err_into_server_error(|| "get highest ledger state")?
-        {
-            Some((_, protocol_version, ledger_state_key)) => {
-                ledger::LedgerState::load(&ledger_state_key, protocol_version.ledger_version())
-                    .map_err_into_server_error(|| "load ledger state")?
-                    .bridge_receiving(address)
-            }
-            None => 0,
-        };
+        balance.balance =
+            claimable_bridge_balance(storage, cx.get_ledger_state_cache(), address).await?;
 
         Ok(balance.into())
     }

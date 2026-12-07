@@ -137,15 +137,17 @@ fn run() -> anyhow::Result<()> {
     // API-driven ledger queries also keeps the indexing tasks scheduled under a query storm.
     let max_blocking_threads = max_blocking_threads.unwrap_or(DEFAULT_MAX_BLOCKING_THREADS);
 
-    // The ledger DB is SQLite pinned to a single connection — storage-core assumes a
-    // single writer, see `ledger_db::init` — so the default lands on one permit: walks already
-    // serialize on that connection and admitting more would only pin blocking threads waiting for
-    // it. Note this is the ledger DB's own pool, not the main storage pool, which is wider.
-    let ledger_db_max_connections = NonZeroUsize::new(ledger_db::MAX_CONNECTIONS as usize)
-        .expect("ledger DB pool holds at least one connection");
+    // API ledger walks go through the read-only ledger storage (`ledger_db::init_read_only`), so
+    // the default budgets against its pool, `read_max_connections`; the writer's single
+    // connection (`ledger_db::MAX_CONNECTIONS`) serves only the chain-indexer. The walks issue
+    // their DB calls one at a time on the read-only arena's lock, so the permits bound resident
+    // walks and their blocking threads, not DB parallelism.
+    let ledger_db_max_connections =
+        NonZeroUsize::new(ledger_db_config.read_max_connections as usize)
+            .context("ledger_db.read_max_connections must be at least 1")?;
 
-    // The contract state cache bounds its own arena loads against this same single-connection
-    // ledger DB, so the ledger bound budgets against it rather than alongside it.
+    // The contract state cache bounds its own arena loads against this same read-only pool, so
+    // the ledger bound budgets against it rather than alongside it.
     let contract_state_loads = api_config
         .contract_state_cache_config
         .max_concurrent_loads();
@@ -179,7 +181,7 @@ fn run() -> anyhow::Result<()> {
         let metrics = metrics_config.enabled;
         telemetry::init_metrics(metrics_config);
 
-        let pool = pool::sqlite::SqlitePool::new(storage_config)
+        let pool = pool::sqlite::SqlitePool::new(storage_config.clone())
             .await
             .context("create DB pool for Sqlite")?;
         if run_migrations {
@@ -188,21 +190,48 @@ fn run() -> anyhow::Result<()> {
                 .context("run Sqlite migrations")?;
         }
 
+        // The API reads through a query_only pool of its own, so its queries can neither write
+        // nor hold the connections the indexers' writes need.
+        let read_pool = pool::sqlite::SqlitePool::new(pool::sqlite::Config {
+            access: pool::sqlite::Access::QueryOnly,
+            ..storage_config.clone()
+        })
+        .await
+        .context("create read-only DB pool for the API")?;
+
+        // Likewise the wallet-indexer's reads, on an instance not shared with the API, so an API
+        // query storm cannot slow wallet indexing either.
+        let wallet_read_pool = pool::sqlite::SqlitePool::new(pool::sqlite::Config {
+            access: pool::sqlite::Access::QueryOnly,
+            ..storage_config.clone()
+        })
+        .await
+        .context("create read-only DB pool for the wallet-indexer")?;
+
         let cipher = make_cipher(secret).context("make cipher")?;
 
         let pub_sub = pub_sub::in_mem::InMemPubSub::default();
 
-        ledger_db::init(ledger_db_config)
+        ledger_db::init(ledger_db_config.clone())
             .await
             .context("initialize ledger db")?;
+        // After `init`, which creates and migrates the file the read-only storage opens.
+        // With the leases the API takes on the ledger states it reads through its read-only arena,
+        // so that the chain-indexer's gc keeps them until the API has finished reading them.
+        let leases = ledger_db::init_read_only(ledger_db_config.clone())
+            .await
+            .context("initialize read-only ledger db")?
+            .with_leases();
 
         // Move the node connection setup *inside* each spawned task so a slow
         // or unreachable URL only blocks its own component, not the whole
         // runtime startup. The previous shape `task::spawn({ ... .await? ... })`
         // ran the .await synchronously in the outer block_on, holding back the
         // indexer-api and wallet-indexer spawns until the node was reachable.
+
         let chain_indexer = {
             let storage = chain_storage::Storage::new(pool.clone());
+            let leases = leases.clone();
             let publisher = pub_sub.publisher();
             let application_config = application_config.clone();
             // Before connecting, which can take a while, so a SIGTERM meanwhile ends it.
@@ -229,6 +258,7 @@ fn run() -> anyhow::Result<()> {
                     blocks,
                     storage,
                     publisher,
+                    leases,
                     sigterm,
                 )
                 .await
@@ -249,19 +279,23 @@ fn run() -> anyhow::Result<()> {
 
         let indexer_api = task::spawn({
             let subscriber = pub_sub.subscriber();
-            let storage = api_storage::Storage::new(cipher.clone(), pool.clone());
+            let storage = api_storage::Storage::new(read_pool.clone());
+            let wallet_storage =
+                api_storage::WalletStorage::new(cipher.clone(), pool.clone(), read_pool);
             let api = AxumApi::new(
                 api_config,
                 storage,
+                wallet_storage,
                 subscriber.clone(),
                 ledger_query_limiter,
+                leases,
             );
 
             api_app::run(application_config.clone().into(), api, subscriber)
         });
 
         let wallet_indexer = task::spawn({
-            let storage = wallet_storage::Storage::new(cipher, pool);
+            let storage = wallet_storage::Storage::new(cipher, pool, wallet_read_pool);
             let publisher = pub_sub.publisher();
             let subscriber = pub_sub.subscriber();
             let sigterm =

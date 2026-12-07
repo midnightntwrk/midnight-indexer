@@ -32,7 +32,7 @@ use crate::domain::storage::{
     dust_generations::DustGenerationsStorage, ledger_events::LedgerEventStorage,
     ledger_state::LedgerStateStorage, shielded_nullifiers::ShieldedNullifiersStorage,
     spo::SpoStorage, system_parameters::SystemParametersStorage, transaction::TransactionStorage,
-    unshielded::UnshieldedUtxoStorage, wallet::WalletStorage,
+    unshielded::UnshieldedUtxoStorage,
 };
 
 /// Storage abstraction.
@@ -51,7 +51,6 @@ where
         + SystemParametersStorage
         + TransactionStorage
         + UnshieldedUtxoStorage
-        + WalletStorage
         + ShieldedNullifiersStorage
         + Clone
         + Send

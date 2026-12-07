@@ -125,7 +125,7 @@ use midnight_serialize_v1::{Deserializable, tagged_deserialize};
 /// The hash a ledger DB node is stored under, such as a gc root's.
 pub use midnight_storage_core_v1::arena::ArenaHash;
 use midnight_storage_core_v1::{
-    Storage,
+    DefaultHasher, Storage,
     arena::{Sp, TypedArenaKey},
     backend::StorageBackend,
     db::DB,
@@ -194,20 +194,23 @@ static STRICTNESS_V10: LazyLock<WellFormedStrictnessV10> = LazyLock::new(|| {
     strictness
 });
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LedgerState {
+/// A ledger state, of any ledger version, on the ledger arena behind `D`: the writer's
+/// [v1_1::LedgerDb] by default, or the read-only [v1_1::LedgerDbRo], on which only the loading and
+/// reading methods exist.
+#[derive(Debug)]
+pub enum LedgerState<D: DB = v1_1::LedgerDb> {
     V8 {
-        ledger_state: LedgerStateV8<v1_1::LedgerDb>,
+        ledger_state: LedgerStateV8<D>,
         block_fullness: SyntheticCost,
     },
     V9 {
-        ledger_state: LedgerStateV9<v1_1::LedgerDb>,
+        ledger_state: LedgerStateV9<D>,
         // base-crypto is unified at 1.1.0 across v8 and v9, so the cost model
         // types (incl. SyntheticCost) are shared with the V8 variant.
         block_fullness: SyntheticCost,
     },
     V10 {
-        ledger_state: LedgerStateV10<v1_1::LedgerDb>,
+        ledger_state: LedgerStateV10<D>,
         // base-crypto stays at 1.1.x for v10 too, so `SyntheticCost` is still shared.
         block_fullness: SyntheticCost,
     },
@@ -232,7 +235,77 @@ impl ContractZswapIndices {
     }
 }
 
-impl LedgerState {
+// By hand rather than derived: a derive would require `D: Clone + PartialEq`, which neither ledger DB
+// is; the states themselves are.
+impl<D: DB> Clone for LedgerState<D> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::V8 {
+                ledger_state,
+                block_fullness,
+            } => Self::V8 {
+                ledger_state: ledger_state.clone(),
+                block_fullness: *block_fullness,
+            },
+            Self::V9 {
+                ledger_state,
+                block_fullness,
+            } => Self::V9 {
+                ledger_state: ledger_state.clone(),
+                block_fullness: *block_fullness,
+            },
+            Self::V10 {
+                ledger_state,
+                block_fullness,
+            } => Self::V10 {
+                ledger_state: ledger_state.clone(),
+                block_fullness: *block_fullness,
+            },
+        }
+    }
+}
+
+impl<D: DB> PartialEq for LedgerState<D> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::V8 {
+                    ledger_state,
+                    block_fullness,
+                },
+                Self::V8 {
+                    ledger_state: other_ledger_state,
+                    block_fullness: other_block_fullness,
+                },
+            ) => ledger_state == other_ledger_state && block_fullness == other_block_fullness,
+            (
+                Self::V9 {
+                    ledger_state,
+                    block_fullness,
+                },
+                Self::V9 {
+                    ledger_state: other_ledger_state,
+                    block_fullness: other_block_fullness,
+                },
+            ) => ledger_state == other_ledger_state && block_fullness == other_block_fullness,
+            (
+                Self::V10 {
+                    ledger_state,
+                    block_fullness,
+                },
+                Self::V10 {
+                    ledger_state: other_ledger_state,
+                    block_fullness: other_block_fullness,
+                },
+            ) => ledger_state == other_ledger_state && block_fullness == other_block_fullness,
+            _ => false,
+        }
+    }
+}
+
+impl<D: DB> Eq for LedgerState<D> {}
+
+impl LedgerState<v1_1::LedgerDb> {
     #[allow(missing_docs)]
     pub fn new(network_id: NetworkId, ledger_version: LedgerVersion) -> Result<Self, Error> {
         let ledger_state = match ledger_version {
@@ -306,7 +379,9 @@ impl LedgerState {
             }
         }
     }
+}
 
+impl<D: DB> LedgerState<D> {
     pub fn ledger_parameters(&self) -> LedgerParameters {
         match self {
             Self::V8 { ledger_state, .. } => {
@@ -352,12 +427,12 @@ impl LedgerState {
     ) -> Result<Self, Error> {
         let ledger_state = match ledger_version {
             LedgerVersion::V8 => {
-                let arena_key = TypedArenaKey::<
-                    LedgerStateV8<v1_1::LedgerDb>,
-                    <v1_1::LedgerDb as DB>::Hasher,
-                >::deserialize(&mut key.as_slice(), 0)
+                let arena_key = TypedArenaKey::<LedgerStateV8<D>, D::Hasher>::deserialize(
+                    &mut key.as_slice(),
+                    0,
+                )
                 .map_err(|error| Error::Deserialize("TypedArenaKeyV8", error))?;
-                let ledger_state = default_storage::<v1_1::LedgerDb>()
+                let ledger_state = default_storage::<D>()
                     .get_lazy(&arena_key)
                     .map_err(|error| Error::LoadLedgerState(key.to_owned(), error))?;
                 let ledger_state = (*ledger_state).clone();
@@ -369,12 +444,12 @@ impl LedgerState {
             }
 
             LedgerVersion::V9 => {
-                let arena_key = TypedArenaKey::<
-                    LedgerStateV9<v1_1::LedgerDb>,
-                    <v1_1::LedgerDb as DB>::Hasher,
-                >::deserialize(&mut key.as_slice(), 0)
+                let arena_key = TypedArenaKey::<LedgerStateV9<D>, D::Hasher>::deserialize(
+                    &mut key.as_slice(),
+                    0,
+                )
                 .map_err(|error| Error::Deserialize("TypedArenaKeyV9", error))?;
-                let ledger_state = default_storage::<v1_1::LedgerDb>()
+                let ledger_state = default_storage::<D>()
                     .get_lazy(&arena_key)
                     .map_err(|error| Error::LoadLedgerState(key.to_owned(), error))?;
                 let ledger_state = (*ledger_state).clone();
@@ -386,12 +461,12 @@ impl LedgerState {
             }
 
             LedgerVersion::V10 => {
-                let arena_key = TypedArenaKey::<
-                    LedgerStateV10<v1_1::LedgerDb>,
-                    <v1_1::LedgerDb as DB>::Hasher,
-                >::deserialize(&mut key.as_slice(), 0)
+                let arena_key = TypedArenaKey::<LedgerStateV10<D>, D::Hasher>::deserialize(
+                    &mut key.as_slice(),
+                    0,
+                )
                 .map_err(|error| Error::Deserialize("TypedArenaKeyV10", error))?;
-                let ledger_state = default_storage::<v1_1::LedgerDb>()
+                let ledger_state = default_storage::<D>()
                     .get_lazy(&arena_key)
                     .map_err(|error| Error::LoadLedgerState(key.to_owned(), error))?;
                 let ledger_state = (*ledger_state).clone();
@@ -432,7 +507,9 @@ impl LedgerState {
         drop(self);
         Self::load(key, ledger_version)
     }
+}
 
+impl LedgerState<v1_1::LedgerDb> {
     pub fn translate(self, ledger_version: LedgerVersion) -> Result<Self, Error> {
         match (self, ledger_version) {
             (s @ LedgerState::V8 { .. }, LedgerVersion::V8) => Ok(s),
@@ -497,7 +574,9 @@ impl LedgerState {
             )),
         }
     }
+}
 
+impl<D: DB> LedgerState<D> {
     pub fn ledger_version(&self) -> LedgerVersion {
         match self {
             LedgerState::V8 { .. } => LedgerVersion::V8,
@@ -505,7 +584,9 @@ impl LedgerState {
             LedgerState::V10 { .. } => LedgerVersion::V10,
         }
     }
+}
 
+impl LedgerState<v1_1::LedgerDb> {
     /// The tagged arena key of the bare ledger state. Production code validates against
     /// [Self::state_key] instead; this is kept for tests pinning golden ledger state roots,
     /// e.g. across the v8 -> v9 translation.
@@ -651,7 +732,9 @@ impl LedgerState {
 
         Ok(())
     }
+}
 
+impl<D: DB> LedgerState<D> {
     /// Whether the root node of a previously persisted ledger state is still present in the
     /// ledger DB, i.e. the state is loadable and has not been garbage collected. Goes through
     /// the ledger DB itself, which is separate from the main storage.
@@ -660,9 +743,11 @@ impl LedgerState {
         ledger_version: LedgerVersion,
     ) -> Result<bool, Error> {
         let hash = Self::arena_root_hash(key, ledger_version)?;
-        Ok(default_storage::<v1_1::LedgerDb>().with_backend(|b| b.get(&hash).is_some()))
+        Ok(default_storage::<D>().with_backend(|b| b.get(&hash).is_some()))
     }
+}
 
+impl LedgerState<v1_1::LedgerDb> {
     /// Raise the ledger DB's gc root counts to match `window`, the retention window's ledger state
     /// keys with the ledger version each was persisted under - one entry per block, so a key
     /// appearing in `n` blocks must have root count `n`.
@@ -703,53 +788,68 @@ impl LedgerState {
 
         Ok(repair_window(&default_storage::<v1_1::LedgerDb>(), window))
     }
+}
 
-    pub(super) fn arena_root_hash(
+impl<D: DB> LedgerState<D> {
+    /// The arena root hash of the persisted ledger state with the given key.
+    pub fn arena_root_hash(
         key: &SerializedLedgerStateKey,
         ledger_version: LedgerVersion,
-    ) -> Result<ArenaHash<<v1_1::LedgerDb as DB>::Hasher>, Error> {
+    ) -> Result<ArenaHash<D::Hasher>, Error> {
         match ledger_version {
             LedgerVersion::V8 => {
-                let arena_key = TypedArenaKey::<
-                    LedgerStateV8<v1_1::LedgerDb>,
-                    <v1_1::LedgerDb as DB>::Hasher,
-                >::deserialize(&mut key.as_slice(), 0)
+                let arena_key = TypedArenaKey::<LedgerStateV8<D>, D::Hasher>::deserialize(
+                    &mut key.as_slice(),
+                    0,
+                )
                 .map_err(|error| Error::Deserialize("TypedArenaKeyV8", error))?;
 
                 Ok(arena_key.key.hash().clone())
             }
 
             LedgerVersion::V9 => {
-                let arena_key = TypedArenaKey::<
-                    LedgerStateV9<v1_1::LedgerDb>,
-                    <v1_1::LedgerDb as DB>::Hasher,
-                >::deserialize(&mut key.as_slice(), 0)
+                let arena_key = TypedArenaKey::<LedgerStateV9<D>, D::Hasher>::deserialize(
+                    &mut key.as_slice(),
+                    0,
+                )
                 .map_err(|error| Error::Deserialize("TypedArenaKeyV9", error))?;
 
                 Ok(arena_key.key.hash().clone())
             }
 
             LedgerVersion::V10 => {
-                let arena_key = TypedArenaKey::<
-                    LedgerStateV10<v1_1::LedgerDb>,
-                    <v1_1::LedgerDb as DB>::Hasher,
-                >::deserialize(&mut key.as_slice(), 0)
+                let arena_key = TypedArenaKey::<LedgerStateV10<D>, D::Hasher>::deserialize(
+                    &mut key.as_slice(),
+                    0,
+                )
                 .map_err(|error| Error::Deserialize("TypedArenaKeyV10", error))?;
 
                 Ok(arena_key.key.hash().clone())
             }
         }
     }
+}
 
+impl LedgerState<v1_1::LedgerDb> {
     /// Run a time-bounded mark-and-sweep garbage collection on the ledger DB.
     /// Returns the number of nodes culled. The bound is observed best-effort:
     /// gc() checks the budget between batches and stops when exceeded.
     ///
-    /// Marks from the unpinned roots only: what a pinned root reaches is pinned, and the sweep
-    /// never scans pinned nodes.
-    pub fn gc(bound: std::time::Duration) -> usize {
-        default_storage::<v1_1::LedgerDb>()
-            .with_backend(|b| b.gc_override_gc_roots(bound, |db| db.unpinned_roots()))
+    /// Marks from the unpinned roots, and from the given `leased` arena roots as if they were
+    /// persisted: a reader may still be reading a state unpersisted meanwhile, see
+    /// [Leases](super::Leases). What a pinned root reaches is pinned, and the sweep never scans
+    /// pinned nodes.
+    pub fn gc(
+        bound: std::time::Duration,
+        leased: impl IntoIterator<Item = ArenaHash<DefaultHasher>>,
+    ) -> usize {
+        default_storage::<v1_1::LedgerDb>().with_backend(|b| {
+            b.gc_override_gc_roots(bound, |db| {
+                let mut roots = db.unpinned_roots();
+                roots.extend(leased);
+                roots
+            })
+        })
     }
 
     /// Apply the given serialized regular transaction to this ledger state and return the
@@ -1239,7 +1339,9 @@ impl LedgerState {
             }
         }
     }
+}
 
+impl<D: DB> LedgerState<D> {
     /// Get the first free index of the zswap state.
     pub fn zswap_first_free(&self) -> u64 {
         match self {
@@ -1371,7 +1473,9 @@ impl LedgerState {
                 .map_err(|error| Error::Serialize("DustGenerationMerkleTreeRoot", error)),
         }
     }
+}
 
+impl LedgerState<v1_1::LedgerDb> {
     /// The given contract's state and the ledger-arena key referencing it, or `None` if the
     /// contract is not in this ledger state — a failed action, or an address that does not (yet)
     /// exist. Today that case is represented as an empty `state` blob.
@@ -1535,7 +1639,9 @@ impl LedgerState {
 
         Ok(key.into())
     }
+}
 
+impl<D: DB> LedgerState<D> {
     // Adds the contract entries committed since `contract_zswap_indices` last caught up with this
     // ledger state, reading only the new leaves of the commitment tree.
     fn update_contract_zswap_indices(
@@ -1588,9 +1694,11 @@ impl LedgerState {
     /// missing node surfaces as a panic inside storage-core when the pointer is used, not as an
     /// error.
     pub fn contract_state_loadable(key: &SerializedContractStateKey) -> Result<bool, Error> {
-        let hash = ContractStateArenaKey::deserialize(key)?.hash().to_owned();
+        let hash = ContractStateArenaKey::<D>::deserialize(key)?
+            .hash()
+            .to_owned();
 
-        Ok(default_storage::<v1_1::LedgerDb>().with_backend(|b| b.get(&hash).is_some()))
+        Ok(default_storage::<D>().with_backend(|b| b.get(&hash).is_some()))
     }
 
     /// Whether the given contract state key is in this ledger state's contract-state encoding:
@@ -1599,7 +1707,7 @@ impl LedgerState {
         &self,
         key: &SerializedContractStateKey,
     ) -> Result<bool, Error> {
-        let key = ContractStateArenaKey::deserialize(key)?;
+        let key = ContractStateArenaKey::<D>::deserialize(key)?;
 
         // The key variants are named after the dependency defining `ContractState`: V8 holds
         // `midnight-onchain-runtime_v3`'s, V9 `midnight-onchain-runtime_v4`'s and V10
@@ -1615,9 +1723,12 @@ impl LedgerState {
     /// Whether the node a contract zswap state key points at is still present in the ledger DB.
     /// See [Self::contract_state_loadable].
     pub fn contract_zswap_state_loadable(key: &SerializedZswapStateKey) -> Result<bool, Error> {
-        let hash = ContractZswapState::arena_key(key)?.key.hash().to_owned();
+        let hash = ContractZswapState::<D>::arena_key(key)?
+            .key
+            .hash()
+            .to_owned();
 
-        Ok(default_storage::<v1_1::LedgerDb>().with_backend(|b| b.get(&hash).is_some()))
+        Ok(default_storage::<D>().with_backend(|b| b.get(&hash).is_some()))
     }
 
     /// Extract the zswap state for the given contract address.
@@ -1766,7 +1877,9 @@ impl LedgerState {
             .map_err(|error| Error::Serialize("DustCommitmentsMerkleTreeCollapsedUpdate", error)),
         }
     }
+}
 
+impl LedgerState<v1_1::LedgerDb> {
     /// To be called after applying transactions.
     pub fn finalize_apply_transactions(
         &mut self,
@@ -4122,7 +4235,7 @@ pub(super) mod tests {
         domain::{
             AddressOrContract, LedgerEventAttributes, LedgerVersion,
             ledger::{
-                LedgerState, contract_state,
+                contract_state,
                 ledger_state::{make_contract_event_attributes, take_either_address},
             },
         },
@@ -4130,6 +4243,10 @@ pub(super) mod tests {
         infra::ledger_db::v1_1,
     };
     use anyhow::Context;
+
+    type LedgerState = super::LedgerState<v1_1::LedgerDb>;
+    type ContractStateArenaKey = contract_state::ContractStateArenaKey<v1_1::LedgerDb>;
+    type ContractZswapState = crate::domain::ledger::ContractZswapState<v1_1::LedgerDb>;
     use midnight_base_crypto_v1::{
         cost_model::SyntheticCost,
         fab::{AlignedValue, Alignment, Value, ValueAtom},
@@ -4166,6 +4283,7 @@ pub(super) mod tests {
             ledger_db::init(ledger_db::Config {
                 cache_max_nodes: 1_024,
                 cnn_url: sqlite_ledger_db_file,
+                ..Default::default()
             })
             .await
             .expect("ledger DB can be initialized");
@@ -4297,6 +4415,7 @@ pub(super) mod tests {
             ledger_db::init(ledger_db::Config {
                 cache_max_nodes: 1_024,
                 cnn_url: sqlite_ledger_db_file,
+                ..Default::default()
             })
             .await
             .expect("ledger DB can be initialized");
@@ -4389,6 +4508,7 @@ pub(super) mod tests {
             ledger_db::init(ledger_db::Config {
                 cache_max_nodes: 1_024,
                 cnn_url: sqlite_ledger_db_file,
+                ..Default::default()
             })
             .await
             .expect("ledger DB can be initialized");
@@ -4656,9 +4776,7 @@ pub(super) mod tests {
         let (state, _) = state.persist()?;
         drop(state);
 
-        let hash = contract_state::ContractStateArenaKey::deserialize(&key)?
-            .hash()
-            .to_owned();
+        let hash = ContractStateArenaKey::deserialize(&key)?.hash().to_owned();
         assert_eq!(
             default_storage::<v1_1::LedgerDb>()
                 .with_backend(|b| b.get_roots())
@@ -4714,7 +4832,7 @@ pub(super) mod tests {
     /// produces today, and identical values must map onto identical keys.
     #[tokio::test(flavor = "multi_thread")]
     async fn contract_zswap_state_key_round_trips_and_dedups() -> Result<(), BoxError> {
-        use crate::domain::ledger::{ContractZswapIndices, ContractZswapState, SerializableExt};
+        use crate::domain::ledger::{ContractZswapIndices, SerializableExt};
         use midnight_base_crypto_v1::hash::HashOutput;
         use midnight_coin_structure_v2::contract::ContractAddress as ContractAddressV8;
         use midnight_transient_crypto_v2::curve::Fr;
@@ -4961,6 +5079,7 @@ pub(super) mod tests {
         ledger_db::init(ledger_db::Config {
             cache_max_nodes: 1_024,
             cnn_url: sqlite_ledger_db_file,
+            ..Default::default()
         })
         .await
         .context("init ledger db")?;
@@ -5562,11 +5681,8 @@ mod root_count_repair_tests {
     use crate::{
         domain::{
             LedgerVersion,
-            ledger::{
-                LedgerState,
-                ledger_state::{
-                    RootCountRepair, raise_root_counts, repair_window, window_root_counts,
-                },
+            ledger::ledger_state::{
+                RootCountRepair, raise_root_counts, repair_window, window_root_counts,
             },
         },
         infra::{
@@ -5579,6 +5695,8 @@ mod root_count_repair_tests {
         },
     };
     use anyhow::Context;
+
+    type LedgerState = crate::domain::ledger::LedgerState<LedgerDb>;
     use midnight_storage_core_v1::{
         DefaultHasher, Storage,
         arena::{ArenaHash, Sp},
@@ -5601,6 +5719,72 @@ mod root_count_repair_tests {
     async fn pool_and_storage() -> Result<(SqlitePool, Storage<LedgerDb>), Box<dyn StdError>> {
         let pool = setup_pool().await?;
         Ok((pool.clone(), Storage::new(16, LedgerDb::new(pool))))
+    }
+
+    /// Reproducer for the single-connection pin on the ledger DB's writer pool
+    /// (`ledger_db::MAX_CONNECTIONS`): the persist / unpersist / repair workload of a retention
+    /// window, on a file-backed writer pool of two connections, where storage-core's
+    /// read-then-write of root counts can be routed to different connections. Ignored: run by hand
+    /// with `--run-ignored only`; the outcome is recorded at `ledger_db::init`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "reproducer for the writer-pool pin, run by hand"]
+    async fn writer_pool_with_two_connections_workload() -> Result<(), Box<dyn StdError>> {
+        use crate::infra::{migrations, pool::sqlite};
+
+        const ROUNDS: u32 = 1_000;
+        const WINDOW: u32 = 5;
+
+        let temp_dir = tempfile::tempdir().context("create tempdir")?;
+        let cnn_url = temp_dir
+            .path()
+            .join("ledger-db.sqlite")
+            .display()
+            .to_string();
+        let pool = SqlitePool::new(sqlite::Config {
+            max_connections: 2,
+            synchronous_full: true,
+            ..sqlite::Config::with_url(cnn_url)
+        })
+        .await?;
+        migrations::sqlite::run_for_ledger_db(&pool).await?;
+        let storage = Storage::new(16, LedgerDb::new(pool.clone()));
+
+        // One root every block references, as consecutive identical ledger states do, so the same
+        // key's count goes up and down; plus one fresh root per block.
+        let mut shared = storage.alloc(u32::MAX);
+        let mut window = Vec::new();
+        for round in 0..ROUNDS {
+            let mut fresh = storage.alloc(round);
+            fresh.persist();
+            shared.persist();
+            window.push(fresh);
+
+            if window.len() > WINDOW as usize {
+                let expired = window.remove(0);
+                expired.unpersist();
+                shared.unpersist();
+            }
+            storage.with_backend(|backend| backend.flush_all_changes_to_db());
+
+            if round % 100 == 99 {
+                let wanted = window
+                    .iter()
+                    .map(|root| (root.hash(), 1))
+                    .chain([(shared.hash(), WINDOW)])
+                    .collect::<BTreeMap<_, _>>();
+                raise_root_counts(&storage, &wanted);
+            }
+        }
+
+        assert_eq!(
+            stored_root_count(&pool, &shared.hash()).await?,
+            Some(WINDOW.into())
+        );
+        for root in &window {
+            assert_eq!(stored_root_count(&pool, &root.hash()).await?, Some(1));
+        }
+
+        Ok(())
     }
 
     /// A healthy root on disk: allocated, persisted once, flushed.
@@ -5774,6 +5958,7 @@ mod root_count_repair_tests {
         ledger_db::init(ledger_db::Config {
             cache_max_nodes: 1_024,
             cnn_url,
+            ..Default::default()
         })
         .await
         .context("init ledger DB")?;

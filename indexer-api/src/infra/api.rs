@@ -18,7 +18,10 @@ pub mod quota;
 pub mod v4;
 
 use crate::{
-    domain::{Api, LedgerStateCache, storage::Storage},
+    domain::{
+        Api, LedgerStateCache,
+        storage::{Storage, wallet::WalletStorage},
+    },
     infra::api::{
         contract_state_cache::{ContractStateCache, ContractStateCacheConfig},
         ledger_query_limit::LedgerQueryLimiter,
@@ -43,7 +46,7 @@ use axum::{
 use derive_more::Debug;
 use fastrace_axum::FastraceLayer;
 use indexer_common::{
-    domain::{NetworkId, Subscriber},
+    domain::{NetworkId, Subscriber, ledger::Leases},
     error::StdErrorExt,
 };
 use log::{error, info, warn};
@@ -75,30 +78,36 @@ use tower_http::{compression::CompressionLayer, cors::CorsLayer, limit::RequestB
 const LENGTH_LIMIT_EXCEEDED_BODY: &[u8] =
     b"Io(Custom { kind: Other, error: \"length limit exceeded\" })";
 
-pub struct AxumApi<S, B> {
+pub struct AxumApi<S, W, B> {
     config: Config,
     storage: S,
+    wallet_storage: W,
     subscriber: B,
     ledger_query_limiter: LedgerQueryLimiter,
+    leases: Leases,
 }
 
-impl<S, B> AxumApi<S, B> {
+impl<S, W, B> AxumApi<S, W, B> {
     pub fn new(
         config: Config,
         storage: S,
+        wallet_storage: W,
         subscriber: B,
         ledger_query_limiter: LedgerQueryLimiter,
+        leases: Leases,
     ) -> Self {
         Self {
             config,
             storage,
+            wallet_storage,
             subscriber,
             ledger_query_limiter,
+            leases,
         }
     }
 }
 
-impl<S, B> Api for AxumApi<S, B>
+impl<S, W: WalletStorage, B> Api for AxumApi<S, W, B>
 where
     S: Storage,
     B: Subscriber,
@@ -126,8 +135,10 @@ where
             caught_up,
             network_id,
             self.storage,
+            self.wallet_storage,
             self.subscriber,
             self.ledger_query_limiter,
+            self.leases,
             request_body_limit as usize,
             max_complexity,
             max_depth,
@@ -279,12 +290,14 @@ impl Default for Metrics {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_app<S, B>(
+fn make_app<S, W: WalletStorage, B>(
     caught_up: Arc<AtomicBool>,
     network_id: NetworkId,
     storage: S,
+    wallet_storage: W,
     subscriber: B,
     ledger_query_limiter: LedgerQueryLimiter,
+    leases: Leases,
     request_body_limit: usize,
     max_complexity: usize,
     max_depth: usize,
@@ -296,7 +309,7 @@ where
     S: Storage,
     B: Subscriber,
 {
-    let ledger_state_cache = LedgerStateCache::default();
+    let ledger_state_cache = LedgerStateCache::new(leases.clone());
     let quotas = SubscriptionQuotas::new(quota_config);
     let progress_cache = ProgressCache::new(subscription_config.progress_cache);
     let contract_state_cache = ContractStateCache::new(contract_state_cache_config);
@@ -305,8 +318,10 @@ where
         network_id,
         ledger_state_cache,
         storage,
+        wallet_storage,
         subscriber,
         ledger_query_limiter,
+        leases,
         max_complexity,
         max_depth,
         subscription_config,
@@ -416,6 +431,8 @@ trait ContextExt {
     where
         S: Storage;
 
+    fn get_wallet_storage<W: WalletStorage>(&self) -> &W;
+
     fn get_block_by_hash_loader<S>(&self) -> &DataLoader<BlockByHashLoader<S>>
     where
         S: Storage;
@@ -465,6 +482,8 @@ trait ContextExt {
     fn get_per_connection_counter(&self) -> &Arc<AtomicUsize>;
 
     fn get_ledger_query_limiter(&self) -> &LedgerQueryLimiter;
+
+    fn get_leases(&self) -> &Leases;
 }
 
 impl ContextExt for Context<'_> {
@@ -478,6 +497,11 @@ impl ContextExt for Context<'_> {
         S: Storage,
     {
         self.data::<S>().expect("Storage is stored in Context")
+    }
+
+    fn get_wallet_storage<W: WalletStorage>(&self) -> &W {
+        self.data::<W>()
+            .expect("WalletStorage is stored in Context")
     }
 
     fn get_block_by_hash_loader<S>(&self) -> &DataLoader<BlockByHashLoader<S>>
@@ -581,6 +605,10 @@ impl ContextExt for Context<'_> {
     fn get_ledger_query_limiter(&self) -> &LedgerQueryLimiter {
         self.data::<LedgerQueryLimiter>()
             .expect("LedgerQueryLimiter is stored in Context")
+    }
+
+    fn get_leases(&self) -> &Leases {
+        self.data::<Leases>().expect("Leases is stored in Context")
     }
 }
 

@@ -653,7 +653,6 @@ impl Storage {
 mod tests {
     use super::*;
     use crate::domain::storage::block::BlockStorage;
-    use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
     use indexer_common::{
         domain::SerializedContractStateKey,
         infra::{
@@ -676,7 +675,7 @@ mod tests {
         migrations::sqlite::run(&pool)
             .await
             .expect("run migrations");
-        let storage = Storage::new(ChaCha20Poly1305::new(&[0; 32].into()), pool.clone());
+        let storage = Storage::new(pool.clone());
 
         (dir, pool, storage)
     }
