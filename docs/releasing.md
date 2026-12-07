@@ -8,6 +8,11 @@ The workspace shares one [SemVer](https://semver.org/) version, set once in the
 root `Cargo.toml` (`[workspace.package] version`); crates inherit it via
 `version.workspace = true`.
 
+Between releases `main` carries the next version as a pre-release, e.g.
+`4.5.0-alpha.1`, so that the images built from `main` (tagged
+`<cargo-version>-<short-sha>`) sort before the release they lead up to. Bump
+`-alpha.N` / `-rc.N` through the usual `chore(release)` PR.
+
 ## Changelog
 
 `CHANGELOG.md` is grown by [git-cliff](https://git-cliff.org/) from
@@ -48,12 +53,12 @@ See [Reindexing from genesis](reindexing.md#marking-a-change-that-needs-a-reinde
    Confirm the tag sits on the merge commit that is the remote branch tip before pushing.
 
 3. **Images publish automatically.** A `v*` tag triggers
-   `.github/workflows/build-indexer-images.yaml`, which builds every component
-   (`chain-indexer`, `wallet-indexer`, `indexer-api`, `spo-indexer`,
-   `indexer-standalone`) with the `release` profile and publishes SemVer-tagged images.
-   The canonical public repository publishes to `ghcr.io/midnight-ntwrk/<component>` and
-   `ghcr.io/midnightntwrk/<component>` on every build, plus
-   `docker.io/midnightntwrk/<component>` on tag builds only.
+   `.github/workflows/build-indexer-images.yaml`, which builds the one image, `midnight-indexer`,
+   with the `release` profile and publishes SemVer-tagged images. The canonical public
+   repository publishes to `ghcr.io/midnight-ntwrk/midnight-indexer` and
+   `ghcr.io/midnightntwrk/midnight-indexer` on every build, plus
+   `docker.io/midnightntwrk/midnight-indexer` on tag builds only (the Docker Hub repository must
+   exist before the first tag).
    `midnight-ntwrk` is the legacy GitHub org, published alongside the current `midnightntwrk`
    org until the legacy org is sunset. The same workflow also runs on **main pushes** and
    **manual dispatch**, tagging those images `<cargo-version>-<short-sha>` with the `dev`
@@ -61,7 +66,7 @@ See [Reindexing from genesis](reindexing.md#marking-a-change-that-needs-a-reinde
 
    Forks use standard GitHub-hosted runners by default and can
    [override the build runners](./testing.md#runner-overrides).
-   They publish images and build caches to `ghcr.io/<owner>/<repository>/<component>`
+   They publish images and build caches to `ghcr.io/<owner>/<repository>/midnight-indexer`
    using their own workflow token.
    Compose validation and undeployed QA pull the indexer images from the same
    namespace.

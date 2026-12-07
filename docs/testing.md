@@ -45,15 +45,13 @@ suite's [runtime expectations](../qa/tests/tests/sync/README.md#runtime-expectat
 
 ## How CI exercises the guard
 
-`indexer-tests/tests/native_e2e.rs` (run by `just test`, on every PR via `ci-cloud.yaml` /
-`ci-standalone.yaml`):
+`indexer-tests/tests/native_e2e.rs` (run by `just test`, on every PR via `ci.yaml`):
 
 - Starts a **real Midnight Node container** (version = last line of
   `NODE_VERSIONS`, currently `3.0.0-alpha.1`) whose chain DB is **pre-seeded from fixed data in
   `.node/<version>/`** (bind-mounted, `CFG_PRESET=dev`) so it replays a known, deterministic
-  chain, plus postgres + nats via testcontainers, and runs the **actual** chain-indexer /
-  wallet-indexer / indexer-api binaries (cloud) or `indexer-standalone` + SQLite (standalone).
-  It SIGTERMs and restarts chain-indexer once to exercise reconnect.
+  chain, and runs the **actual** `midnight-indexer` binary on SQLite files in a tempdir. It
+  SIGTERMs and restarts the indexer once to exercise resuming from its databases.
 - `indexer-tests/src/e2e.rs` then runs the assertions. It **collects the blocks subscription
   (heights 0..=45) as the source of truth**, validating structural invariants as it goes: heights
   increment by one, parent-hash linkage, transactions reference their block and share its protocol
@@ -93,7 +91,7 @@ Set these GitHub Actions repository variables to runner labels available to the 
 | --- | --- |
 | `IMAGE_BUILD_RUNNER_AMD64` | amd64 image builds |
 | `IMAGE_BUILD_RUNNER_ARM64` | arm64 image builds |
-| `TEST_RUNNER` | Cloud and standalone native tests |
+| `TEST_RUNNER` | native tests (`ci.yaml`) |
 
 #### Private Cargo dependencies
 
