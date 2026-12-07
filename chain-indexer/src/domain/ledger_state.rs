@@ -61,7 +61,8 @@ const FIRST_UNSKEWED_NODE_1_0_SPEC_VERSION: u32 = 1_000_300;
 ///   validated it against an older state, in which case the node verifies it against the block's
 ///   own time.
 /// - 1.0 from `FIRST_UNSKEWED_NODE_1_0_SPEC_VERSION` on (`Ledger8Bridge` version 2), 2.1 and 3.0
-///   (whose ledger-8 and ledger-9 host functions never skew) verify it against the block's own time.
+///   (whose ledger-8, ledger-9 and ledger-10 host functions never skew) verify it against the
+///   block's own time.
 ///
 /// The block does not record whether the cache held the transaction. A skewing runtime's first
 /// regular transaction is therefore accepted if it is well-formed at the block time or at the
@@ -1449,6 +1450,7 @@ mod apply_transactions_tblock_tests {
         match ledger_version {
             LedgerVersion::V8 => ProtocolVersion::V1_0(1_000_000),
             LedgerVersion::V9 => ProtocolVersion::V2_0(2_000_000),
+            LedgerVersion::V10 => unreachable!("no ledger 10 runtime skews"),
         }
     }
 
@@ -1557,7 +1559,9 @@ mod contract_state_translation_tests {
                         .insert(*address, ContractStateV3::default());
                 }
             }
-            CommonLedgerState::V9 { .. } => unreachable!("constructed as V8"),
+            CommonLedgerState::V9 { .. } | CommonLedgerState::V10 { .. } => {
+                unreachable!("constructed as V8")
+            }
         }
         LedgerState::from(state)
     }

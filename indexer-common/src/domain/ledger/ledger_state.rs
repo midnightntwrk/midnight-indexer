@@ -22,11 +22,11 @@ use crate::{
         bridge::BridgeClaim,
         dust::{self},
         ledger::{
-            ContractState, ContractZswapState, Error, IntentV8, IntentV9, LedgerDbContractState,
-            Pin, SerializableExt, TaggedSerializableExt, TransactionV8, TransactionV9,
-            ZswapStateExt,
+            ContractState, ContractZswapState, Error, IntentV8, IntentV9, IntentV10,
+            LedgerDbContractState, Pin, SerializableExt, TaggedSerializableExt, TransactionV8,
+            TransactionV9, TransactionV10, ZswapStateExt,
             contract_state::ContractStateArenaKey,
-            state_key::{NodeLedgerV8, NodeLedgerV9},
+            state_key::{NodeLedgerV8, NodeLedgerV9, NodeLedgerV10},
         },
     },
     infra::ledger_db::v1_1,
@@ -49,6 +49,13 @@ use midnight_coin_structure_v3::{
         UserAddress as UserAddressV9,
     },
     contract::ContractAddress as ContractAddressV9,
+};
+use midnight_coin_structure_v4::{
+    coin::{
+        NIGHT as NIGHT_V10, UnshieldedTokenType as UnshieldedTokenTypeV10,
+        UserAddress as UserAddressV10,
+    },
+    contract::ContractAddress as ContractAddressV10,
 };
 use midnight_ledger_v8::{
     dust::{
@@ -84,11 +91,35 @@ use midnight_ledger_v9::{
     },
     verify::WellFormedStrictness as WellFormedStrictnessV9,
 };
+use midnight_ledger_v10::{
+    dust::{
+        DustGenerationInfo as DustGenerationInfoV10, InitialNonce as InitialNonceV10,
+        QualifiedDustOutput as QualifiedDustOutputV10,
+    },
+    error::FeeCalculationError as FeeCalculationErrorV10,
+    events::{Event as EventV10, EventDetails as EventDetailsV10},
+    semantics::{
+        TransactionContext as TransactionContextV10, TransactionResult as TransactionResultV10,
+    },
+    structure::{
+        ClaimKind as ClaimKindV10, LedgerParameters as LedgerParametersV10,
+        LedgerState as LedgerStateV10,
+        OutputInstructionUnshielded as OutputInstructionUnshieldedV10,
+        SPECKS_PER_DUST as SPECKS_PER_DUST_V10, SystemTransaction as SystemTransactionV10,
+        Utxo as UtxoV10,
+    },
+    verify::WellFormedStrictness as WellFormedStrictnessV10,
+};
 use midnight_onchain_runtime_v3::context::BlockContext as BlockContextV3;
 use midnight_onchain_runtime_v4::{
     context::BlockContext as BlockContextV4,
     ops::{LogEventType, VersionedLogItem},
     state::{EntryPointBuf, StateValue},
+};
+use midnight_onchain_runtime_v5::{
+    context::BlockContext as BlockContextV5,
+    ops::{LogEventType as LogEventTypeV10, VersionedLogItem as VersionedLogItemV10},
+    state::{EntryPointBuf as EntryPointBufV10, StateValue as StateValueV10},
 };
 use midnight_serialize_v1::{Deserializable, tagged_deserialize};
 /// The hash a ledger DB node is stored under, such as a gc root's.
@@ -107,8 +138,13 @@ use midnight_transient_crypto_v3::merkle_tree::{
     MerkleTreeCollapsedUpdate as MerkleTreeCollapsedUpdateV9,
     MerkleTreeDigest as MerkleTreeDigestV9, TreeInsertionPath as TreeInsertionPathV9,
 };
+use midnight_transient_crypto_v4::merkle_tree::{
+    MerkleTreeCollapsedUpdate as MerkleTreeCollapsedUpdateV10,
+    MerkleTreeDigest as MerkleTreeDigestV10, TreeInsertionPath as TreeInsertionPathV10,
+};
 use midnight_zswap_v8::ledger::State as ZswapStateV8;
 use midnight_zswap_v9::ledger::State as ZswapStateV9;
+use midnight_zswap_v10::ledger::State as ZswapStateV10;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -152,6 +188,12 @@ static STRICTNESS_V9: LazyLock<WellFormedStrictnessV9> = LazyLock::new(|| {
     strictness
 });
 
+static STRICTNESS_V10: LazyLock<WellFormedStrictnessV10> = LazyLock::new(|| {
+    let mut strictness = WellFormedStrictnessV10::default();
+    strictness.enforce_balancing = false;
+    strictness
+});
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LedgerState {
     V8 {
@@ -162,6 +204,11 @@ pub enum LedgerState {
         ledger_state: LedgerStateV9<v1_1::LedgerDb>,
         // base-crypto is unified at 1.1.0 across v8 and v9, so the cost model
         // types (incl. SyntheticCost) are shared with the V8 variant.
+        block_fullness: SyntheticCost,
+    },
+    V10 {
+        ledger_state: LedgerStateV10<v1_1::LedgerDb>,
+        // base-crypto stays at 1.1.x for v10 too, so `SyntheticCost` is still shared.
         block_fullness: SyntheticCost,
     },
 }
@@ -195,6 +242,10 @@ impl LedgerState {
             },
             LedgerVersion::V9 => Self::V9 {
                 ledger_state: LedgerStateV9::new(network_id),
+                block_fullness: Default::default(),
+            },
+            LedgerVersion::V10 => Self::V10 {
+                ledger_state: LedgerStateV10::new(network_id),
                 block_fullness: Default::default(),
             },
         };
@@ -242,6 +293,17 @@ impl LedgerState {
                     block_fullness: Default::default(),
                 })
             }
+
+            LedgerVersion::V10 => {
+                let ledger_state =
+                    tagged_deserialize::<LedgerStateV10<v1_1::LedgerDb>>(&mut raw.as_ref())
+                        .map_err(|error| Error::Deserialize("GenesisLedgerStateV10", error))?;
+
+                Ok(Self::V10 {
+                    ledger_state,
+                    block_fullness: Default::default(),
+                })
+            }
         }
     }
 
@@ -252,6 +314,9 @@ impl LedgerState {
             }
             Self::V9 { ledger_state, .. } => {
                 LedgerParameters::V9(ledger_state.parameters.deref().to_owned())
+            }
+            Self::V10 { ledger_state, .. } => {
+                LedgerParameters::V10(ledger_state.parameters.deref().to_owned())
             }
         }
     }
@@ -264,6 +329,14 @@ impl LedgerState {
             Self::V8 { .. } => 0,
             Self::V9 { ledger_state, .. } => {
                 let address = UserAddressV9(HashOutput(address.0));
+                ledger_state
+                    .bridge_receiving
+                    .get(&address)
+                    .copied()
+                    .unwrap_or(0)
+            }
+            Self::V10 { ledger_state, .. } => {
+                let address = UserAddressV10(HashOutput(address.0));
                 ledger_state
                     .bridge_receiving
                     .get(&address)
@@ -311,6 +384,23 @@ impl LedgerState {
                     block_fullness: Default::default(),
                 }
             }
+
+            LedgerVersion::V10 => {
+                let arena_key = TypedArenaKey::<
+                    LedgerStateV10<v1_1::LedgerDb>,
+                    <v1_1::LedgerDb as DB>::Hasher,
+                >::deserialize(&mut key.as_slice(), 0)
+                .map_err(|error| Error::Deserialize("TypedArenaKeyV10", error))?;
+                let ledger_state = default_storage::<v1_1::LedgerDb>()
+                    .get_lazy(&arena_key)
+                    .map_err(|error| Error::LoadLedgerState(key.to_owned(), error))?;
+                let ledger_state = (*ledger_state).clone();
+
+                Self::V10 {
+                    ledger_state,
+                    block_fullness: Default::default(),
+                }
+            }
         };
 
         Ok(ledger_state)
@@ -330,7 +420,9 @@ impl LedgerState {
     /// Returns [Error::ReloadLedgerState] if the block fullness is not zero, and an error if `key`
     /// cannot be deserialized or its state cannot be loaded.
     pub fn reload(self, key: &SerializedLedgerStateKey) -> Result<Self, Error> {
-        let (Self::V8 { block_fullness, .. } | Self::V9 { block_fullness, .. }) = &self;
+        let (Self::V8 { block_fullness, .. }
+        | Self::V9 { block_fullness, .. }
+        | Self::V10 { block_fullness, .. }) = &self;
         if *block_fullness != SyntheticCost::default() {
             return Err(Error::ReloadLedgerState);
         }
@@ -371,9 +463,38 @@ impl LedgerState {
                     block_fullness,
                 })
             }
-            (LedgerState::V9 { .. }, LedgerVersion::V8) => Err(
-                Error::BackwardsLedgerStateTranslation(LedgerVersion::V9, LedgerVersion::V8),
-            ),
+            // The ledger v9 -> v10 hard-fork boundary, as the v8 -> v9 one above. The node migrates
+            // with the same table in `pallet_midnight`'s `MigrateV2ToV3`.
+            (
+                LedgerState::V9 {
+                    ledger_state,
+                    block_fullness,
+                },
+                LedgerVersion::V10,
+            ) => {
+                let ledger_state =
+                    super::state_translation_v9_to_v10::translate_ledger_state(ledger_state)
+                        .map_err(|error| {
+                            Error::LedgerStateTranslation(
+                                LedgerVersion::V9,
+                                LedgerVersion::V10,
+                                error,
+                            )
+                        })?;
+                Ok(LedgerState::V10 {
+                    ledger_state,
+                    block_fullness,
+                })
+            }
+            (s @ LedgerState::V10 { .. }, LedgerVersion::V10) => Ok(s),
+            // A v8 state replayed up to a v10 block translates one major at a time.
+            (s @ LedgerState::V8 { .. }, LedgerVersion::V10) => s
+                .translate(LedgerVersion::V9)?
+                .translate(LedgerVersion::V10),
+            (s, ledger_version) => Err(Error::BackwardsLedgerStateTranslation(
+                s.ledger_version(),
+                ledger_version,
+            )),
         }
     }
 
@@ -381,6 +502,7 @@ impl LedgerState {
         match self {
             LedgerState::V8 { .. } => LedgerVersion::V8,
             LedgerState::V9 { .. } => LedgerVersion::V9,
+            LedgerState::V10 { .. } => LedgerVersion::V10,
         }
     }
 
@@ -400,6 +522,11 @@ impl LedgerState {
                 .as_typed_key()
                 .serialize()
                 .map_err(|error| Error::Serialize("LedgerStateV9", error)),
+            Self::V10 { ledger_state, .. } => default_storage::<v1_1::LedgerDb>()
+                .alloc(ledger_state.to_owned())
+                .as_typed_key()
+                .serialize()
+                .map_err(|error| Error::Serialize("LedgerStateV10", error)),
         }
     }
 
@@ -418,6 +545,12 @@ impl LedgerState {
                 .as_typed_key()
                 .tagged_serialize()
                 .map_err(|error| Error::Serialize("StateKeyV9", error)),
+
+            Self::V10 { ledger_state, .. } => default_storage::<v1_1::LedgerDb>()
+                .alloc(NodeLedgerV10::end_of_block(ledger_state.to_owned()))
+                .as_typed_key()
+                .tagged_serialize()
+                .map_err(|error| Error::Serialize("StateKeyV10", error)),
         }
     }
 
@@ -470,6 +603,33 @@ impl LedgerState {
                 };
 
                 let ledger_state = LedgerState::V9 {
+                    ledger_state,
+                    block_fullness,
+                };
+
+                Ok((ledger_state, key))
+            }
+
+            LedgerState::V10 {
+                ledger_state,
+                block_fullness,
+            } => {
+                // The `Sp` holds a clone and drops at the end of this block. Unwrapping it with
+                // `Sp::into_inner` instead would leak its entry in storage-core's `Sp` cache, which
+                // only `Sp::drop` removes, and only once no other `Arc` holds the data.
+                let key = {
+                    let mut ledger_state = Sp::new(ledger_state.clone());
+                    ledger_state.persist();
+                    default_storage::<v1_1::LedgerDb>()
+                        .with_backend(|b| b.flush_all_changes_to_db());
+
+                    ledger_state
+                        .as_typed_key()
+                        .serialize()
+                        .map_err(|error| Error::Serialize("TypedArenaKeyV10", error))?
+                };
+
+                let ledger_state = LedgerState::V10 {
                     ledger_state,
                     block_fullness,
                 };
@@ -565,6 +725,16 @@ impl LedgerState {
                     <v1_1::LedgerDb as DB>::Hasher,
                 >::deserialize(&mut key.as_slice(), 0)
                 .map_err(|error| Error::Deserialize("TypedArenaKeyV9", error))?;
+
+                Ok(arena_key.key.hash().clone())
+            }
+
+            LedgerVersion::V10 => {
+                let arena_key = TypedArenaKey::<
+                    LedgerStateV10<v1_1::LedgerDb>,
+                    <v1_1::LedgerDb as DB>::Hasher,
+                >::deserialize(&mut key.as_slice(), 0)
+                .map_err(|error| Error::Deserialize("TypedArenaKeyV10", error))?;
 
                 Ok(arena_key.key.hash().clone())
             }
@@ -835,6 +1005,138 @@ impl LedgerState {
                     bridge_claim,
                 })
             }
+
+            Self::V10 {
+                ledger_state,
+                block_fullness,
+            } => {
+                let transaction =
+                    tagged_deserialize::<TransactionV10<v1_1::LedgerDb>>(&mut transaction.as_ref())
+                        .map_err(|error| Error::Deserialize("LedgerTransactionV10", error))?;
+                // The indexer's transaction hash is SHA-256 of the transaction's bytes, whereas the
+                // ledger's hashes its re-serialization. They are equal because deserialization
+                // accepts only the normal form, which re-serializes to the same bytes. Checked in
+                // debug builds only, as the ledger's hash re-serializes the transaction.
+                debug_assert_eq!(
+                    transaction.transaction_hash().0.0,
+                    <[u8; 32]>::from(Sha256::digest(bytes))
+                );
+
+                let cx = TransactionContextV10 {
+                    ref_state: ledger_state.clone(),
+                    block_context: BlockContextV5 {
+                        tblock: timestamp(block_timestamp),
+                        tblock_err: 30,
+                        parent_block_hash: HashOutput(parent_block_hash.0),
+                        last_block_time: timestamp(parent_block_timestamp),
+                    },
+                    whitelist: None,
+                };
+
+                // Must match the node byte-for-byte: the node feeds `block_fullness`
+                // with the stateless `cost`, and fee prices derive from this
+                // accumulator — a state-aware cost diverges on contract calls and
+                // poisons all fee-derived ledger values (shielded-sre#515).
+                let fullness_cost = transaction
+                    .cost(&ledger_state.parameters, true)
+                    .map_err(|error| Error::TransactionCost(error.into()))?;
+                // State-aware cost (accurate for contract calls) — for the reported
+                // `fees` only, never for consensus-relevant state.
+                let cost = transaction
+                    .cost_with_state(&ledger_state.parameters, ledger_state, true)
+                    .map_err(|error| Error::TransactionCost(error.into()))?;
+                let fees = {
+                    let normalized = cost
+                        .normalize(ledger_state.parameters.limits.block_limits)
+                        .ok_or(FeeCalculationErrorV10::BlockLimitExceeded)
+                        .map_err(|error| Error::TransactionCost(error.into()))?;
+                    ledger_state
+                        .parameters
+                        .fee_prices
+                        .overall_cost(&normalized)
+                        .into_atomic_units(SPECKS_PER_DUST_V10)
+                };
+                let verified_ledger_transaction = transaction
+                    .well_formed(
+                        &cx.ref_state,
+                        *STRICTNESS_V10,
+                        timestamp(well_formed_timestamp),
+                    )
+                    .map_err(|error| Error::MalformedTransaction(error.into()))?;
+                let (ledger_state, transaction_result) =
+                    ledger_state.apply(&verified_ledger_transaction, &cx);
+
+                let (transaction_result, events, failure_reason) = match transaction_result {
+                    TransactionResultV10::Success(events) => {
+                        (TransactionResult::Success, events, None)
+                    }
+
+                    TransactionResultV10::PartialSuccess(segments, events) => {
+                        let segments = segments
+                            .into_iter()
+                            .map(|(id, result)| (id, result.is_ok()))
+                            .collect::<Vec<_>>();
+                        (TransactionResult::PartialSuccess(segments), events, None)
+                    }
+
+                    TransactionResultV10::Failure(reason) => (
+                        TransactionResult::Failure,
+                        vec![],
+                        Some(format!("{reason:?}")),
+                    ),
+                };
+                let should_count_cost = failure_reason.is_none();
+
+                // A failed transaction pays no fees.
+                let fees = if should_count_cost { fees } else { 0 };
+
+                // Only count cost for successful/partial transactions (match node behavior)
+                let block_fullness = if should_count_cost {
+                    *block_fullness + fullness_cost
+                } else {
+                    *block_fullness
+                };
+
+                // Extract a Cardano-bridge claim before `transaction` is moved into
+                // `make_unshielded_utxos_for_regular_transaction_v10`. A `ClaimRewards` with
+                // `ClaimKind::CardanoBridge` is a user claiming bridged NIGHT: the recipient is the
+                // claim owner and the amount is the claim value.
+                let bridge_claim = match &transaction {
+                    TransactionV10::ClaimRewards(claim)
+                        if claim.kind == ClaimKindV10::CardanoBridge =>
+                    {
+                        Some(BridgeClaim {
+                            recipient: UserAddressV10::from(claim.owner.clone()).0.0.into(),
+                            amount: claim.value,
+                        })
+                    }
+                    _ => None,
+                };
+
+                let (created_unshielded_utxos, spent_unshielded_utxos) =
+                    make_unshielded_utxos_for_regular_transaction_v10(
+                        transaction,
+                        &transaction_result,
+                        &ledger_state,
+                    );
+
+                let ledger_events = make_ledger_events_v10(events)?;
+
+                *self = Self::V10 {
+                    ledger_state,
+                    block_fullness,
+                };
+
+                Ok(ApplyRegularTransactionOutcome {
+                    transaction_result,
+                    created_unshielded_utxos,
+                    spent_unshielded_utxos,
+                    ledger_events,
+                    fees,
+                    failure_reason,
+                    bridge_claim,
+                })
+            }
         }
     }
 
@@ -905,6 +1207,36 @@ impl LedgerState {
                     ledger_events,
                 })
             }
+
+            Self::V10 {
+                ledger_state,
+                block_fullness,
+            } => {
+                let transaction =
+                    tagged_deserialize::<SystemTransactionV10>(&mut transaction.as_ref())
+                        .map_err(|error| Error::Deserialize("SystemTransactionV10", error))?;
+
+                let cost = transaction.cost(&ledger_state.parameters);
+                let (ledger_state, events) = ledger_state
+                    .apply_system_tx(&transaction, timestamp(block_timestamp))
+                    .map_err(|error| Error::SystemTransaction(error.into()))?;
+                let block_fullness = *block_fullness + cost;
+
+                let created_unshielded_utxos =
+                    make_unshielded_utxos_for_system_transaction_v10(transaction, &ledger_state);
+
+                let ledger_events = make_ledger_events_v10(events)?;
+
+                *self = Self::V10 {
+                    ledger_state,
+                    block_fullness,
+                };
+
+                Ok(ApplySystemTransactionOutcome {
+                    created_unshielded_utxos,
+                    ledger_events,
+                })
+            }
         }
     }
 
@@ -913,6 +1245,7 @@ impl LedgerState {
         match self {
             Self::V8 { ledger_state, .. } => ledger_state.zswap.first_free,
             Self::V9 { ledger_state, .. } => ledger_state.zswap.first_free,
+            Self::V10 { ledger_state, .. } => ledger_state.zswap.first_free,
         }
     }
 
@@ -921,6 +1254,7 @@ impl LedgerState {
         match self {
             Self::V8 { ledger_state, .. } => ledger_state.dust.utxo.commitments_first_free,
             Self::V9 { ledger_state, .. } => ledger_state.dust.utxo.commitments_first_free,
+            Self::V10 { ledger_state, .. } => ledger_state.dust.utxo.commitments_first_free,
         }
     }
 
@@ -931,6 +1265,9 @@ impl LedgerState {
                 ledger_state.dust.generation.generating_tree_first_free
             }
             Self::V9 { ledger_state, .. } => {
+                ledger_state.dust.generation.generating_tree_first_free
+            }
+            Self::V10 { ledger_state, .. } => {
                 ledger_state.dust.generation.generating_tree_first_free
             }
         }
@@ -957,6 +1294,15 @@ impl LedgerState {
                     .expect("zswap state Merkle tree root should exist");
                 ZswapMerkleTreeRoot::V9(root)
             }
+            Self::V10 { ledger_state, .. } => {
+                let root = ledger_state
+                    .zswap
+                    .coin_coms
+                    .rehash()
+                    .root()
+                    .expect("zswap state Merkle tree root should exist");
+                ZswapMerkleTreeRoot::V10(root)
+            }
         }
     }
 
@@ -981,6 +1327,15 @@ impl LedgerState {
                 .expect("dust commitment merkle tree root should exist")
                 .serialize()
                 .map_err(|error| Error::Serialize("DustCommitmentMerkleTreeRoot", error)),
+            Self::V10 { ledger_state, .. } => ledger_state
+                .dust
+                .utxo
+                .commitments
+                .rehash()
+                .root()
+                .expect("dust commitment merkle tree root should exist")
+                .serialize()
+                .map_err(|error| Error::Serialize("DustCommitmentMerkleTreeRoot", error)),
         }
     }
 
@@ -997,6 +1352,15 @@ impl LedgerState {
                 .serialize()
                 .map_err(|error| Error::Serialize("DustGenerationMerkleTreeRoot", error)),
             Self::V9 { ledger_state, .. } => ledger_state
+                .dust
+                .generation
+                .generating_tree
+                .rehash()
+                .root()
+                .expect("dust generation merkle tree root should exist")
+                .serialize()
+                .map_err(|error| Error::Serialize("DustGenerationMerkleTreeRoot", error)),
+            Self::V10 { ledger_state, .. } => ledger_state
                 .dust
                 .generation
                 .generating_tree
@@ -1078,6 +1442,26 @@ impl LedgerState {
                     })
                     .transpose()
             }
+
+            Self::V10 { ledger_state, .. } => {
+                let address = ContractAddressV10::deserialize(&mut address.as_ref(), 0)
+                    .map_err(|error| Error::Deserialize("ContractAddressV10", error))?;
+
+                ledger_state
+                    .contract
+                    .lookup_sp(&address)
+                    .map(|mut contract_state| {
+                        contract_state.pin();
+                        let key = contract_state
+                            .as_typed_key()
+                            .tagged_serialize()
+                            .map(SerializedContractStateKey::from)
+                            .map_err(|error| Error::Serialize("ContractStateKeyV10", error))?;
+
+                        Ok((key, ContractState::V5(contract_state)))
+                    })
+                    .transpose()
+            }
         }
     }
 
@@ -1133,6 +1517,20 @@ impl LedgerState {
                     .tagged_serialize()
                     .map_err(|error| Error::Serialize("ZswapStateKeyV9", error))?
             }
+
+            Self::V10 { ledger_state, .. } => {
+                let mut contract_zswap_state = ZswapStateV10::new();
+                contract_zswap_state.coin_coms = ledger_state
+                    .zswap
+                    .filter_indices(contract_zswap_indices.get(address));
+
+                let mut contract_zswap_state = storage.alloc(contract_zswap_state);
+                contract_zswap_state.pin();
+                contract_zswap_state
+                    .as_typed_key()
+                    .tagged_serialize()
+                    .map_err(|error| Error::Serialize("ZswapStateKeyV10", error))?
+            }
         };
 
         Ok(key.into())
@@ -1165,6 +1563,12 @@ impl LedgerState {
                 .map(|(index, address)| Ok((index, address.serialize()?)))
                 .collect::<Result<Vec<_>, io::Error>>()
                 .map_err(|error| Error::Serialize("ContractAddressV9", error))?,
+            Self::V10 { ledger_state, .. } => ledger_state
+                .zswap
+                .owned_leaves(range)
+                .map(|(index, address)| Ok((index, address.serialize()?)))
+                .collect::<Result<Vec<_>, io::Error>>()
+                .map_err(|error| Error::Serialize("ContractAddressV10", error))?,
         };
 
         for (index, address) in owned_leaves {
@@ -1198,11 +1602,13 @@ impl LedgerState {
         let key = ContractStateArenaKey::deserialize(key)?;
 
         // The key variants are named after the dependency defining `ContractState`: V8 holds
-        // `midnight-onchain-runtime_v3`'s, V9 `midnight-onchain-runtime_v4`'s.
+        // `midnight-onchain-runtime_v3`'s, V9 `midnight-onchain-runtime_v4`'s and V10
+        // `midnight-onchain-runtime_v5`'s.
         Ok(matches!(
             (self, key),
             (Self::V8 { .. }, ContractStateArenaKey::V3(_))
                 | (Self::V9 { .. }, ContractStateArenaKey::V4(_))
+                | (Self::V10 { .. }, ContractStateArenaKey::V5(_))
         ))
     }
 
@@ -1244,6 +1650,18 @@ impl LedgerState {
                     .tagged_serialize()
                     .map_err(|error| Error::Serialize("ZswapStateV9", error))
             }
+
+            Self::V10 { ledger_state, .. } => {
+                let address = ContractAddressV10::deserialize(&mut address.as_ref(), 0)
+                    .map_err(|error| Error::Deserialize("ContractAddressV10", error))?;
+
+                let mut contract_zswap_state = ZswapStateV10::new();
+                contract_zswap_state.coin_coms = ledger_state.zswap.filter(&[address]);
+
+                contract_zswap_state
+                    .tagged_serialize()
+                    .map_err(|error| Error::Serialize("ZswapStateV10", error))
+            }
         }
     }
 
@@ -1263,6 +1681,14 @@ impl LedgerState {
             .tagged_serialize()
             .map_err(|error| Error::Serialize("MerkleTreeCollapsedUpdate", error)),
             Self::V9 { ledger_state, .. } => MerkleTreeCollapsedUpdateV9::new(
+                &ledger_state.zswap.coin_coms.rehash(),
+                start_index,
+                end_index,
+            )
+            .map_err(|error| Error::InvalidUpdate(error.into()))?
+            .tagged_serialize()
+            .map_err(|error| Error::Serialize("MerkleTreeCollapsedUpdate", error)),
+            Self::V10 { ledger_state, .. } => MerkleTreeCollapsedUpdateV10::new(
                 &ledger_state.zswap.coin_coms.rehash(),
                 start_index,
                 end_index,
@@ -1296,6 +1722,14 @@ impl LedgerState {
             .map_err(|error| Error::InvalidUpdate(error.into()))?
             .tagged_serialize()
             .map_err(|error| Error::Serialize("DustGenerationsMerkleTreeCollapsedUpdate", error)),
+            Self::V10 { ledger_state, .. } => MerkleTreeCollapsedUpdateV10::new(
+                &ledger_state.dust.generation.generating_tree.rehash(),
+                start_index,
+                end_index,
+            )
+            .map_err(|error| Error::InvalidUpdate(error.into()))?
+            .tagged_serialize()
+            .map_err(|error| Error::Serialize("DustGenerationsMerkleTreeCollapsedUpdate", error)),
         }
     }
 
@@ -1315,6 +1749,14 @@ impl LedgerState {
             .tagged_serialize()
             .map_err(|error| Error::Serialize("DustCommitmentsMerkleTreeCollapsedUpdate", error)),
             Self::V9 { ledger_state, .. } => MerkleTreeCollapsedUpdateV9::new(
+                &ledger_state.dust.utxo.commitments.rehash(),
+                start_index,
+                end_index,
+            )
+            .map_err(|error| Error::InvalidUpdate(error.into()))?
+            .tagged_serialize()
+            .map_err(|error| Error::Serialize("DustCommitmentsMerkleTreeCollapsedUpdate", error)),
+            Self::V10 { ledger_state, .. } => MerkleTreeCollapsedUpdateV10::new(
                 &ledger_state.dust.utxo.commitments.rehash(),
                 start_index,
                 end_index,
@@ -1402,6 +1844,42 @@ impl LedgerState {
 
                 Ok(LedgerParameters::V9(ledger_parameters))
             }
+
+            Self::V10 {
+                ledger_state,
+                block_fullness,
+            } => {
+                let timestamp = timestamp(block_timestamp);
+                let block_limits = ledger_state.parameters.limits.block_limits;
+                let normalized_fullness =
+                    clamp_and_normalize(block_fullness, &block_limits, "post_block_update");
+                let overall_fullness = FixedPoint::max(
+                    FixedPoint::max(
+                        FixedPoint::max(
+                            normalized_fullness.read_time,
+                            normalized_fullness.compute_time,
+                        ),
+                        normalized_fullness.block_usage,
+                    ),
+                    FixedPoint::max(
+                        normalized_fullness.bytes_written,
+                        normalized_fullness.bytes_churned,
+                    ),
+                );
+
+                let ledger_state = ledger_state
+                    .post_block_update(timestamp, normalized_fullness, overall_fullness)
+                    .map_err(|error| Error::BlockLimitExceeded(error.into()))?;
+
+                let ledger_parameters = ledger_state.parameters.deref().to_owned();
+
+                *self = Self::V10 {
+                    ledger_state,
+                    block_fullness: Default::default(),
+                };
+
+                Ok(LedgerParameters::V10(ledger_parameters))
+            }
         }
     }
 }
@@ -1411,6 +1889,7 @@ impl LedgerState {
 pub enum LedgerParameters {
     V8(LedgerParametersV8),
     V9(LedgerParametersV9),
+    V10(LedgerParametersV10),
 }
 
 impl LedgerParameters {
@@ -1424,6 +1903,9 @@ impl LedgerParameters {
             Self::V9(parameters) => parameters
                 .tagged_serialize()
                 .map_err(|error| Error::Serialize("SerializedLedgerParametersV9", error)),
+            Self::V10(parameters) => parameters
+                .tagged_serialize()
+                .map_err(|error| Error::Serialize("SerializedLedgerParametersV10", error)),
         }
     }
 }
@@ -1433,6 +1915,7 @@ impl LedgerParameters {
 pub enum ZswapMerkleTreeRoot {
     V8(MerkleTreeDigest),
     V9(MerkleTreeDigestV9),
+    V10(MerkleTreeDigestV10),
 }
 
 impl ZswapMerkleTreeRoot {
@@ -1453,6 +1936,11 @@ impl ZswapMerkleTreeRoot {
                     .map_err(|error| Error::Deserialize("MerkleTreeDigestV9", error))?;
                 Self::V9(digest)
             }
+            LedgerVersion::V10 => {
+                let digest = MerkleTreeDigestV10::deserialize(&mut zswap_state_root.as_ref(), 0)
+                    .map_err(|error| Error::Deserialize("MerkleTreeDigestV10", error))?;
+                Self::V10(digest)
+            }
         };
 
         Ok(zswap_state_root)
@@ -1468,6 +1956,9 @@ impl ZswapMerkleTreeRoot {
             Self::V9(digest) => digest
                 .serialize()
                 .map_err(|error| Error::Serialize("MerkleTreeDigestV9", error)),
+            Self::V10(digest) => digest
+                .serialize()
+                .map_err(|error| Error::Serialize("MerkleTreeDigestV10", error)),
         }
     }
 }
@@ -1967,6 +2458,76 @@ where
         .collect::<Result<_, _>>()
 }
 
+fn make_ledger_events_v10<D>(events: Vec<EventV10<D>>) -> Result<Vec<LedgerEvent>, Error>
+where
+    D: DB,
+{
+    events
+        .into_iter()
+        .map(|event| {
+            let raw = event
+                .tagged_serialize()
+                .map_err(|error| Error::Serialize("EventV10", error))?;
+            Ok::<_, Error>((event, raw))
+        })
+        .filter_map_ok(|(event, raw)| match event.content {
+            EventDetailsV10::ZswapInput { nullifier, .. } => Some(Ok(LedgerEvent::zswap_input(
+                raw,
+                nullifier.0.0.to_vec().into(),
+            ))),
+
+            EventDetailsV10::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(raw))),
+
+            EventDetailsV10::ContractDeploy { .. } => None,
+
+            EventDetailsV10::ContractLog {
+                address,
+                entry_point,
+                logged_item,
+            } => {
+                let attributes = make_contract_event_attributes_v10(&logged_item, entry_point);
+                Some(Ok(LedgerEvent::contract_event(
+                    raw,
+                    address.0.0.to_vec().into(),
+                    None,
+                    attributes,
+                )))
+            }
+
+            EventDetailsV10::ParamChange(..) => Some(Ok(LedgerEvent::param_change(raw))),
+
+            EventDetailsV10::DustInitialUtxo {
+                output,
+                generation,
+                generation_index,
+                ..
+            } => Some(make_dust_initial_utxo_v10(
+                output,
+                generation,
+                generation_index,
+                raw,
+            )),
+
+            EventDetailsV10::DustGenerationDtimeUpdate { update, .. } => {
+                Some(make_dust_generation_dtime_update_v10(update, raw))
+            }
+
+            EventDetailsV10::DustSpendProcessed {
+                nullifier,
+                commitment,
+                ..
+            } => Some(Ok(LedgerEvent::dust_spend_processed(
+                raw,
+                nullifier.0.0.to_bytes_le().to_vec().into(),
+                commitment.0.0.to_bytes_le().to_vec().into(),
+            ))),
+
+            other => Some(Err(Error::UnsupportedEventVariant(format!("{other:?}")))),
+        })
+        .flatten()
+        .collect::<Result<_, _>>()
+}
+
 /// Map a v9 `VersionedLogItem` to the corresponding `LedgerEventAttributes`
 /// variant based on its `LogEventType` and decode the per-event payload from
 /// `StateValue<D>`. The decoder follows the CoIP-442 + MIP-0002 spec exactly.
@@ -2238,6 +2799,278 @@ where
     }
 }
 
+/// Map a v9 `VersionedLogItemV10` to the corresponding `LedgerEventAttributes`
+/// variant based on its `LogEventType` and decode the per-event payload from
+/// `StateValueV10<D>`. The decoder follows the CoIP-442 + MIP-0002 spec exactly.
+///
+/// Wire format assumptions (verified against the onchain-vm
+/// `try_decode_event` path, Compact compiler `serialize<T, n>` circuit, and
+/// the `midnight-events.ss` per-event size table):
+/// - `VersionedLogItemV10.data` is `StateValueV10::Cell(AlignedValue)` with a single `ValueAtom`
+///   containing the flat concatenated bytes of the event struct.
+/// - `ValueAtom` strips trailing zeros; the decoder pads back to the expected size before slicing.
+/// - `Bytes<N>` = N raw bytes.
+/// - `Uint<128>` = 16 bytes, little-endian.
+/// - `Maybe<T>` = 1 tag byte (0=None, 1=Some) + sizeof(T) value bytes; value is zeroed in the wire
+///   when `is_some=false`.
+/// - `Either<A,B>` = 1 tag byte (0=Left/User, 1=Right/Contract) + sizeof(max(A,B)) value bytes.
+///
+/// If the wire shape diverges (non-Cell, wrong size, multi-atom, etc.), the
+/// decoder logs a warning and returns the variant with empty/default payload
+/// fields, so the event still flows through to the events surface without
+/// silent data corruption.
+fn make_contract_event_attributes_v10<D>(
+    item: &VersionedLogItemV10<D>,
+    entry_point: EntryPointBufV10,
+) -> LedgerEventAttributes
+where
+    D: DB,
+{
+    let version = item.version;
+    let entry_point: ByteVec = entry_point.0.into();
+    // Per-event minimum atom-bytes lengths after Compact's trailing-zero
+    // stripping. Set so that an emission whose only-trailing-zero stripping
+    // is the final value field still decodes correctly, while an emission
+    // with a missing (truncated) leading field falls back. Crucial for the
+    // UnshieldedSpend / UnshieldedReceive layouts: the spec size is 145
+    // bytes; min 129 (= 145 - 16, only the u128 amount fully stripped)
+    // rejects superseded shorter layouts (e.g. the pre-domainSep 113-byte
+    // emissions) cleanly.
+    match item.event_type {
+        LogEventTypeV10::ShieldedSpend => {
+            // nullifier is a 32-byte hash; require all 32 bytes.
+            let bytes =
+                extract_flat_bytes_v10(&item.data, SHIELDED_SPEND_SIZE, SHIELDED_SPEND_SIZE);
+            let nullifier = bytes
+                .and_then(|bytes| take_bytes(&bytes, 0, BYTES_32_SIZE))
+                .unwrap_or_default();
+            LedgerEventAttributes::ContractShieldedSpend {
+                version,
+                entry_point,
+                nullifier,
+            }
+        }
+        LogEventTypeV10::ShieldedReceive => {
+            // Canonical MIP-0002 (mips/mip-0002-public-contract-log-emission.md
+            // Appendix A on main): (commitment, ciphertext: Maybe<Bytes<512>>,
+            // contractAddress: Maybe<ContractAddress>). The CoIP-442 head agrees
+            // (commit e537fc9 "Reorder ShieldedReceive fields"). Compact issue-377
+            // currently emits the older (commitment, contractAddress, ciphertext)
+            // order; that's a Compact-side catch-up issue, not the indexer's.
+            //
+            // Trailing-zero stripping can strip the entire trailing
+            // contractAddress (33 bytes) + the ciphertext value bytes
+            // (up to 512), so min = 32 (commitment only).
+            let bytes = extract_flat_bytes_v10(&item.data, BYTES_32_SIZE, SHIELDED_RECEIVE_SIZE);
+            let commitment = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, 0, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let ciphertext = bytes
+                .as_deref()
+                .and_then(|b| take_maybe_bytes(b, BYTES_32_SIZE, 512));
+            let receiving_contract_address = bytes
+                .as_deref()
+                .and_then(|b| take_maybe_bytes(b, BYTES_32_SIZE + MAYBE_512_SIZE, BYTES_32_SIZE));
+            LedgerEventAttributes::ContractShieldedReceive {
+                version,
+                entry_point,
+                commitment,
+                ciphertext,
+                receiving_contract_address,
+            }
+        }
+        LogEventTypeV10::ShieldedMint => {
+            // (commitment 32, domain_sep 32, amount Maybe<Uint128> 17).
+            // Min = 32+32 (commitment+domain_sep) since amount Maybe can be
+            // fully stripped (tag byte 0 + 16 zero bytes = 17 strippable).
+            let bytes = extract_flat_bytes_v10(&item.data, 2 * BYTES_32_SIZE, SHIELDED_MINT_SIZE);
+            let commitment = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, 0, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let domain_sep = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, BYTES_32_SIZE, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let amount = bytes
+                .as_deref()
+                .and_then(|b| take_maybe_uint_128_le(b, 2 * BYTES_32_SIZE));
+            LedgerEventAttributes::ContractShieldedMint {
+                version,
+                entry_point,
+                commitment,
+                domain_sep,
+                amount,
+            }
+        }
+        LogEventTypeV10::ShieldedBurn => {
+            // (nullifier 32, amount Maybe<Uint128> 17). Min = 32.
+            let bytes = extract_flat_bytes_v10(&item.data, BYTES_32_SIZE, SHIELDED_BURN_SIZE);
+            let nullifier = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, 0, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let amount = bytes
+                .as_deref()
+                .and_then(|b| take_maybe_uint_128_le(b, BYTES_32_SIZE));
+            LedgerEventAttributes::ContractShieldedBurn {
+                version,
+                entry_point,
+                nullifier,
+                amount,
+            }
+        }
+        LogEventTypeV10::UnshieldedSpend => {
+            // (sender Either 65, domain_sep 32, token_type 32, amount u128 16). 145 bytes.
+            // Min = 129 (= 145 - 16, only the amount u128 fully stripped to zero).
+            let bytes = extract_flat_bytes_v10(
+                &item.data,
+                UNSHIELDED_SPEND_SIZE - UINT_128_SIZE,
+                UNSHIELDED_SPEND_SIZE,
+            );
+            let sender = bytes
+                .as_deref()
+                .and_then(|b| take_either_address(b, 0))
+                .unwrap_or_else(|| AddressOrContract::User(ByteVec::default()));
+            let domain_sep = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, EITHER_SIZE, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let token_type = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, EITHER_SIZE + BYTES_32_SIZE, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let amount = bytes
+                .as_deref()
+                .and_then(|b| take_uint_128_le(b, EITHER_SIZE + 2 * BYTES_32_SIZE))
+                .unwrap_or_else(|| "0".to_string());
+            LedgerEventAttributes::ContractUnshieldedSpend {
+                version,
+                entry_point,
+                sender,
+                domain_sep,
+                token_type,
+                amount,
+            }
+        }
+        LogEventTypeV10::UnshieldedReceive => {
+            // Same shape and min as UnshieldedSpend (recipient instead of sender).
+            let bytes = extract_flat_bytes_v10(
+                &item.data,
+                UNSHIELDED_RECEIVE_SIZE - UINT_128_SIZE,
+                UNSHIELDED_RECEIVE_SIZE,
+            );
+            let recipient = bytes
+                .as_deref()
+                .and_then(|b| take_either_address(b, 0))
+                .unwrap_or_else(|| AddressOrContract::User(ByteVec::default()));
+            let domain_sep = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, EITHER_SIZE, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let token_type = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, EITHER_SIZE + BYTES_32_SIZE, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let amount = bytes
+                .as_deref()
+                .and_then(|b| take_uint_128_le(b, EITHER_SIZE + 2 * BYTES_32_SIZE))
+                .unwrap_or_else(|| "0".to_string());
+            LedgerEventAttributes::ContractUnshieldedReceive {
+                version,
+                entry_point,
+                recipient,
+                domain_sep,
+                token_type,
+                amount,
+            }
+        }
+        LogEventTypeV10::UnshieldedMint => {
+            // (domain_sep 32, token_type 32, amount u128 16). 80 bytes.
+            // Min = 64 (amount fully stripped to zero).
+            let bytes = extract_flat_bytes_v10(
+                &item.data,
+                UNSHIELDED_MINT_SIZE - UINT_128_SIZE,
+                UNSHIELDED_MINT_SIZE,
+            );
+            let domain_sep = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, 0, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let token_type = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, BYTES_32_SIZE, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let amount = bytes
+                .as_deref()
+                .and_then(|b| take_uint_128_le(b, 2 * BYTES_32_SIZE))
+                .unwrap_or_else(|| "0".to_string());
+            LedgerEventAttributes::ContractUnshieldedMint {
+                version,
+                entry_point,
+                domain_sep,
+                token_type,
+                amount,
+            }
+        }
+        LogEventTypeV10::UnshieldedBurn => {
+            // (sender Either 65, token_type 32, amount u128 16). 113 bytes.
+            // Min = 97 (amount fully stripped to zero).
+            let bytes = extract_flat_bytes_v10(
+                &item.data,
+                UNSHIELDED_BURN_SIZE - UINT_128_SIZE,
+                UNSHIELDED_BURN_SIZE,
+            );
+            let sender = bytes
+                .as_deref()
+                .and_then(|b| take_either_address(b, 0))
+                .unwrap_or_else(|| AddressOrContract::User(ByteVec::default()));
+            let token_type = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, EITHER_SIZE, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let amount = bytes
+                .as_deref()
+                .and_then(|b| take_uint_128_le(b, EITHER_SIZE + BYTES_32_SIZE))
+                .unwrap_or_else(|| "0".to_string());
+            LedgerEventAttributes::ContractUnshieldedBurn {
+                version,
+                entry_point,
+                sender,
+                token_type,
+                amount,
+            }
+        }
+        LogEventTypeV10::Paused => LedgerEventAttributes::ContractPaused {
+            version,
+            entry_point,
+        },
+        LogEventTypeV10::Unpaused => LedgerEventAttributes::ContractUnpaused {
+            version,
+            entry_point,
+        },
+        LogEventTypeV10::Misc => {
+            // (name 32, payload 256). Min = 32 (payload all-zero strippable).
+            let bytes = extract_flat_bytes_v10(&item.data, BYTES_32_SIZE, MISC_SIZE);
+            let name = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, 0, BYTES_32_SIZE))
+                .unwrap_or_default();
+            let payload = bytes
+                .as_deref()
+                .and_then(|b| take_bytes(b, BYTES_32_SIZE, 256))
+                .unwrap_or_default();
+            LedgerEventAttributes::ContractMisc {
+                version,
+                entry_point,
+                name,
+                payload,
+            }
+        }
+    }
+}
+
 /// Extract a `Vec<u8>` of exactly `max` bytes from a `StateValue::Cell`,
 /// padding with trailing zeros if Compact stripped them on the wire. Returns
 /// `None` on any structural mismatch:
@@ -2261,6 +3094,52 @@ where
         other => {
             let got = std::mem::discriminant(other);
             warn!(got:?; "contract log data: expected StateValue::Cell");
+            return None;
+        }
+    };
+    let atoms = aligned.value.0.len();
+    if atoms != 1 {
+        warn!(atoms; "contract log data: expected single ValueAtom");
+        return None;
+    }
+    let atom_bytes = &aligned.value.0[0].0;
+    let atom_len = atom_bytes.len();
+    if atom_len > max {
+        warn!(atom_len, max; "contract log data: atom length exceeds expected max");
+        return None;
+    }
+    if atom_len < min {
+        warn!(atom_len, min; "contract log data: atom length below expected min, likely wrong event-struct layout");
+        return None;
+    }
+    let mut buf = vec![0u8; max];
+    buf[..atom_len].copy_from_slice(atom_bytes);
+    Some(buf)
+}
+
+/// Extract a `Vec<u8>` of exactly `max` bytes from a `StateValueV10::Cell`,
+/// padding with trailing zeros if Compact stripped them on the wire. Returns
+/// `None` on any structural mismatch:
+/// - non-Cell `StateValueV10`
+/// - multi-atom `AlignedValue` (Compact's `serialize<T, n>` produces a single atom for the flat
+///   byte payload)
+/// - atom longer than `max` (oversize — wrong event type or unexpected layout)
+/// - atom shorter than `min` (undersize — likely a different event-struct layout, e.g. a
+///   superseded pre-domainSep UnshieldedSpend/Receive emission shorter than the spec's 145-byte
+///   layout)
+///
+/// `min` is the per-event minimum atom-byte length after maximum trailing-zero
+/// stripping of the last variable-width field. `max` is the canonical full
+/// size per CoIP-442 + MIP-0002.
+fn extract_flat_bytes_v10<D>(data: &StateValueV10<D>, min: usize, max: usize) -> Option<Vec<u8>>
+where
+    D: DB,
+{
+    let aligned = match data {
+        StateValueV10::Cell(sp) => sp,
+        other => {
+            let got = std::mem::discriminant(other);
+            warn!(got:?; "contract log data: expected StateValueV10::Cell");
             return None;
         }
     };
@@ -2377,6 +3256,49 @@ fn make_dust_initial_utxo_v9(
     ))
 }
 
+fn make_dust_initial_utxo_v10(
+    output: QualifiedDustOutputV10,
+    generation: DustGenerationInfoV10,
+    generation_index: u64,
+    raw: ByteVec,
+) -> Result<LedgerEvent, Error> {
+    let owner = output
+        .owner
+        .serialize()
+        .map_err(|error| Error::Serialize("DustPublicKeyV10", error))?;
+
+    let qualified_output = dust::QualifiedDustOutput {
+        initial_value: output.initial_value,
+        owner,
+        nonce: output.nonce.0.to_bytes_le().into(),
+        seq: output.seq,
+        ctime: output.ctime.to_secs(),
+        backing_night: output.backing_night.0.0.into(),
+        mt_index: output.mt_index,
+    };
+
+    let owner = generation
+        .owner
+        .serialize()
+        .map_err(|error| Error::Serialize("DustPublicKeyV10", error))?;
+
+    let generation_info = dust::DustGenerationInfo {
+        night_utxo_hash: output.backing_night.0.0.into(),
+        value: generation.value,
+        owner,
+        nonce: generation.nonce.0.0.into(),
+        ctime: output.ctime.to_secs(),
+        dtime: generation.dtime.to_secs(),
+    };
+
+    Ok(LedgerEvent::dust_initial_utxo(
+        raw,
+        qualified_output,
+        generation_info,
+        generation_index,
+    ))
+}
+
 fn make_dust_generation_dtime_update_v9(
     update: TreeInsertionPathV9<DustGenerationInfoV9>,
     raw: ByteVec,
@@ -2413,6 +3335,51 @@ fn make_dust_generation_dtime_update_v9(
     let tree_insertion_path = update
         .tagged_serialize()
         .map_err(|error| Error::Serialize("TreeInsertionPath<DustGenerationInfoV9>", error))?;
+
+    Ok(LedgerEvent::dust_generation_dtime_update(
+        raw,
+        generation_info,
+        mt_index,
+        tree_insertion_path,
+    ))
+}
+
+fn make_dust_generation_dtime_update_v10(
+    update: TreeInsertionPathV10<DustGenerationInfoV10>,
+    raw: ByteVec,
+) -> Result<LedgerEvent, Error> {
+    let generation = &update.leaf.1;
+
+    let owner = generation
+        .owner
+        .serialize()
+        .map_err(|error| Error::Serialize("DustPublicKeyV10", error))?;
+
+    let generation_info = dust::DustGenerationInfo {
+        night_utxo_hash: generation.nonce.0.0.into(),
+        value: generation.value,
+        owner,
+        nonce: generation.nonce.0.0.into(),
+        ctime: 0, // DustGenerationInfo from ledger doesn't have ctime, only dtime
+        dtime: generation.dtime.to_secs(),
+    };
+
+    let mt_index = update
+        .path
+        .iter()
+        .rev()
+        .enumerate()
+        .fold(0u64, |mt_index, (depth, entry)| {
+            if !entry.goes_left {
+                mt_index | (1u64 << depth)
+            } else {
+                mt_index
+            }
+        });
+
+    let tree_insertion_path = update
+        .tagged_serialize()
+        .map_err(|error| Error::Serialize("TreeInsertionPath<DustGenerationInfoV10>", error))?;
 
     Ok(LedgerEvent::dust_generation_dtime_update(
         raw,
@@ -2526,6 +3493,110 @@ where
     }
 }
 
+fn make_unshielded_utxos_for_regular_transaction_v10<D>(
+    transaction: TransactionV10<D>,
+    transaction_result: &TransactionResult,
+    ledger_state: &LedgerStateV10<D>,
+) -> (Vec<UnshieldedUtxo>, Vec<UnshieldedUtxo>)
+where
+    D: DB,
+{
+    // Skip UTXO creation entirely for failed transactions, because no state changes occurred on the
+    // ledger.
+    if matches!(transaction_result, TransactionResult::Failure) {
+        return (vec![], vec![]);
+    }
+
+    match transaction {
+        TransactionV10::Standard(transaction) => {
+            let successful_segments = match &transaction_result {
+                TransactionResult::Success => transaction.segments().into_iter().collect(),
+
+                TransactionResult::PartialSuccess(segments) => segments
+                    .iter()
+                    .filter_map(|(id, success)| success.then_some(id))
+                    .copied()
+                    .collect(),
+
+                TransactionResult::Failure => HashSet::new(),
+            };
+
+            let mut outputs = vec![];
+            let mut inputs = vec![];
+
+            for segment in transaction.segments() {
+                // Guaranteed phase.
+                if segment == 0 {
+                    for intent in transaction.intents.values() {
+                        extend_unshielded_utxos_v10(
+                            &mut outputs,
+                            &mut inputs,
+                            segment,
+                            &intent,
+                            true,
+                            ledger_state,
+                        );
+                    }
+
+                // Fallible phase.
+                } else if let Some(intent) = transaction.intents.get(&segment)
+                    && successful_segments.contains(&segment)
+                {
+                    extend_unshielded_utxos_v10(
+                        &mut outputs,
+                        &mut inputs,
+                        segment,
+                        &intent,
+                        false,
+                        ledger_state,
+                    );
+                }
+            }
+
+            (outputs, inputs)
+        }
+
+        // ClaimRewards creates a single unshielded UTXO for the claimed amount.
+        TransactionV10::ClaimRewards(claim) => {
+            let owner = UserAddressV10::from(claim.owner);
+            let ledger_intent_hash = {
+                // ClaimRewards don't have intents, but UTXOs need an intent hash. We compute this
+                // hash the same way that the ledger does internally.
+                let output = OutputInstructionUnshieldedV10 {
+                    amount: claim.value,
+                    target_address: owner,
+                    nonce: claim.nonce,
+                };
+                output.mk_intent_hash(NIGHT_V10)
+            };
+            let intent_hash = ledger_intent_hash.0.0.into();
+            let initial_nonce = make_initial_nonce_v10(OUTPUT_INDEX_ZERO, intent_hash);
+            let registered_for_dust_generation =
+                registered_for_dust_generation_v10(OUTPUT_INDEX_ZERO, intent_hash, ledger_state);
+            let utxo = UtxoV10 {
+                value: claim.value,
+                owner,
+                type_: UnshieldedTokenTypeV10::default(),
+                intent_hash: ledger_intent_hash,
+                output_no: OUTPUT_INDEX_ZERO,
+            };
+
+            let utxo = UnshieldedUtxo {
+                owner: owner.0.0.into(),
+                token_type: TokenType::default(), // Native token (all zeros).
+                value: claim.value,
+                intent_hash,
+                output_index: OUTPUT_INDEX_ZERO,
+                ctime: ctime_v10(&utxo, ledger_state),
+                initial_nonce,
+                registered_for_dust_generation,
+            };
+
+            (vec![utxo], vec![]) // Creates one UTXO, spends none.
+        }
+    }
+}
+
 fn make_unshielded_utxos_for_system_transaction_v9<D>(
     transaction: SystemTransactionV9,
     ledger_state: &LedgerStateV9<D>,
@@ -2561,6 +3632,51 @@ where
                     intent_hash,
                     output_index: index as u32,
                     ctime: ctime_v9(&utxo, ledger_state),
+                    initial_nonce,
+                    registered_for_dust_generation,
+                }
+            })
+            .collect(),
+
+        _ => vec![], // Other system transaction types don't create unshielded UTXOs.
+    }
+}
+
+fn make_unshielded_utxos_for_system_transaction_v10<D>(
+    transaction: SystemTransactionV10,
+    ledger_state: &LedgerStateV10<D>,
+) -> Vec<UnshieldedUtxo>
+where
+    D: DB,
+{
+    match transaction {
+        SystemTransactionV10::PayFromTreasuryUnshielded {
+            outputs,
+            token_type,
+        } => outputs
+            .iter()
+            .enumerate()
+            .map(|(index, output)| {
+                let ledger_intent_hash = output.clone().mk_intent_hash(token_type);
+                let intent_hash = ledger_intent_hash.0.0.into();
+                let initial_nonce = make_initial_nonce_v10(index as u32, intent_hash);
+                let registered_for_dust_generation =
+                    registered_for_dust_generation_v10(index as u32, intent_hash, ledger_state);
+                let utxo = UtxoV10 {
+                    value: output.amount,
+                    owner: output.target_address,
+                    type_: token_type,
+                    intent_hash: ledger_intent_hash,
+                    output_no: index as u32,
+                };
+
+                UnshieldedUtxo {
+                    owner: output.target_address.0.0.into(),
+                    token_type: token_type.0.0.into(),
+                    value: output.amount,
+                    intent_hash,
+                    output_index: index as u32,
+                    ctime: ctime_v10(&utxo, ledger_state),
                     initial_nonce,
                     registered_for_dust_generation,
                 }
@@ -2653,9 +3769,97 @@ fn extend_unshielded_utxos_v9<D>(
     inputs.extend(intent_inputs);
 }
 
+fn extend_unshielded_utxos_v10<D>(
+    outputs: &mut Vec<UnshieldedUtxo>,
+    inputs: &mut Vec<UnshieldedUtxo>,
+    segment_id: u16,
+    intent: &IntentV10<D>,
+    guaranteed: bool,
+    ledger_state: &LedgerStateV10<D>,
+) where
+    D: DB,
+{
+    let ledger_intent_hash = intent
+        .erase_proofs()
+        .erase_signatures()
+        .intent_hash(segment_id);
+    let intent_hash = ledger_intent_hash.0.0.into();
+
+    let intent_outputs = if guaranteed {
+        intent.guaranteed_outputs()
+    } else {
+        intent.fallible_outputs()
+    };
+    let intent_outputs = intent_outputs
+        .into_iter()
+        .enumerate()
+        .map(|(output_index, output)| {
+            let output_index = output_index as u32;
+            let initial_nonce = make_initial_nonce_v10(output_index, intent_hash);
+            let registered_for_dust_generation =
+                registered_for_dust_generation_v10(output_index, intent_hash, ledger_state);
+            let utxo = UtxoV10 {
+                value: output.value,
+                owner: output.owner,
+                type_: output.type_,
+                intent_hash: ledger_intent_hash,
+                output_no: output_index,
+            };
+
+            UnshieldedUtxo {
+                owner: output.owner.0.0.into(),
+                token_type: output.type_.0.0.into(),
+                value: output.value,
+                intent_hash,
+                output_index,
+                ctime: ctime_v10(&utxo, ledger_state),
+                initial_nonce,
+                registered_for_dust_generation,
+            }
+        });
+    outputs.extend(intent_outputs);
+
+    let intent_inputs = if guaranteed {
+        intent.guaranteed_inputs()
+    } else {
+        intent.fallible_inputs()
+    };
+    let intent_inputs = intent_inputs.into_iter().map(|spend| {
+        let intent_hash = spend.intent_hash.0.0.into();
+        let initial_nonce = make_initial_nonce_v10(spend.output_no, intent_hash);
+        let registered_for_dust_generation =
+            registered_for_dust_generation_v10(spend.output_no, intent_hash, ledger_state);
+        let utxo = UtxoV10 {
+            value: spend.value,
+            owner: UserAddressV10::from(spend.owner.clone()),
+            type_: spend.type_,
+            intent_hash: spend.intent_hash,
+            output_no: spend.output_no,
+        };
+
+        UnshieldedUtxo {
+            owner: UserAddressV10::from(spend.owner).0.0.into(),
+            token_type: spend.type_.0.0.into(),
+            value: spend.value,
+            intent_hash,
+            output_index: spend.output_no,
+            ctime: ctime_v10(&utxo, ledger_state),
+            initial_nonce,
+            registered_for_dust_generation,
+        }
+    });
+    inputs.extend(intent_inputs);
+}
+
 fn make_initial_nonce_v9(output_index: u32, intent_hash: IntentHash) -> Nonce {
     let intent_hash = HashOutput(intent_hash.0);
     let initial_nonce = InitialNonceV9(persistent_commit(&output_index, intent_hash));
+    ByteArray(initial_nonce.0.0)
+}
+
+fn make_initial_nonce_v10(output_index: u32, intent_hash: IntentHash) -> Nonce {
+    let intent_hash = HashOutput(intent_hash.0);
+    let initial_nonce = InitialNonceV10(persistent_commit(&output_index, intent_hash));
     ByteArray(initial_nonce.0.0)
 }
 
@@ -2676,7 +3880,35 @@ where
         .contains_key(&initial_nonce)
 }
 
+fn registered_for_dust_generation_v10<D>(
+    output_index: u32,
+    intent_hash: IntentHash,
+    ledger_state: &LedgerStateV10<D>,
+) -> bool
+where
+    D: DB,
+{
+    let intent_hash = HashOutput(intent_hash.0);
+    let initial_nonce = InitialNonceV10(persistent_commit(&output_index, intent_hash));
+    ledger_state
+        .dust
+        .generation
+        .night_indices
+        .contains_key(&initial_nonce)
+}
+
 fn ctime_v9<D>(utxo: &UtxoV9, ledger_state: &LedgerStateV9<D>) -> Option<u64>
+where
+    D: DB,
+{
+    ledger_state
+        .utxo
+        .utxos
+        .get(utxo)
+        .map(|meta| meta.ctime.to_secs())
+}
+
+fn ctime_v10<D>(utxo: &UtxoV10, ledger_state: &LedgerStateV10<D>) -> Option<u64>
 where
     D: DB,
 {
@@ -3085,7 +4317,7 @@ pub(super) mod tests {
                 zswap.first_free = LEAVES;
                 ledger_state.zswap = Sp::new(zswap);
             }
-            LedgerState::V9 { .. } => unreachable!("constructed as V8"),
+            LedgerState::V9 { .. } | LedgerState::V10 { .. } => unreachable!("constructed as V8"),
         }
 
         let (state, key) = state.persist()?;
@@ -3095,7 +4327,9 @@ pub(super) mod tests {
 
         let served = match reloaded.zswap_merkle_tree_root() {
             super::ZswapMerkleTreeRoot::V8(root) => root,
-            super::ZswapMerkleTreeRoot::V9(_) => panic!("expected a V8 zswap root"),
+            super::ZswapMerkleTreeRoot::V9(_) | super::ZswapMerkleTreeRoot::V10(_) => {
+                panic!("expected a V8 zswap root")
+            }
         };
 
         let update_bytes = reloaded.make_zswap_collapsed_update(0, LEAVES - 1)?;
@@ -3106,7 +4340,7 @@ pub(super) mod tests {
             .expect("ledger state can be constructed");
         let blank_coin_coms = match &blank {
             LedgerState::V8 { ledger_state, .. } => ledger_state.zswap.coin_coms.clone(),
-            LedgerState::V9 { .. } => unreachable!("constructed as V8"),
+            LedgerState::V9 { .. } | LedgerState::V10 { .. } => unreachable!("constructed as V8"),
         };
         let reconstructed = blank_coin_coms
             .apply_collapsed_update(&update)
@@ -3175,12 +4409,14 @@ pub(super) mod tests {
                 zswap.first_free = leaves.end;
                 ledger_state.zswap = Sp::new(zswap);
             }
-            LedgerState::V9 { .. } => unreachable!("constructed as V8"),
+            LedgerState::V9 { .. } | LedgerState::V10 { .. } => unreachable!("constructed as V8"),
         };
 
         let v8_zswap_root = |state: &LedgerState| match state.zswap_merkle_tree_root() {
             super::ZswapMerkleTreeRoot::V8(root) => root,
-            super::ZswapMerkleTreeRoot::V9(_) => panic!("expected a V8 zswap root"),
+            super::ZswapMerkleTreeRoot::V9(_) | super::ZswapMerkleTreeRoot::V10(_) => {
+                panic!("expected a V8 zswap root")
+            }
         };
 
         // Pre-populate the tree, persist, and reload via the lazy `get_lazy` path.
@@ -3221,7 +4457,7 @@ pub(super) mod tests {
             .expect("ledger state can be constructed");
         let blank_coin_coms = match &blank {
             LedgerState::V8 { ledger_state, .. } => ledger_state.zswap.coin_coms.clone(),
-            LedgerState::V9 { .. } => unreachable!("constructed as V8"),
+            LedgerState::V9 { .. } | LedgerState::V10 { .. } => unreachable!("constructed as V8"),
         };
 
         let after_first = blank_coin_coms
@@ -3277,7 +4513,7 @@ pub(super) mod tests {
                 );
                 ledger_state.contract = ledger_state.contract.insert(address, contract_state);
             }
-            LedgerState::V9 { .. } => unreachable!("constructed as V8"),
+            LedgerState::V9 { .. } | LedgerState::V10 { .. } => unreachable!("constructed as V8"),
         }
         let (v8_key, _) = state
             .contract_state(&serialized_address)?
@@ -3385,7 +4621,7 @@ pub(super) mod tests {
                 );
                 ledger_state.contract = ledger_state.contract.insert(address, contract_state);
             }
-            LedgerState::V9 { .. } => unreachable!("constructed as V8"),
+            LedgerState::V9 { .. } | LedgerState::V10 { .. } => unreachable!("constructed as V8"),
         }
 
         let (key, captured) = state
@@ -3502,7 +4738,7 @@ pub(super) mod tests {
                 zswap.first_free = LEAVES;
                 ledger_state.zswap = Sp::new(zswap);
             }
-            LedgerState::V9 { .. } => unreachable!("constructed as V8"),
+            LedgerState::V9 { .. } | LedgerState::V10 { .. } => unreachable!("constructed as V8"),
         }
 
         let expected = state.extract_contract_zswap_state(&serialized_address)?;
@@ -3532,7 +4768,7 @@ pub(super) mod tests {
     }
 
     /// The node's `pallet_midnight::StateKey` at block 0 of an undeployed chain, read from node
-    /// 0.22.0 (ledger 8) and node 2.1.0-rc.4 (ledger 9), is reproduced from the genesis ledger state
+    /// 0.22.0 (ledger 8), node 2.1.0-rc.4 (ledger 9) and node 3.0.0-alpha.1 (ledger 10), is reproduced from the genesis ledger state
     /// from system properties. This pins the mirrored node ledger wrapper byte for byte.
     ///
     /// Each vector has its own versioned genesis fixture, independent of `tests/genesis_state.raw`
@@ -3547,10 +4783,11 @@ pub(super) mod tests {
             match ledger_version {
                 LedgerVersion::V8 => 0,
                 LedgerVersion::V9 => 1,
+                LedgerVersion::V10 => 2,
             }
         }
         const LEDGER_VERSIONS: [LedgerVersion; position(LedgerVersion::LATEST) + 1] =
-            [LedgerVersion::V8, LedgerVersion::V9];
+            [LedgerVersion::V8, LedgerVersion::V9, LedgerVersion::V10];
         assert!(
             LEDGER_VERSIONS
                 .iter()
@@ -3569,6 +4806,10 @@ pub(super) mod tests {
                 LedgerVersion::V9 => (
                     "v9_genesis_undeployed_2_1_0_rc_4.raw",
                     "6d69646e696768743a73746f726167652d6b6579286c65646765722d73746174655b7631385d293a0067100cb9fcfc392a863e7b22751c6baf4602e96deef27c4e5339205586ab44c3",
+                ),
+                LedgerVersion::V10 => (
+                    "v10_genesis_undeployed_3_0_0_alpha_1.raw",
+                    "6d69646e696768743a73746f726167652d6b6579286c65646765722d73746174655b7631395d293a00eb6bb79394e369e8575fa08e641c1357ada6bd8aed1d5085d70ffeddfc5ff565",
                 ),
             };
 
@@ -3688,6 +4929,12 @@ pub(super) mod tests {
         V9,
         midnight_coin_structure_v3::contract::ContractAddress,
         midnight_transient_crypto_v3::curve::Fr
+    );
+    contract_zswap_indices_match_filter!(
+        contract_zswap_indices_match_filter_v10,
+        V10,
+        midnight_coin_structure_v4::contract::ContractAddress,
+        midnight_transient_crypto_v4::curve::Fr
     );
 
     pub(in crate::domain::ledger) async fn init_ledger_db() -> Result<tempfile::TempDir, BoxError> {
@@ -4725,6 +5972,7 @@ mod well_formed_timestamp_tests {
     };
     use midnight_ledger_v8::structure::INITIAL_PARAMETERS as INITIAL_PARAMETERS_V8;
     use midnight_ledger_v9::structure::INITIAL_PARAMETERS as INITIAL_PARAMETERS_V9;
+    use midnight_ledger_v10::structure::INITIAL_PARAMETERS as INITIAL_PARAMETERS_V10;
 
     // Intent TTL, in seconds after `NOW`, of transactions whose window the intent TTL bounds
     // from above. It must lie in `[2, global_ttl - 1]` and be at most `dust_grace_period`: the
@@ -4925,6 +6173,10 @@ mod well_formed_timestamp_tests {
                 INITIAL_PARAMETERS_V9.global_ttl,
                 INITIAL_PARAMETERS_V9.dust.dust_grace_period,
             ),
+            LedgerVersion::V10 => (
+                INITIAL_PARAMETERS_V10.global_ttl,
+                INITIAL_PARAMETERS_V10.dust.dust_grace_period,
+            ),
         };
 
         Ok((
@@ -5015,7 +6267,7 @@ mod reload_tests {
     async fn reload_keeps_the_state() -> anyhow::Result<()> {
         let _ledger_db = init_ledger_db().await.map_err(|error| anyhow!(error))?;
 
-        for ledger_version in [LedgerVersion::V8, LedgerVersion::V9] {
+        for ledger_version in [LedgerVersion::V8, LedgerVersion::V9, LedgerVersion::V10] {
             let held = index_blocks(ledger_version, false).await?;
             let reloaded = index_blocks(ledger_version, true).await?;
             assert_eq!(held, reloaded, "{ledger_version:?}");
@@ -5030,7 +6282,7 @@ mod reload_tests {
     async fn reload_releases_materialised_nodes() -> anyhow::Result<()> {
         let _ledger_db = init_ledger_db().await.map_err(|error| anyhow!(error))?;
 
-        for ledger_version in [LedgerVersion::V8, LedgerVersion::V9] {
+        for ledger_version in [LedgerVersion::V8, LedgerVersion::V9, LedgerVersion::V10] {
             let mut ledger_state = devnet_genesis(ledger_version)?;
             let genesis = default_storage::<LedgerDb>().arena.size();
             let mut key = SerializedLedgerStateKey::default();
@@ -5058,11 +6310,12 @@ mod reload_tests {
     async fn reload_mid_block_fails() -> anyhow::Result<()> {
         let _ledger_db = init_ledger_db().await.map_err(|error| anyhow!(error))?;
 
-        for ledger_version in [LedgerVersion::V8, LedgerVersion::V9] {
+        for ledger_version in [LedgerVersion::V8, LedgerVersion::V9, LedgerVersion::V10] {
             let mut ledger_state = devnet_genesis(ledger_version)?;
             let block_fullness = match &mut ledger_state {
                 LedgerState::V8 { block_fullness, .. } => block_fullness,
                 LedgerState::V9 { block_fullness, .. } => block_fullness,
+                LedgerState::V10 { block_fullness, .. } => block_fullness,
             };
             *block_fullness = SyntheticCost {
                 block_usage: 1,

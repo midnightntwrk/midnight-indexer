@@ -13,11 +13,14 @@
 
 use midnight_coin_structure_v2::contract::ContractAddress as ContractAddressV8;
 use midnight_coin_structure_v3::contract::ContractAddress as ContractAddressV9;
+use midnight_coin_structure_v4::contract::ContractAddress as ContractAddressV10;
 use midnight_storage_core_v1::{arena::Sp, db::DB};
 use midnight_transient_crypto_v2::merkle_tree::MerkleTree as MerkleTreeV8;
 use midnight_transient_crypto_v3::merkle_tree::MerkleTree as MerkleTreeV9;
+use midnight_transient_crypto_v4::merkle_tree::MerkleTree as MerkleTreeV10;
 use midnight_zswap_v8::ledger::State as ZswapStateV8;
 use midnight_zswap_v9::ledger::State as ZswapStateV9;
+use midnight_zswap_v10::ledger::State as ZswapStateV10;
 use std::ops::Range;
 
 /// Zswap state operations for contract entries that read only the commitment tree leaves they need,
@@ -63,6 +66,27 @@ impl<D: DB> ZswapStateExt for ZswapStateV8<D> {
 impl<D: DB> ZswapStateExt for ZswapStateV9<D> {
     type Address = ContractAddressV9;
     type CommitmentTree = MerkleTreeV9<Option<Sp<ContractAddressV9, D>>, D>;
+
+    fn owned_leaves(&self, range: Range<u64>) -> impl Iterator<Item = (u64, &Self::Address)> {
+        range.filter_map(|index| match self.coin_coms.index(index) {
+            Some((_, Some(address))) => Some((index, &**address)),
+            _ => None,
+        })
+    }
+
+    fn filter_indices(&self, retained: &[u64]) -> Self::CommitmentTree {
+        collapse_except(
+            &self.coin_coms,
+            retained,
+            self.first_free,
+            |tree, start, end| tree.collapse(start, end),
+        )
+    }
+}
+
+impl<D: DB> ZswapStateExt for ZswapStateV10<D> {
+    type Address = ContractAddressV10;
+    type CommitmentTree = MerkleTreeV10<Option<Sp<ContractAddressV10, D>>, D>;
 
     fn owned_leaves(&self, range: Range<u64>) -> impl Iterator<Item = (u64, &Self::Address)> {
         range.filter_map(|index| match self.coin_coms.index(index) {
@@ -200,5 +224,11 @@ mod tests {
         ZswapStateV9,
         ContractAddressV9,
         midnight_transient_crypto_v3::curve::Fr
+    );
+    zswap_state_tests!(
+        v10,
+        ZswapStateV10,
+        ContractAddressV10,
+        midnight_transient_crypto_v4::curve::Fr
     );
 }
