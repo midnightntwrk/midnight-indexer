@@ -5,13 +5,14 @@ members = [
     "chain-indexer",
     "wallet-indexer",
     "indexer-api",
-    "indexer-standalone",
+    "midnight-indexer",
     "indexer-tests",
     "spo-indexer",
 ]
 
 [workspace.package]
 version       = "4.5.0-alpha.0"
+description   = "Reference implementation of a Midnight indexer; not hardened, public-facing infrastructure."
 edition       = "2024"
 license       = "Apache-2.0"
 readme        = "README.md"

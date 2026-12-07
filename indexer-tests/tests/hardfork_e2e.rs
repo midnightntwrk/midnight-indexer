@@ -15,7 +15,7 @@
 //!
 //! Boots the ledger-9 migration node on a *ledger-8* chain-spec (so the chain
 //! starts below `spec_version` 2_000_000 but the migration host functions are
-//! present), attaches `indexer-standalone`, drives the governance runtime
+//! present), attaches `midnight-indexer`, drives the governance runtime
 //! upgrade, and checks that the indexer crosses the boundary in lock-step with
 //! the node.
 //!
@@ -56,10 +56,10 @@
 //!   (`FROM_TOOLKIT_TAG`, paired with `FROM_NODE_TAG` unless overridden).
 //!
 //! Ignored by default: it pulls/boots containers and takes a few minutes. It runs
-//! the release build of `indexer-standalone`. Run it with
+//! the release build of `midnight-indexer`. Run it with
 //!
 //! ```text
-//! cargo build --release -p indexer-standalone
+//! cargo build --release -p midnight-indexer
 //! cargo nextest run -p indexer-tests --run-ignored all hardfork
 //! ```
 
@@ -152,7 +152,7 @@ const CONTRACT_ACTIONS_SUBSCRIPTION: &str = "
 
 const WS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
-/// Fallback for the one secret `indexer-standalone` refuses to start without. CI supplies it
+/// Fallback for the one secret `midnight-indexer` refuses to start without. CI supplies it
 /// (`.github/actions/init-env`) and so does `qa/scripts/test-hardfork-8to9.sh`; a developer
 /// running this test by hand usually has not, and without a default the omission surfaces as a
 /// readiness timeout rather than as the configuration error it is. An ambient value still wins.
@@ -880,7 +880,7 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
     println!("[3] node up on ledger-8 spec_version {pre_fork_spec}");
 
     // spo-indexer reads block 1's timestamp on startup and exits if the block does not exist yet,
-    // which takes the whole `indexer-standalone` process down with it.
+    // which takes the whole `midnight-indexer` process down with it.
     wait_for("node block 1", Duration::from_secs(60), || async {
         Ok(harness
             .node_height()
@@ -909,7 +909,7 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
     .await
     .with_context(|| {
         format!(
-            "indexer-standalone never became ready; its log said:\n{}",
+            "midnight-indexer never became ready; its log said:\n{}",
             harness.indexer_log_tail(15)
         )
     })?;
@@ -1815,12 +1815,12 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Start `indexer-standalone` as a child process, logging to `dir/indexer.log`.
+/// Start `midnight-indexer` as a child process, logging to `dir/indexer.log`.
 fn start_indexer(dir: &Path, node_rpc_port: u16, api_port: u16) -> anyhow::Result<Child> {
     let target_dir = env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| format!("{WS_DIR}/target"));
-    let binary = format!("{target_dir}/release/indexer-standalone");
+    let binary = format!("{target_dir}/release/midnight-indexer");
     if !Path::new(&binary).exists() {
-        bail!("{binary} not found; build it with `cargo build --release -p indexer-standalone`");
+        bail!("{binary} not found; build it with `cargo build --release -p midnight-indexer`");
     }
     let log = fs::File::create(dir.join("indexer.log")).context("create indexer log")?;
     let errors = log.try_clone().context("clone indexer log handle")?;
@@ -1828,11 +1828,11 @@ fn start_indexer(dir: &Path, node_rpc_port: u16, api_port: u16) -> anyhow::Resul
     Command::new(&binary)
         .env(
             "RUST_LOG",
-            "indexer_standalone=info,chain_indexer=info,indexer_api=info,error",
+            "midnight_indexer=info,chain_indexer=info,indexer_api=info,error",
         )
         .env(
             "CONFIG_FILE",
-            format!("{WS_DIR}/indexer-standalone/config.yaml"),
+            format!("{WS_DIR}/midnight-indexer/config.yaml"),
         )
         .env("APP__INFRA__API__PORT", api_port.to_string())
         // See PROGRESS_UPDATE_INTERVAL: production polls every 30s and backs a quiet
@@ -1872,6 +1872,6 @@ fn start_indexer(dir: &Path, node_rpc_port: u16, api_port: u16) -> anyhow::Resul
         .stderr(Stdio::from(errors))
         .spawn()
         .context(
-            "spawn indexer-standalone; build it with `cargo build --release -p indexer-standalone`",
+            "spawn midnight-indexer; build it with `cargo build --release -p midnight-indexer`",
         )
 }

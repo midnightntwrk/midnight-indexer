@@ -22,13 +22,13 @@ static TARGET_DIR: LazyLock<String> = LazyLock::new(|| {
 /// built by `just test` before the tests run.
 #[test]
 fn prints_version_without_config() {
-    let bin = format!("{}/debug/indexer-standalone", *TARGET_DIR);
+    let bin = format!("{}/debug/midnight-indexer", *TARGET_DIR);
     for flag in ["--version", "-v"] {
         let output = Command::new(&bin)
             .arg(flag)
             .env_remove("CONFIG_FILE")
             .output()
-            .expect("spawn indexer-standalone");
+            .expect("spawn midnight-indexer");
 
         assert!(
             output.status.success(),
@@ -40,7 +40,7 @@ fn prints_version_without_config() {
         let stdout = String::from_utf8(output.stdout).expect("stdout utf-8");
         let first_line = stdout.lines().next().unwrap_or_default();
         assert!(
-            first_line.starts_with(&format!("indexer-standalone {}", env!("CARGO_PKG_VERSION"))),
+            first_line.starts_with(&format!("midnight-indexer {}", env!("CARGO_PKG_VERSION"))),
             "unexpected output for {flag}: {first_line:?}"
         );
     }

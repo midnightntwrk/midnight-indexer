@@ -3700,7 +3700,7 @@ dependencies = [
 
 [[package]]
 name = "indexer-common"
-version = "0.1.0"
+version = "4.5.0-alpha.0"
 dependencies = [
  "anyhow",
  "assert_matches",
@@ -3770,25 +3770,6 @@ dependencies = [
  "uuid",
  "v8-to-v9-state-translation",
  "v9-to-v10-state-translation",
-]
-
-[[package]]
-name = "indexer-standalone"
-version = "4.5.0-alpha.0"
-dependencies = [
- "anyhow",
- "byte-unit-serde",
- "chain-indexer",
- "humantime-serde",
- "indexer-api",
- "indexer-common",
- "log",
- "metrics",
- "secrecy",
- "serde",
- "spo-indexer",
- "tokio",
- "wallet-indexer",
 ]
 
 [[package]]
@@ -4899,6 +4880,25 @@ dependencies = [
  "rayon",
  "sha2 0.10.9",
  "subtle",
+]
+
+[[package]]
+name = "midnight-indexer"
+version = "4.5.0-alpha.0"
+dependencies = [
+ "anyhow",
+ "byte-unit-serde",
+ "chain-indexer",
+ "humantime-serde",
+ "indexer-api",
+ "indexer-common",
+ "log",
+ "metrics",
+ "secrecy",
+ "serde",
+ "spo-indexer",
+ "tokio",
+ "wallet-indexer",
 ]
 
 [[package]]
