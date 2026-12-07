@@ -22,8 +22,7 @@ use fastrace::trace;
 use futures::{Stream, TryStreamExt};
 use indexer_common::{
     domain::{
-        BlockHash, ContractAttributes, SerializedContractAddress, SerializedTransactionIdentifier,
-        TransactionHash,
+        BlockHash, SerializedContractAddress, SerializedTransactionIdentifier, TransactionHash,
     },
     stream::flatten_chunks,
 };
@@ -51,16 +50,10 @@ impl ContractActionStorage for Storage {
             LIMIT 1
         "};
 
-        let action = sqlx::query_as::<_, ContractAction>(query)
+        sqlx::query_as::<_, ContractAction>(query)
             .bind(address)
             .fetch_optional(&*self.pool)
-            .await?;
-
-        if let Some(action) = &action {
-            assert_eq!(action.attributes, ContractAttributes::Deploy);
-        }
-
-        Ok(action)
+            .await
     }
 
     // The view queries below serve the newest translation of the action recorded at or before the

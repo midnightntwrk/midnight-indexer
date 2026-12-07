@@ -38,8 +38,9 @@ use async_graphql::{Context, dataloader::DataLoader};
 use axum::{
     Router,
     body::Body,
-    extract::{OriginalUri, State},
+    extract::{OriginalUri, Request, State},
     http::{StatusCode, Uri},
+    middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::{any, get},
 };
@@ -48,6 +49,7 @@ use fastrace_axum::FastraceLayer;
 use indexer_common::{
     domain::{NetworkId, Subscriber, ledger::Leases},
     error::StdErrorExt,
+    telemetry::component,
 };
 use log::{error, info, warn};
 use metrics::{Gauge, gauge};
@@ -330,6 +332,8 @@ where
         contract_state_cache,
     );
 
+    let component = component::current();
+
     // For some reason the FastraceLayer and RequestBodyLimitLayer cannot be put into a
     // ServiceBuilder together, so we use `Router::layer` with the inverted (bottom to top) order.
     Router::new()
@@ -347,6 +351,11 @@ where
         )
         .layer(CorsLayer::permissive())
         .layer(CompressionLayer::new())
+        // axum serves each connection in a task of its own, which does not inherit the component, so
+        // the requests' logs would lose it. Outermost, so that the other layers' logs keep it too.
+        .layer(middleware::from_fn(move |request: Request, next: Next| {
+            component::with(component, next.run(request))
+        }))
 }
 
 // Returns 200 when reachable. If the runtime is parked (e.g. storage-core deadlock during

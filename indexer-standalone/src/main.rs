@@ -16,6 +16,7 @@
 static ALLOC: indexer_common::Jemalloc = indexer_common::Jemalloc;
 
 mod config;
+mod supervisor;
 
 fn main() {
     use indexer_common::telemetry;
@@ -41,7 +42,10 @@ fn main() {
 }
 
 fn run() -> anyhow::Result<()> {
-    use crate::config::{Config, InfraConfig};
+    use crate::{
+        config::{Config, InfraConfig},
+        supervisor::{Component, ComponentFuture, Policy, supervise},
+    };
     use anyhow::Context;
     use chain_indexer::{
         application as chain_app,
@@ -67,18 +71,16 @@ fn run() -> anyhow::Result<()> {
         infra::{ledger_db, migrations, pool, pub_sub},
         telemetry,
     };
-    use log::{info, warn};
+    use log::info;
     use spo_indexer::{
         application as spo_app,
         infra::{spo_client::SPOClient, storage as spo_storage},
     };
-    use std::{num::NonZeroUsize, panic, sync::Arc, time::Duration};
+    use std::{num::NonZeroUsize, sync::Arc};
     use tokio::{
         runtime::Builder,
         select,
         signal::unix::{SignalKind, signal},
-        task,
-        time::timeout,
     };
     use wallet_indexer::{application as wallet_app, infra::storage as wallet_storage};
 
@@ -114,7 +116,7 @@ fn run() -> anyhow::Result<()> {
         .subscription_config
         .dust_generations
         .max_snapshot_age;
-    assert!(
+    anyhow::ensure!(
         u64::try_from(ledger_state_retention).unwrap_or(u64::MAX) > u64::from(max_snapshot_age),
         "ledger_state_retention ({ledger_state_retention}) must exceed \
          dust_generations.max_snapshot_age ({max_snapshot_age}): otherwise a snapshot can pass \
@@ -176,7 +178,7 @@ fn run() -> anyhow::Result<()> {
         .build()
         .context("build Tokio runtime")?;
 
-    runtime.block_on(async {
+    let result = runtime.block_on(async {
         telemetry::init_tracing(tracing_config);
         let metrics = metrics_config.enabled;
         telemetry::init_metrics(metrics_config);
@@ -228,136 +230,151 @@ fn run() -> anyhow::Result<()> {
         // runtime startup. The previous shape `task::spawn({ ... .await? ... })`
         // ran the .await synchronously in the outer block_on, holding back the
         // indexer-api and wallet-indexer spawns until the node was reachable.
-
+        // Each factory makes a fresh run of its component from clones, once at start and once
+        // per restart.
         let chain_indexer = {
             let storage = chain_storage::Storage::new(pool.clone());
             let leases = leases.clone();
             let publisher = pub_sub.publisher();
             let application_config = application_config.clone();
-            // Before connecting, which can take a while, so a SIGTERM meanwhile ends it.
-            let mut sigterm =
-                signal(SignalKind::terminate()).expect("SIGTERM handler can be registered");
-            task::spawn(async move {
-                let source = select! {
-                    source = Source::connect(&node_config.url, (&node_config).into()) => {
-                        source.context("connect block source")?
-                    }
-                    _ = sigterm.recv() => return Ok(()),
-                };
-                let decode_pool = Arc::new(
-                    CpuPool::new(
-                        application_config.decode_cpu_threads,
-                        thread_stack_size as usize,
+            move || {
+                let storage = storage.clone();
+                let leases = leases.clone();
+                let publisher = publisher.clone();
+                let application_config = application_config.clone();
+                let node_config = node_config.clone();
+                Box::pin(async move {
+                    // Before connecting, which can take a while, so a SIGTERM meanwhile ends it.
+                    let mut sigterm =
+                        signal(SignalKind::terminate()).expect("SIGTERM handler can be registered");
+                    let source = select! {
+                        source = Source::connect(&node_config.url, (&node_config).into()) => {
+                            source.context("connect block source")?
+                        }
+                        _ = sigterm.recv() => return Ok(()),
+                    };
+                    let decode_pool = Arc::new(
+                        CpuPool::new(
+                            application_config.decode_cpu_threads,
+                            thread_stack_size as usize,
+                        )
+                        .context("create decode pool")?,
+                    );
+                    let blocks =
+                        |start| pipeline::finalized_blocks(&source, decode_pool, start, None);
+                    chain_app::run(
+                        application_config.into(),
+                        metrics,
+                        blocks,
+                        storage,
+                        publisher,
+                        leases,
+                        sigterm,
                     )
-                    .context("create decode pool")?,
-                );
-                let blocks = |start| pipeline::finalized_blocks(&source, decode_pool, start, None);
-                chain_app::run(
-                    application_config.into(),
-                    metrics,
-                    blocks,
-                    storage,
-                    publisher,
-                    leases,
-                    sigterm,
-                )
-                .await
-            })
+                    .await
+                }) as ComponentFuture
+            }
         };
 
         let spo_indexer = {
             let storage = spo_storage::Storage::new(pool.clone());
-            task::spawn(async move {
-                let node = SPOClient::new(spo_node_config.into())
-                    .await
-                    .context("create SPOClient")?;
-                let sigterm =
-                    signal(SignalKind::terminate()).expect("SIGTERM handler can be registered");
-                spo_app::run(spo_config.into(), node, storage, sigterm).await
-            })
+            move || {
+                let storage = storage.clone();
+                let spo_config = spo_config.clone();
+                let spo_node_config = spo_node_config.clone();
+                Box::pin(async move {
+                    let node = SPOClient::new(spo_node_config.into())
+                        .await
+                        .context("create SPOClient")?;
+                    let sigterm =
+                        signal(SignalKind::terminate()).expect("SIGTERM handler can be registered");
+                    spo_app::run(spo_config.into(), node, storage, sigterm).await
+                }) as ComponentFuture
+            }
         };
 
-        let indexer_api = task::spawn({
+        let indexer_api = {
             let subscriber = pub_sub.subscriber();
             let storage = api_storage::Storage::new(read_pool.clone());
             let wallet_storage =
                 api_storage::WalletStorage::new(cipher.clone(), pool.clone(), read_pool);
-            let api = AxumApi::new(
-                api_config,
-                storage,
-                wallet_storage,
-                subscriber.clone(),
-                ledger_query_limiter,
-                leases,
-            );
+            let application_config = application_config.clone();
+            move || {
+                let api = AxumApi::new(
+                    api_config,
+                    storage.clone(),
+                    wallet_storage.clone(),
+                    subscriber.clone(),
+                    ledger_query_limiter.clone(),
+                    leases.clone(),
+                );
 
-            api_app::run(application_config.clone().into(), api, subscriber)
-        });
+                Box::pin(api_app::run(
+                    application_config.clone().into(),
+                    api,
+                    subscriber.clone(),
+                )) as ComponentFuture
+            }
+        };
 
-        let wallet_indexer = task::spawn({
+        let wallet_indexer = {
             let storage = wallet_storage::Storage::new(cipher, pool, wallet_read_pool);
             let publisher = pub_sub.publisher();
             let subscriber = pub_sub.subscriber();
-            let sigterm =
-                signal(SignalKind::terminate()).expect("SIGTERM handler can be registered");
+            move || {
+                let sigterm =
+                    signal(SignalKind::terminate()).expect("SIGTERM handler can be registered");
 
-            wallet_app::run(
-                application_config.into(),
-                storage,
-                publisher,
-                subscriber,
-                sigterm,
-            )
-        });
-
-        // On SIGTERM, every component stops, but the chain-indexer may first finish what it is doing.
-        let mut sigterm =
-            signal(SignalKind::terminate()).expect("SIGTERM handler can be registered");
-        let mut chain_indexer = chain_indexer;
-        select! {
-            biased;
-
-            _ = sigterm.recv() => {
-                // How long to wait for the chain-indexer to finish what it is doing; whoever sent
-                // SIGTERM may kill the process sooner.
-                const TIMEOUT: Duration = Duration::from_secs(60);
-
-                match timeout(TIMEOUT, &mut chain_indexer).await {
-                    Ok(result) => handle_exit("chain-indexer", result),
-                    Err(_) => warn!(
-                        timeout:? = TIMEOUT;
-                        "chain-indexer did not stop in time after SIGTERM"
-                    ),
-                }
+                Box::pin(wallet_app::run(
+                    application_config.clone().into(),
+                    storage.clone(),
+                    publisher.clone(),
+                    subscriber.clone(),
+                    sigterm,
+                )) as ComponentFuture
             }
-            result = &mut chain_indexer => handle_exit("chain-indexer", result),
-            result = spo_indexer => handle_exit("spo-indexer", result),
-            result = wallet_indexer => handle_exit("wallet-indexer", result),
-            result = indexer_api => handle_exit("indexer-api", result),
-        }
+        };
 
-        info!("indexer shutting down");
+        // Registered before any component runs, so shutdown counts as begun from the first
+        // SIGTERM even if no component has returned yet.
+        let mut sigterm = signal(SignalKind::terminate()).context("register SIGTERM handler")?;
 
-        std::process::exit(1);
-    })
-}
+        let components = vec![
+            Component {
+                name: "chain-indexer",
+                policy: Policy::Fatal,
+                factory: Box::new(chain_indexer),
+            },
+            Component {
+                name: "spo-indexer",
+                policy: Policy::Restartable,
+                factory: Box::new(spo_indexer),
+            },
+            Component {
+                name: "wallet-indexer",
+                policy: Policy::Restartable,
+                factory: Box::new(wallet_indexer),
+            },
+            Component {
+                name: "indexer-api",
+                policy: Policy::Restartable,
+                factory: Box::new(indexer_api),
+            },
+        ];
 
-fn handle_exit(task_name: &str, result: Result<anyhow::Result<()>, tokio::task::JoinError>) {
-    use log::error;
+        supervise(components, async move {
+            sigterm.recv().await;
+        })
+        .await?;
 
-    match result {
-        Ok(Err(error)) => {
-            let backtrace = error.backtrace();
-            let error = format!("{error:#}");
-            error!(error, backtrace:%; "{task_name} exited with ERROR");
-        }
+        info!("indexer shut down");
 
-        Err(error) => {
-            error!(error:% = format!("{error:#}"); "{task_name} panicked");
-        }
+        Ok(())
+    });
 
-        _ => {
-            error!("{task_name} terminated");
-        }
-    }
+    // Components aborted at the end of the shutdown grace period may leave blocking work behind;
+    // do not wait for it.
+    runtime.shutdown_background();
+
+    result
 }
