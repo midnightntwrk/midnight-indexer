@@ -1,13 +1,13 @@
 {
   // A cardano address that is registered for dust production and has cNIGHT balance
   // Expected status: registered=true, dustAddress not null, nightBalance > 0
-  // Verified on devnet 2026-07-10 via the dustGenerations query (nightBalance=100000000000)
-  "registered-with-dust": "stake_test1uz6x47zhnk6f3nnpeg65st75t6gw7fzxv2hezafxtcgycdgyyhzh8",
+  // Verified on devnet 2026-12-08 via the dustGenerationStatus query (nightBalance=10000000000)
+  "registered-with-dust": "stake_test1upf3fcw2y2m6885e2j4kglulm49jnd0fke4k6ykqvg2t7pgtjvd3p",
   // A cardano address that is registered for dust production but has no cNIGHT balance
   // Expected status: registered=true, dustAddress not null, nightBalance="0"
   // Note: No dust is generated because there is no cNIGHT to generate from
-  // Verified on devnet 2026-07-10 via the dustGenerations query (nightBalance=0)
-  "registered-without-dust": "stake_test1upqhex5hpc6nh9dxtqfuz9sxf3wmzk7g3k0e9qxu6cvh52qmf2vmk",
+  // Verified on devnet 2026-12-08 via the dustGenerationStatus query (nightBalance=0)
+  "registered-without-dust": "stake_test1urz2awkenm6ggyzxczhntu6lfhllqyzwjhgn0cnl6zzdfaq79s3nk",
   // A cardano address that has never been registered for dust production
   // Expected status: registered=false (empty registrations)
   // Verified on devnet 2026-07-10 via the dustGenerations query (registrations=[])
@@ -21,7 +21,8 @@
   // A cardano address that is registered for dust production and has had backing NIGHT UTXOs
   // spent on the Midnight chain, so a fresh dustGenerations subscription with dtimeCutoffHeight=0
   // replays at least one DustGenerationDtimeUpdateItem.
-  // Observed on devnet 2026-07-10: 19 DustGenerationsItem + 9 DustGenerationDtimeUpdateItem
-  // events on a tip-pinned subscription with dtimeCutoffHeight=0.
-  "registered-with-dust-and-spent": "stake_test1uqg6d2c4nmmf8088j8cejsxdcanms5x6et5x87rg6v5x03shyhyd8"
+  // Observed on devnet 2026-12-08 (chain restarted 2026-11-05): 12 DustGenerationsItem + 5
+  // DustGenerationDtimeUpdateItem events on a tip-pinned subscription with dtimeCutoffHeight=0
+  // (nightBalance=1000000000).
+  "registered-with-dust-and-spent": "stake_test1upulazt8m97jacjuxu96k5nr2r0ynee86u7aa459st6jwrcu9mazg",
 }
