@@ -80,21 +80,13 @@ async function fetchDustAddress(rewardAddress: string): Promise<string> {
 }
 
 /**
- * Resolves a dust address whose wallet has owned dtime updates in the current dust epoch.
+ * Resolves a dust address whose wallet has owned dtime updates in the current dust epoch: the
+ * one registered for the `registered-with-dust-and-spent` Cardano reward address.
  *
- * Prefers the direct `with-dtime-updates` dust address fixture. Falls back to the dust address
- * registered for the `registered-with-dust-and-spent` Cardano reward address only on
- * environments that have no dust address fixture file at all. A fixture file that cannot be
- * parsed, or that lacks the key, throws: falling back then would run the test against an
- * address that may have no dtime updates and blame the indexer for it.
- *
- * @returns the dust address, or an `Error` describing why neither fixture is available. A
- *          fallback reward address that the indexer cannot resolve fails the test instead.
+ * @returns the dust address, or an `Error` when the environment has no such reward address. A
+ *          reward address that the indexer cannot resolve fails the test instead.
  */
 async function resolveDustAddressWithDtimeUpdates(): Promise<string | Error> {
-  const direct = dataProvider.findDustAddress('with-dtime-updates');
-  if (direct !== undefined) return direct;
-  log.debug('No dust address fixture file for this environment; using the reward address');
   let rewardAddress: string;
   try {
     rewardAddress = dataProvider.getCardanoRewardAddress('registered-with-dust-and-spent');
@@ -675,7 +667,7 @@ describe.skipIf(skipNight)('dust generations subscription', () => {
      * A zero cutoff replays the wallet's full owned dtime history before the tree events.
      *
      * @given a wallet with spent backing NIGHT UTXOs in the current dust epoch
-     *        (with-dtime-updates dust address, else registered-with-dust-and-spent)
+     *        (the registered-with-dust-and-spent reward address)
      * @when a dustGenerations subscription is opened with dtimeCutoffHeight 0
      * @then at least one DustGenerationDtimeUpdateItem is delivered
      * @and every dtime update precedes the first DustGenerationsItem in the stream
@@ -724,7 +716,7 @@ describe.skipIf(skipNight)('dust generations subscription', () => {
      * A cutoff at the snapshot block suppresses the dtime delta entirely.
      *
      * @given a wallet with spent backing NIGHT UTXOs in the current dust epoch
-     *        (with-dtime-updates dust address, else registered-with-dust-and-spent)
+     *        (the registered-with-dust-and-spent reward address)
      * @when a dustGenerations subscription is opened with the dtimeCutoffHeight equal to
      *       the snapshot block's height
      * @then no DustGenerationDtimeUpdateItem is delivered, while the generation snapshot
