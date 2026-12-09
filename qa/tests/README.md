@@ -530,7 +530,7 @@ TARGET_ENV=<env> INDEXER_HOST=<indexer host> NODE_HOST=<node host> INDEXER_API_V
 
 - **Smart Cache Management**: E2E tests include toolkit cache warmup; integration and smoke tests start immediately
 
-- **Custom Reporters**: JUnit-compatible output for CI integration
+- **Reports**: every run writes JUnit to `reports/junit/test-results.xml` and JSON to `reports/json/test-results.json`, replacing the previous run's. Set `REPORT_NAME=<name>` (lower case) to write `reports/<name>/junit.xml` and `results.json` instead, plus a blob in `reports/blob/`; `bun run test:merge-reports` then combines the blobs into the two default files, whether or not `REPORT_NAME` is still set. The merge adds the blobs up without de-duplicating: give each named run different test files, because a file that two runs both cover is counted twice, and re-run a flaky suite under the same name so that its blob is replaced. The merge then deletes `reports/blob/`, so each merge covers only the named runs since the last one; when it cannot write the merged files it keeps the blobs, so that it can be run again. It prints only the paths it wrote, and exits non-zero when a merged run has a failure. Pass the expected names (`bun run test:merge-reports smoke integration`) to get a warning for each run that left no blob. On GitHub Actions a run also writes a job summary and failure annotations
 
 - **Improved Logging**: Configurable logging for debugging and test traceability
 
