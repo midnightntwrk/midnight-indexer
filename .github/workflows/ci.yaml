@@ -34,6 +34,7 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
+      node_tag: ${{steps.node-tag.outputs.node_tag}}
       non_qa: ${{steps.filter.outputs.non_qa}}
       toolchain: ${{steps.set_toolchain.outputs.toolchain}}
     steps:
@@ -45,6 +46,15 @@ jobs:
       - name: Detect non-qa changes
         id: filter
         uses: ./.github/actions/detect-non-qa-changes
+
+      - name: Read node tag
+        id: node-tag
+        run: |
+          node_tag=$(tail -n 1 NODE_VERSIONS)
+          case "$node_tag" in
+            ""|*[!A-Za-z0-9._-]*) echo "::error::invalid node tag in NODE_VERSIONS"; exit 1 ;;
+          esac
+          printf 'node_tag=%s\n' "$node_tag" >> "$GITHUB_OUTPUT"
 
       - name: Set toolchain
         id: set_toolchain
@@ -138,8 +148,6 @@ jobs:
       ${{ !cancelled() && needs.changes.outputs.non_qa != 'false' &&
           !(github.event.repository.private && startsWith(vars.NODE_IMAGE, 'ghcr.io/')) }}
     timeout-minutes: 15
-    env: &test-env
-      NODE_IMAGE: ${{ vars.NODE_IMAGE || 'ghcr.io/midnightntwrk/midnight-node' }}
     steps: &test-steps
       - *checkout
 
@@ -158,14 +166,12 @@ jobs:
           username: ${{ env.NODE_IMAGE_TOKEN != '' && vars.NODE_IMAGE_USERNAME || github.actor }}
           password: ${{ (vars.NODE_IMAGE_USERNAME && env.NODE_IMAGE_TOKEN) || github.token }}
 
-      - &pull-node-image
-        name: Pre-pull Docker images
-        run: |
-          NODE_VERSION=$(tail -n 1 NODE_VERSIONS)
-          echo "Pre-pulling $NODE_IMAGE:$NODE_VERSION..."
-          docker pull "$NODE_IMAGE:$NODE_VERSION" || \
-          docker pull "$NODE_IMAGE:$NODE_VERSION" || \
-          docker pull "$NODE_IMAGE:$NODE_VERSION"
+      - name: Resolve images
+        id: images
+        uses: ./.github/actions/resolve-images
+        with:
+          node_image: ${{ vars.NODE_IMAGE }}
+          node_tag: ${{ needs.changes.outputs.node_tag }}
 
       - &install-rust
         name: Install Rust
@@ -197,6 +203,8 @@ jobs:
       - *fetch
 
       - name: just test
+        env:
+          NODE_IMAGE: ${{ steps.images.outputs.repository }}
         run: |
           rustup override set ${{needs.changes.outputs.toolchain}}
           just test
@@ -212,7 +220,6 @@ jobs:
     permissions:
       contents: read
       packages: read
-    env: *test-env
     steps: *test-steps
 
   # Branch protection requires one test check, regardless of which job has package access.
@@ -239,11 +246,18 @@ jobs:
     permissions:
       contents: read
       packages: read
-    env: *test-env
     steps:
       - *checkout
       - *registry-login
-      - *pull-node-image
+
+      - name: Resolve images
+        id: images
+        uses: ./.github/actions/resolve-images
+        with:
+          node_image: ${{ vars.NODE_IMAGE }}
+          node_tag: ${{ needs.changes.outputs.node_tag }}
+          toolkit_tag: ${{ needs.changes.outputs.node_tag }}
+
       - *install-rust
       - *install-nextest
 
@@ -260,10 +274,10 @@ jobs:
         run: cargo build --locked --release -p midnight-indexer -p indexer-tests --tests --bin midnight-indexer
 
       - name: Run Docker-backed end-to-end tests
+        env:
+          NODE_IMAGE: ${{ format('{0}:{1}', steps.images.outputs.repository, needs.changes.outputs.node_tag) }}
+          TOOLKIT_IMAGE: ${{ format('{0}-toolkit:{1}', steps.images.outputs.repository, needs.changes.outputs.node_tag) }}
         run: |
-          # These harnesses use the complete image reference.
-          NODE_VERSION=$(tail -n 1 NODE_VERSIONS)
-          export NODE_IMAGE="$NODE_IMAGE:$NODE_VERSION"
           cargo nextest run --locked --release -p midnight-indexer -p indexer-tests \
             --tests --bin midnight-indexer --run-ignored only --no-tests fail \
             --test-threads 2 -E 'package(=indexer-tests) & kind(test)'

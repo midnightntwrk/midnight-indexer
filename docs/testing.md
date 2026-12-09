@@ -75,8 +75,10 @@ suite's [runtime expectations](../qa/tests/tests/sync/README.md#runtime-expectat
 #### Node image
 
 Set the `NODE_IMAGE` GitHub Actions repository variable to the image repository without a tag.
-The default is `ghcr.io/midnightntwrk/midnight-node`. QA uses the same image name with
-`-toolkit` appended. For deployed QA, use `node_toolkit_tag` to override `latest-main`.
+The default is `ghcr.io/midnightntwrk/midnight-node`. QA and the Rust end-to-end job append 
+`-toolkit` to select the toolkit image. CI falls back to the public repository with the same 
+requested tags when the override is missing a node or toolkit image. The Rust hardfork test uses 
+its own pinned historical images. For deployed QA, use `node_toolkit_tag` to override `latest-main`.
 
 For a private GHCR override, add the token as the `NODE_IMAGE_TOKEN` GitHub Actions repository
 secret and set the `NODE_IMAGE_USERNAME` repository variable to the account that owns it.

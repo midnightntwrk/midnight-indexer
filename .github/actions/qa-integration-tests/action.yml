@@ -71,15 +71,13 @@ runs:
         username: ${{ (inputs.node_image_token != '' && inputs.node_image_username) || (inputs.packages_read_token == github.token && github.actor) || 'MidnightCI' }}
         password: ${{ inputs.node_image_token || inputs.packages_read_token }}
 
-    - name: Pre-pull node and toolkit images
-      shell: bash
-      env:
-        NODE_IMAGE: ${{ inputs.node_image }}
-        NODE_TAG: ${{ inputs.node_tag }}
-        NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag }}
-      run: |
-        docker pull "$NODE_IMAGE:$NODE_TAG"
-        docker pull "${NODE_IMAGE}-toolkit:${NODE_TOOLKIT_TAG:-$NODE_TAG}"
+    - name: Resolve images
+      id: images
+      uses: ./.github/actions/resolve-images
+      with:
+        node_image: ${{ inputs.node_image }}
+        node_tag: ${{ inputs.node_tag }}
+        toolkit_tag: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
 
     - name: Log out of GHCR after node pulls
       if: inputs.node_image_token != '' && inputs.packages_read_token == ''
@@ -101,7 +99,7 @@ runs:
     - name: Pull images
       shell: bash
       env:
-        NODE_IMAGE: ${{ inputs.node_image }}
+        NODE_IMAGE: ${{ steps.images.outputs.repository }}
         NODE_TAG: ${{ inputs.node_tag }}
         INDEXER_TAG: ${{ inputs.indexer_tag }}
         IMAGE_REGISTRY: ${{ inputs.image_registry }}
@@ -117,10 +115,10 @@ runs:
     - name: Startup local environment
       shell: bash
       env:
-        NODE_IMAGE: ${{ inputs.node_image }}
+        NODE_IMAGE: ${{ steps.images.outputs.repository }}
         NODE_TAG: ${{ inputs.node_tag }}
         INDEXER_TAG: ${{ inputs.indexer_tag }}
-        NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag }}
+        NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
         # Empty falls through to the docker-compose default (midnightntwrk).
         IMAGE_REGISTRY: ${{ inputs.image_registry }}
         APP__INFRA__SECRET: ${{ inputs.app_infra_secret }}
@@ -151,7 +149,7 @@ runs:
       working-directory: qa/tests
       env:
         TARGET_ENV: undeployed
-        NODE_IMAGE: ${{ inputs.node_image }}
+        NODE_IMAGE: ${{ steps.images.outputs.repository }}
         LOG_LEVEL: DEBUG
         NODE_TAG: ${{ inputs.node_tag }}
         NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
@@ -162,7 +160,7 @@ runs:
       working-directory: qa/tests
       env:
         TARGET_ENV: undeployed
-        NODE_IMAGE: ${{ inputs.node_image }}
+        NODE_IMAGE: ${{ steps.images.outputs.repository }}
         LOG_LEVEL: DEBUG
         NODE_TAG: ${{ inputs.node_tag }}
         NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
@@ -175,7 +173,7 @@ runs:
       working-directory: qa/tests
       env:
         TARGET_ENV: undeployed
-        NODE_IMAGE: ${{ inputs.node_image }}
+        NODE_IMAGE: ${{ steps.images.outputs.repository }}
         LOG_LEVEL: DEBUG
         NODE_TAG: ${{ inputs.node_tag }}
         NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}

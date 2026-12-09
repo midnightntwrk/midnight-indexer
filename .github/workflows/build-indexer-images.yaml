@@ -408,21 +408,28 @@ jobs:
             echo "NODE_TAG=$NODE_TAG"
           } >> "$GITHUB_ENV"
 
-      - name: Login to GHCR for the node image
-        if: env.USE_NODE_IMAGE_TOKEN == 'true'
+      - name: Login to GHCR for test images
         uses: *ghcr-login-action
         with:
           registry: ghcr.io
-          username: ${{ vars.NODE_IMAGE_USERNAME }}
+          username: >-
+            ${{ env.USE_NODE_IMAGE_TOKEN == 'true' && vars.NODE_IMAGE_USERNAME ||
+                ((needs.resolve-registry.outputs.registry != '' || startsWith(vars.NODE_IMAGE, 'ghcr.io/')) && github.actor || 'MidnightCI') }}
           password: >-
-            ${{ (vars.NODE_IMAGE_TOKEN == 'MIDNIGHTCI_PACKAGES_READ' && secrets.MIDNIGHTCI_PACKAGES_READ) ||
-                secrets.NODE_IMAGE_TOKEN }}
+            ${{ (env.USE_NODE_IMAGE_TOKEN == 'true' &&
+                ((vars.NODE_IMAGE_TOKEN == 'MIDNIGHTCI_PACKAGES_READ' && secrets.MIDNIGHTCI_PACKAGES_READ) ||
+                 secrets.NODE_IMAGE_TOKEN)) ||
+                ((needs.resolve-registry.outputs.registry != '' || startsWith(vars.NODE_IMAGE, 'ghcr.io/')) && github.token || secrets.MIDNIGHTCI_PACKAGES_READ) }}
 
-      - name: Pre-pull the node image
-        if: env.USE_NODE_IMAGE_TOKEN == 'true'
-        run: docker pull "$NODE_IMAGE:$NODE_TAG"
+      - name: Resolve images
+        id: images
+        uses: ./.github/actions/resolve-images
+        with:
+          node_image: ${{ env.NODE_IMAGE }}
+          node_tag: ${{ steps.tags.outputs.node_tag }}
 
       - name: Login to GHCR for indexer images
+        if: env.USE_NODE_IMAGE_TOKEN == 'true'
         uses: *ghcr-login-action
         with:
           registry: ghcr.io
@@ -434,8 +441,8 @@ jobs:
 
       - name: Docker Compose Up
         env:
-          # Compose reuses the node image after the GHCR login switches to indexer credentials.
-          NODE_PULL_POLICY: ${{ env.USE_NODE_IMAGE_TOKEN == 'true' && 'never' || 'missing' }}
+          NODE_IMAGE: ${{ steps.images.outputs.repository }}
+          NODE_PULL_POLICY: never
         run: |
           echo "Compose up with:"
           echo "- Indexer tag: $INDEXER_TAG"
