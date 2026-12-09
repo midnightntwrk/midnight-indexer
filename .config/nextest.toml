@@ -16,6 +16,11 @@ slow-timeout = { period = "240s", terminate-after = 2 }
 filter = "test(babe_flip_with_skipped_epoch)"
 slow-timeout = { period = "240s", terminate-after = 4 }
 
+# Cold image pulls and the runtime upgrade share the hardfork test's timeout.
+[[profile.default.overrides]]
+filter = "test(=hardfork_8_to_9_crossing)"
+slow-timeout = { period = "240s", terminate-after = 3 }
+
 # The pipeline harness sources as many blocks as asked, the whole chain by default, which can take
 # far longer; it is never terminated.
 [[profile.default.overrides]]

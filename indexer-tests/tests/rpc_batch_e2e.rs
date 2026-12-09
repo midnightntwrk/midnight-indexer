@@ -12,7 +12,7 @@
 // limitations under the License.
 
 //! A node answers a JSON-RPC batch's calls in order, and the indexer's client returns each result
-//! at its call's position, against a dev node in a Docker container, from `NODE_IMAGE` or the latest
+//! at its call's position, against a dev node in a container, from `NODE_IMAGE` or the latest
 //! image in `NODE_VERSIONS`, with the node toolkit from `TOOLKIT_IMAGE` or the matching one.
 //!
 //! Resolving the hash at a height relies on this: it asks the node's finalized height first in the
@@ -23,11 +23,10 @@
 use anyhow::{Context, anyhow, bail, ensure};
 use chain_indexer::infra::subxt_node::rpc::{Call, CallResult, Transport, WsTransport, hex};
 use http::HeaderMap;
+use indexer_tests::container;
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    net::TcpListener,
-    process::Command,
     time::{Duration, Instant},
 };
 use subxt::{OnlineClient, SubstrateConfig, dynamic};
@@ -48,7 +47,7 @@ const SIDECHAIN_BLOCK_BENEFICIARY: &str =
 const SOURCE_SEED: &str = "0000000000000000000000000000000000000000000000000000000000000001";
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "boots docker containers; run explicitly"]
+#[ignore = "starts containers; run explicitly"]
 async fn batch_calls_are_answered_in_order() -> anyhow::Result<()> {
     let node = DevNode::start().await?;
     let url = node.url.clone();
@@ -101,37 +100,32 @@ async fn midnight_extrinsic(
     client: &OnlineClient<SubstrateConfig>,
     node: &DevNode,
 ) -> anyhow::Result<String> {
-    // A directory the toolkit's container user can write to.
-    let dir = tempfile::tempdir().context("create toolkit directory")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777))
-            .context("let the toolkit write the directory")?;
-    }
-    docker(&[
-        "run",
-        "--rm",
-        "--network",
-        &node.network,
-        "-v",
-        &format!("{}:/out", dir.path().display()),
-        &node.toolkit_image,
-        "generate-txs",
-        "--src-url",
-        "ws://node:9944",
-        "--dest-file",
-        "/out/tx.mn",
-        "single-tx",
-        "--source-seed",
-        SOURCE_SEED,
-        "--unshielded-amount",
-        "10",
-        "--destination-address",
-        DESTINATION,
-    ])
+    let directory = tempfile::tempdir().context("create toolkit directory")?;
+    let file = directory.path().join("tx.mn");
+    let container_output = "/tmp/tx.mn";
+    container::run(
+        &format!("{}-toolkit", node.container),
+        &[
+            "--network",
+            &node.network,
+            &node.toolkit_image,
+            "generate-txs",
+            "--src-url",
+            "ws://node:9944",
+            "--dest-file",
+            container_output,
+            "single-tx",
+            "--source-seed",
+            SOURCE_SEED,
+            "--unshielded-amount",
+            "10",
+            "--destination-address",
+            DESTINATION,
+        ],
+        None,
+        Some((container_output, &file)),
+    )
     .context("toolkit generates the transfer")?;
-    let file = dir.path().join("tx.mn");
 
     let generated = serde_json::from_slice::<Value>(&fs::read(&file).context("read tx file")?)
         .context("tx file is JSON")?;
@@ -183,16 +177,15 @@ impl DevNode {
         let suffix = std::process::id();
         let network = format!("rpc-batch-e2e-{suffix}");
         let container = format!("rpc-batch-e2e-node-{suffix}");
-        docker(&["network", "create", &network])?;
-        let port = free_port()?;
-        let node = Self {
+        container::command(&["network", "create", &network])?;
+        let mut node = Self {
             container: container.clone(),
             network: network.clone(),
             toolkit_image,
-            url: format!("ws://localhost:{port}"),
+            url: String::new(),
             _dir: dir,
         };
-        docker(&[
+        container::command(&[
             "run",
             "-d",
             "--name",
@@ -202,7 +195,7 @@ impl DevNode {
             "--network-alias",
             "node",
             "-p",
-            &format!("{port}:9944"),
+            "127.0.0.1::9944",
             "-e",
             "CFG_PRESET=dev",
             "-e",
@@ -212,6 +205,8 @@ impl DevNode {
             &image,
         ])?;
 
+        let port = container::port(&container, "9944/tcp")?;
+        node.url = format!("ws://localhost:{port}");
         let http_url = format!("http://localhost:{port}");
         let start = Instant::now();
         while finalized_height(&http_url).await.unwrap_or(0) < 1 {
@@ -228,8 +223,8 @@ impl DevNode {
 
 impl Drop for DevNode {
     fn drop(&mut self) {
-        let _ = docker(&["rm", "-f", &self.container]);
-        let _ = docker(&["network", "rm", &self.network]);
+        let _ = container::command(&["rm", "-f", &self.container]);
+        let _ = container::command(&["network", "rm", &self.network]);
     }
 }
 
@@ -251,25 +246,6 @@ async fn http_call(url: &str, method: &str, params: Value) -> anyhow::Result<Val
         .json::<Value>()
         .await?;
     Ok(response["result"].take())
-}
-
-fn docker(args: &[&str]) -> anyhow::Result<String> {
-    let output = Command::new("docker")
-        .args(args)
-        .output()
-        .with_context(|| format!("run docker {}", args.join(" ")))?;
-    ensure!(
-        output.status.success(),
-        "docker {} failed: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-fn free_port() -> anyhow::Result<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0").context("bind ephemeral port")?;
-    Ok(listener.local_addr().context("local address")?.port())
 }
 
 /// The latest node version in `NODE_VERSIONS`.

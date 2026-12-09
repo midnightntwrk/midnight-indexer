@@ -1,0 +1,72 @@
+name: Resolve images
+description: Pull the node and requested toolkit images with a public repository fallback for missing tags.
+
+inputs:
+  node_image:
+    description: Preferred node image repository. An empty value selects the public repository.
+    required: false
+    default: ""
+  node_tag:
+    description: Node image tag to pull.
+    required: true
+  toolkit_tag:
+    description: Toolkit image tag. An empty tag skips the toolkit pull.
+    required: false
+    default: ""
+
+outputs:
+  repository:
+    description: Repository selected for the requested images.
+    value: ${{ steps.pull.outputs.repository }}
+
+runs:
+  using: composite
+  steps:
+    - name: Pull images
+      id: pull
+      shell: bash
+      env:
+        NODE_IMAGE: ${{ inputs.node_image }}
+        NODE_TAG: ${{ inputs.node_tag }}
+        PUBLIC_REPOSITORY: ghcr.io/midnightntwrk/midnight-node
+        TOOLKIT_TAG: ${{ inputs.toolkit_tag }}
+      run: |
+        : "${NODE_TAG:?node tag is required}"
+        repository=${NODE_IMAGE:-$PUBLIC_REPOSITORY}
+
+        pull_image() {
+          local reference=$1 output attempt
+          for attempt in 1 2 3; do
+            if output=$(docker pull "$reference" 2>&1); then
+              printf '%s\n' "$output"
+              return 0
+            fi
+            printf '%s\n' "$output" >&2
+            case "$output" in
+              *"manifest unknown"*|*"name unknown"*|*"$reference: not found"*) return 2 ;;
+            esac
+          done
+          return 1
+        }
+
+        pull_images() {
+          local repository=$1
+          pull_image "$repository:$NODE_TAG" || return "$?"
+          if [[ -n "$TOOLKIT_TAG" ]]; then
+            pull_image "${repository}-toolkit:$TOOLKIT_TAG"
+          fi
+        }
+
+        if pull_images "$repository"; then
+          :
+        else
+          status=$?
+          if [[ "$status" != 2 || "$repository" == "$PUBLIC_REPOSITORY" ]]; then
+            exit "$status"
+          fi
+          echo "Image missing from $repository, using $PUBLIC_REPOSITORY"
+          repository=$PUBLIC_REPOSITORY
+          pull_images "$repository"
+        fi
+
+        printf 'repository=%s\n' "$repository" >> "$GITHUB_OUTPUT"
