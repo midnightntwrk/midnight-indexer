@@ -27,7 +27,7 @@
 //!
 //! ## Metrics
 //! - Metrics are exposed via Prometheus at the configured endpoint.
-//! - On Linux the allocator's own statistics are published as well, see [allocator_metrics].
+//! - On Linux the allocator's own statistics are published as well, see `allocator_metrics`.
 
 #[cfg(target_os = "linux")]
 pub mod allocator_metrics;

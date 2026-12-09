@@ -16,10 +16,13 @@ description   = "Reference implementation of a Midnight indexer; not hardened, p
 edition       = "2024"
 license       = "Apache-2.0"
 readme        = "README.md"
-homepage      = "https://github.com/midnightntwrk/midnight-indexer"
 repository    = "https://github.com/midnightntwrk/midnight-indexer"
 documentation = "https://github.com/midnightntwrk/midnight-indexer"
 publish       = false
+
+[workspace.lints.cargo]
+unused_dependencies           = "deny"
+unused_workspace_dependencies = "deny"
 
 [workspace.dependencies]
 # Ledger v8, v9 and v10. base-crypto, serialize and storage-core are shared by all three majors.
