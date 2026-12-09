@@ -155,8 +155,12 @@ runs:
         LOG_LEVEL: DEBUG
         NODE_TAG: ${{ inputs.node_tag }}
         NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
+        REPORT_NAME: smoke
       run: bun run test smoke
 
+    # Skipped when smoke fails: a stack that fails smoke would only make these
+    # tests wait out their timeouts. The merge step then warns that the merged
+    # report is missing this run.
     - name: Run integration tests
       shell: bash
       working-directory: qa/tests
@@ -166,6 +170,7 @@ runs:
         LOG_LEVEL: DEBUG
         NODE_TAG: ${{ inputs.node_tag }}
         NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
+        REPORT_NAME: integration
       run: bun run test integration
 
     # The only test of the SQLite helper that reads the local indexer's database (`indexer-db.ts`);
@@ -179,7 +184,27 @@ runs:
         LOG_LEVEL: DEBUG
         NODE_TAG: ${{ inputs.node_tag }}
         NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
+        REPORT_NAME: subscription-polling
       run: bun run test subscription-polling
+
+    # Each run above wrote its own reports/<REPORT_NAME>/ and a blob. This
+    # combines the blobs into reports/junit and reports/json, which the
+    # coverage step reads, then deletes the blobs. The test steps above carry
+    # the verdict, so this one is non-blocking: `|| true` rather than
+    # `continue-on-error:`, which composite steps do not take. The script also
+    # exits non-zero when a merged run has a failure, so a merge that failed is
+    # told apart by its missing output, and is reported as a warning. The
+    # names are the REPORT_NAME values above: the script warns about each one
+    # that left no blob, so a merged report that covers fewer runs says so.
+    - name: Merge test reports
+      if: always() && hashFiles('qa/tests/reports/blob/*.json') != ''
+      shell: bash
+      working-directory: qa/tests
+      run: |
+        bun run test:merge-reports smoke integration subscription-polling || true
+        if [ ! -s reports/junit/test-results.xml ] || [ ! -s reports/json/test-results.json ]; then
+          echo "::warning title=Test reports not merged::The merge wrote no report. The per-run reports are still uploaded; the coverage report has no results to read."
+        fi
 
     - name: Generate API coverage report (non-blocking)
       if: always()
@@ -187,16 +212,18 @@ runs:
       working-directory: qa/tests
       env:
         TARGET_ENV: undeployed
-      # `|| true` rather than `continue-on-error:`, which composite steps do not
-      # take. Same effect: a coverage-tooling failure never reds the suite.
+      # `|| true` as above: a coverage-tooling failure never reds the suite.
       run: bun run coverage:generate --target-env="$TARGET_ENV" --indexer-api-version=v4 || true
 
-    - name: Upload Integration Test Reports
+    # Per-run junit and json, and the merged junit and json. No
+    # report at all means the suites never ran or wrote nothing: a warning, so
+    # that it does not add a second error to whatever stopped them.
+    - name: Upload test reports
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: junit-integration-test-reports-undeployed
-        path: ./qa/tests/reports/custom-junit-report.xml
+        name: qa-test-reports-undeployed
+        path: ./qa/tests/reports/**
         if-no-files-found: warn
 
     - name: Upload logs
