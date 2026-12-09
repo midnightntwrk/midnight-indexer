@@ -5,4 +5,7 @@
 ignore = [
   { id = "RUSTSEC-2026-0190", reason = "anyhow 1.0.102 in cargo-chef 0.1.78's lockfile; cargo-chef never calls Error::downcast_mut, and no cargo-chef release locks anyhow >= 1.0.103 yet" },
   { id = "RUSTSEC-2026-0204", reason = "crossbeam-epoch 0.9.18 in cargo-chef 0.1.78's lockfile, reached only through ignore's directory walker, which never formats Atomic/Shared pointers; no cargo-chef release locks >= 0.9.20 yet" },
+  { id = "RUSTSEC-2026-0649", reason = "serde_json 1.0.149 in cargo-chef 0.1.78's lockfile and 1.0.145 in cargo-auditable 0.7.7's; RawValue exists only with the raw_value feature, which neither tool enables; no release of either locks >= 1.0.157 yet" },
+  { id = "RUSTSEC-2026-0650", reason = "serde_json 1.0.149 in cargo-chef 0.1.78's lockfile and 1.0.145 in cargo-auditable 0.7.7's; the RawValue token path is compiled only with the raw_value feature, which neither tool enables, and both parse only JSON that cargo, rustc or the same image build produced; no release of either locks >= 1.0.157 yet" },
+  { id = "RUSTSEC-2026-0659", reason = "serde_json 1.0.149 in cargo-chef 0.1.78's lockfile and 1.0.145 in cargo-auditable 0.7.7's; no type either tool deserializes has bool map keys; no release of either locks >= 1.0.156 yet" },
 ]

@@ -54,7 +54,10 @@ RUN : "${MIDNIGHT_INDEXER_GIT_SHA:?build arg required}" && \
     mv /build/midnight-indexer/config.yaml /runtime/opt/midnight-indexer
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+# Debian publishes security fixes to trixie-security weeks before it republishes trixie-slim.
+# BuildKit reuses this layer from cache until the base digest or this command changes.
 RUN apt-get update && \
+    apt-get upgrade -y --no-install-recommends && \
     apt-get install -y --no-install-recommends ca-certificates=20250419+deb13u1 && \
     rm -rf /var/lib/apt/lists/*
 RUN useradd -u 10001 -d /nonexistent -s /usr/sbin/nologin -M -c "" appuser && \
