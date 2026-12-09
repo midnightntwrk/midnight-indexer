@@ -13,6 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { randomBytes } from 'crypto';
 import type { TestContext } from 'vitest';
 import { env } from 'environment/model';
 import log from '@utils/logging/logger';
@@ -395,14 +396,16 @@ describe.skipIf(skipNight)('unshielded NIGHT transactions', NIGHT_SUITE_OPTS, ()
     /**
      * Validates event subscription behavior for an empty wallet.
      *
-     * @given an empty wallet subscribed to unshielded transaction events
+     * @given a wallet derived from a fresh random seed, subscribed to unshielded transaction events
      * @when no transactions are performed
      * @then only ProgressUpdate events should be emitted by the indexer
      */
     test('should emit only ProgressUpdate for empty wallet', async (ctx: TestContext) => {
       ctx.task!.meta.custom = { labels: ['Wallet', 'Subscription', 'EmptyWallet'] };
 
-      const emptySeed = '000000000000000000000000000000000000000000000000000000000000000E';
+      // A fresh random seed per run: a fixed "known empty" seed stops being empty as soon as
+      // anyone funds it (as happened on devnet), and a funded address never becomes empty again.
+      const emptySeed = randomBytes(32).toString('hex');
       const emptyAddress = (await deriveAddresses(emptySeed, scenario.toolkit)).unshielded;
       log.debug(`Empty wallet address: ${emptyAddress}`);
 

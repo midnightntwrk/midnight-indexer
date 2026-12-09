@@ -14,7 +14,6 @@
 // limitations under the License.
 
 import log from '@utils/logging/logger';
-import { env, EnvironmentName } from 'environment/model';
 import type { TestContext } from 'vitest';
 import '@utils/logging/test-logging-hooks';
 import dataProvider from '@utils/testdata-provider';
@@ -436,7 +435,9 @@ describe('contract action subscriptions', () => {
 
   // Expected blocks, hashes and states come from the hard fork fixture and the node, never from
   // the indexer under test.
-  describe.runIf(env.getCurrentEnvironmentName() === EnvironmentName.DEVNET)(
+  // Runs wherever the fixture declares a hard fork: a chain that crossed none (or was reset
+  // since) has no ledger-hard-fork.jsonc and skips.
+  describe.runIf(dataProvider.getLedgerHardFork() !== null)(
     'a subscription from before a ledger hard fork to a contract untouched since',
     () => {
       /**
@@ -459,7 +460,7 @@ describe('contract action subscriptions', () => {
             labels: ['Subscription', 'ContractAction', 'StateAt', 'HardFork'],
           };
           const fork = dataProvider.getLedgerHardFork();
-          if (!fork) throw new Error('devnet must declare the hard fork it crossed');
+          if (!fork) throw new Error('no ledger hard fork fixture for this environment');
           const { 'contract-address': address, 'contract-actions': actions } =
             fork['untouched-contracts'][0];
           const latest = actions.at(-1)!;

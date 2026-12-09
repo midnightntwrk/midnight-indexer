@@ -16,12 +16,13 @@
   // A cardano address that is registered for dust production and has had backing NIGHT UTXOs spent
   // on the Midnight chain, so a fresh dustGenerations(startIndex=0) subscription returns at least
   // one DustGenerationDtimeUpdateItem. Used as the regression fixture for #1167.
-  // Observed on 2026-06-03: 19 DustGenerationsItem + 9 DustGenerationDtimeUpdateItem events.
-  // Also present in the multi-utxo array (first entry); duplicated here for named access.
-  // Stale since the ledger-9 fork (block 3370894): its spent generations were wiped, and on
-  // 2026-11-04 it yields 10 DustGenerationsItem + 0 dtime updates. The dtime cutoff tests now
-  // use `with-dtime-updates` from dust-addresses.jsonc instead.
-  "registered-with-dust-and-spent": "stake_test1uqg6d2c4nmmf8088j8cejsxdcanms5x6et5x87rg6v5x03shyhyd8",
+  // Observed on qanet 2026-12-08: 9 DustGenerationsItem + 1 DustGenerationDtimeUpdateItem events
+  // on a tip-pinned subscription with dtimeCutoffHeight=0 (nightBalance=1000000000). The same
+  // stake key serves this entry on devnet.
+  // The previous address (stake_test1uqg6...hyhyd8, still the first multi-utxo entry) went stale
+  // at the ledger-9 fork (block 3370894): its spent generations were wiped and it replays no
+  // dtime updates.
+  "registered-with-dust-and-spent": "stake_test1upulazt8m97jacjuxu96k5nr2r0ynee86u7aa459st6jwrcu9mazg",
 
   // ---------------------------------------------------------------------------
   // Multi-UTXO candidates for the #926 aggregation test (best-effort fixture).
@@ -48,37 +49,37 @@
       "expectedUtxoCount": 10,
       "expectedTotalRaw": 5000004000,
       "individualAmountsRaw": [
-        500000400, 500000400, 500000400, 500000400, 500000400,
-        500000400, 500000400, 500000400, 500000400, 500000400
-      ]
+        500000400, 500000400, 500000400, 500000400, 500000400, 500000400, 500000400, 500000400,
+        500000400, 500000400,
+      ],
     },
     {
       "cardanoAddress": "addr_test1qp84q59csf2yhc3a3he20klnxtvgzc6uck5a6pvjra9t9zq8ljdz8cndgg4z4lsg7vqyf0jsztpg4zvglnz4ljhr5mtq3j68rw",
       "cardanoStakeKey": "stake_test1uqrlex3rufk5y232lcy0xqzyhegp9s523xy0e32let36d4s5ee3rj",
       "expectedUtxoCount": 4,
       "expectedTotalRaw": 3500,
-      "individualAmountsRaw": [1000, 1000, 1000, 500]
+      "individualAmountsRaw": [1000, 1000, 1000, 500],
     },
     {
       "cardanoAddress": "addr_test1qp90avl77mgdjmldxkfwvxdm8r7375t87x8924l3zayyus42htzxcezl646tvslqh9e5e5j6m6s09es7u5gxwvqh3fsq7ycw37",
       "cardanoStakeKey": "stake_test1uz4t43rvv30a2a9kg0stju6v6fddag8juc0w2yr8xqtc5cqtz6mvf",
       "expectedUtxoCount": 3,
       "expectedTotalRaw": 120950,
-      "individualAmountsRaw": [10950, 100000, 10000]
+      "individualAmountsRaw": [10950, 100000, 10000],
     },
     {
       "cardanoAddress": "addr_test1qp24chce0j4970wdu9zseqwrm7lkdhyefeu74sxaygtuck643tuv7gnz3jrpgc80a9p9jlzsngj6fu30tx09umay3ggqv6sf9l",
       "cardanoStakeKey": "stake_test1up2c47x0yf3geps5vrh7jsje03gf5fdy7gh4n8j7d7jg5yqdum7mv",
       "expectedUtxoCount": 3,
       "expectedTotalRaw": 300,
-      "individualAmountsRaw": [100, 100, 100]
+      "individualAmountsRaw": [100, 100, 100],
     },
     {
       "cardanoAddress": "addr_test1qq9l4u52ez4888n876jqvq2fcp8wr7hsluz9ne45rueqpzmf8rqfxzaxunht2lgv2knxzehf6h29c5cg8ezzfqckkdcqc2ayup",
       "cardanoStakeKey": "stake_test1up5n3synpwnwfm4405x9tfnpvm5at4zu2vyru3pysvttxuq7c4rjs",
       "expectedUtxoCount": 3,
       "expectedTotalRaw": 300,
-      "individualAmountsRaw": [100, 100, 100]
-    }
-  ]
+      "individualAmountsRaw": [100, 100, 100],
+    },
+  ],
 }

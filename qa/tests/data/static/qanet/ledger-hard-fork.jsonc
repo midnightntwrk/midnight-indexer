@@ -1,0 +1,38 @@
+// The ledger 8 -> 9 hard fork qanet crossed on 2026-11-03 (runtime spec 1000300 at block
+// 3,370,893 -> 2001100 at block 3,370,894; a fork, not a reset), and a contract deployed and
+// last called before it (found with the block-scanner, verified untouched on 2026-12-08).
+//
+// "Untouched" is a claim about the live chain: if the contract is ever called again, its
+// latest action moves past the fork and this entry must be replaced.
+{
+  "fork-block": {
+    "height": 3370894,
+    "hash": "5c338d4524c65a52c546faa69229820ae739baad804207c6802e515b4ce0feaf",
+    "protocol-version": 2001100
+  },
+  "untouched-contracts": [
+    {
+      "contract-address": "6a22af8ee485c334c4bf9b6cc4fea95476d1bee05be3216f2438b8188a48ac6a",
+      "contract-actions": [
+        {
+          "action-type": "ContractDeploy",
+          "block-height": 3351330,
+          "block-hash": "b36818c88d4b682b40e743569a9816897df87b965e2719f61770e9ba76e75fee",
+          "transaction-hash": "fedbf79911872667d7db431859b614d6cc1d60d25e4086e90e33a52719e465f8"
+        },
+        {
+          "action-type": "ContractCall",
+          "block-height": 3351621,
+          "block-hash": "c2f2a92587deca8a8b05d2d60c31f4e60bd46f803ebafb1da9f0006231c20b04",
+          "transaction-hash": "8bdd428aa9db9be2291126a09f58a57c13225f83bc2c350bb45bc4f8e823d26b"
+        },
+        {
+          "action-type": "ContractCall",
+          "block-height": 3351925,
+          "block-hash": "15d561f9c26d2e9bd8918638429158354d7fa379e297e19878c7571cd1e296a3",
+          "transaction-hash": "0a7152a30e55ef7fd7b3662499f1df27ee72cff39fad0747ee980fbdbb458833"
+        }
+      ]
+    }
+  ]
+}
