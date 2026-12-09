@@ -49,6 +49,7 @@ const BOB: &str = "8eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26
 const BOB_SS58: &str = "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty";
 /// The indexer secret used when `APP__INFRA__SECRET` is unset.
 const FALLBACK_SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const MOCK_REGISTRATIONS_PATH: &str = "/tmp/mock-registrations.json";
 /// `ConsensusEngine::schedule_flip`, SCALE-encoded: pallet index 10, call index 0.
 const SCHEDULE_FLIP_CALL: &str = "0x0a00";
 /// The public key the dev node credits block rewards to.
@@ -106,8 +107,36 @@ async fn babe_flip_with_skipped_epoch() -> anyhow::Result<()> {
         json!(BOB_SS58);
     let chainspec_path = temp_dir.path().join("chainspec.json");
     container::write_input(&chainspec_path, chainspec.to_string())?;
+
+    // Committee rotations take their session keys from the mock registrations.
+    let registrations = container::command(&[
+        "run",
+        "--rm",
+        "--entrypoint",
+        "cat",
+        &node_image,
+        "/res/mock-bridge-data/default-registrations.json",
+    ])?;
+    let mut registrations: Value =
+        serde_json::from_str(&registrations).context("parse mock registrations")?;
+    for epoch in registrations
+        .as_array_mut()
+        .context("mock registrations must contain an array of epochs")?
+    {
+        let candidate = epoch["permissioned"]
+            .as_array_mut()
+            .and_then(|candidates| {
+                candidates
+                    .iter_mut()
+                    .find(|candidate| candidate["aura_pub_key"] == ALICE)
+            })
+            .context("mock registrations must include Alice's Aura key")?;
+        candidate["babe_pub_key"] = json!(BOB);
+    }
+    let registrations_path = temp_dir.path().join("mock-registrations.json");
+    container::write_input(&registrations_path, registrations.to_string())?;
     println!(
-        "[1] dev chain-spec: {SLOTS_PER_EPOCH}-slot epochs, validator keys Aura {}, BABE {}",
+        "[1] dev chain spec and mock registrations: {SLOTS_PER_EPOCH}-slot epochs, validator keys Aura {}, BABE {}",
         key_name(Some(ALICE)),
         key_name(Some(BOB))
     );
@@ -139,10 +168,17 @@ async fn babe_flip_with_skipped_epoch() -> anyhow::Result<()> {
         "-e",
         "APPEND_ARGS=--rpc-methods unsafe",
         "-e",
+        &format!("MOCK_REGISTRATIONS_FILE={MOCK_REGISTRATIONS_PATH}"),
+        "-e",
         &format!("SIDECHAIN_BLOCK_BENEFICIARY={SIDECHAIN_BLOCK_BENEFICIARY}"),
         &node_image,
     ])?;
     container::copy_input(&node_container, &chainspec_path, "/chainspec.json")?;
+    container::copy_input(
+        &node_container,
+        &registrations_path,
+        MOCK_REGISTRATIONS_PATH,
+    )?;
     container::command(&["start", &node_container])?;
     let node_rpc_port = container::port(&node_container, "9944/tcp")?;
     let node_rpc = format!("http://localhost:{node_rpc_port}");
