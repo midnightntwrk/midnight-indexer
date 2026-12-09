@@ -104,7 +104,7 @@ jobs:
           done
 
   build-and-push:
-    name: Build and push (${{ matrix.image.name }}, ${{ matrix.platform.arch }})
+    name: Build and push (${{ matrix.platform.arch }})
     needs: resolve-registry
     runs-on: ${{ matrix.platform.runner }}
     permissions:
@@ -116,10 +116,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image:
-          - name: midnight-indexer
-            description: Midnight Indexer
-        # Each (image, arch) is an independent parallel job publishing an arch-suffixed tag, built
+        # Each architecture is an independent parallel job publishing an arch-suffixed tag, built
         # natively on a runner of that arch. The amd64 build cache uses an unsuffixed tag.
         # Neither build blocks the other, and each -amd64/-arm64 tag is
         # available as soon as that arch finishes. The downstream merge-manifests job then assembles
@@ -182,9 +179,9 @@ jobs:
           # midnightntwrk org until it is sunset. Tag builds also push to Docker
           # Hub, which is the registry docker-compose.yaml defaults to.
           images: &published-images |
-            ${{ env.REGISTRY }}/${{ matrix.image.name }}
-            ${{ needs.resolve-registry.outputs.registry == '' && format('ghcr.io/midnight-ntwrk/{0}', matrix.image.name) || '' }}
-            ${{ needs.resolve-registry.outputs.registry == '' && github.ref_type == 'tag' && format('midnightntwrk/{0}', matrix.image.name) || '' }}
+            ${{ env.REGISTRY }}/midnight-indexer
+            ${{ needs.resolve-registry.outputs.registry == '' && 'ghcr.io/midnight-ntwrk/midnight-indexer' || '' }}
+            ${{ needs.resolve-registry.outputs.registry == '' && github.ref_type == 'tag' && 'midnightntwrk/midnight-indexer' || '' }}
           # onlatest arch-suffixes the `latest` tag release tags get, which merge-manifests expects.
           flavor: |
             suffix=${{ matrix.platform.suffix }},onlatest=true
@@ -193,8 +190,8 @@ jobs:
             ${{ github.ref_type != 'tag' && format('type=sha,prefix={0}-,format=short', env.VERSION) || '' }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.title=${{ matrix.image.name }}
-            org.opencontainers.image.description=${{ matrix.image.description }}
+            org.opencontainers.image.title=midnight-indexer
+            org.opencontainers.image.description=Midnight Indexer
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -207,7 +204,7 @@ jobs:
           REGISTRY: *resolved-registry
         with:
           context: .
-          file: ./${{ matrix.image.name }}/Dockerfile
+          file: ./midnight-indexer/Dockerfile
           # Export the image to the runner's Docker daemon (`buildx build --load`) instead of
           # leaving it in the BuildKit container, so syft can read it as docker:<tag>. Not pushed:
           # `local/` below is only a tag name. Works because each job builds a single platform.
@@ -223,17 +220,17 @@ jobs:
             CARGO_CHEF_VERSION=${{ env.CARGO_CHEF_VERSION }}
             MIDNIGHT_INDEXER_GIT_SHA=${{ env.GIT_SHA }}
           platforms: linux/${{ matrix.platform.arch }}
-          tags: local/${{ matrix.image.name }}:check
+          tags: local/midnight-indexer:check
           # Upstream builds reuse layers from the legacy cache during registry migration.
           cache-from: &cache-from |
-            type=registry,ref=${{ env.REGISTRY }}/${{ matrix.image.name }}:buildcache${{ matrix.platform.cache_scope }}
-            type=registry,ref=${{ env.REGISTRY }}/${{ matrix.image.name }}:buildcache-${{ env.PROFILE }}${{ matrix.platform.cache_scope }}
-            ${{ needs.resolve-registry.outputs.registry == '' && format('type=registry,ref=ghcr.io/midnight-ntwrk/{0}:buildcache{1}', matrix.image.name, matrix.platform.cache_scope) || '' }}
-            ${{ needs.resolve-registry.outputs.registry == '' && format('type=registry,ref=ghcr.io/midnight-ntwrk/{0}:buildcache-{1}{2}', matrix.image.name, env.PROFILE, matrix.platform.cache_scope) || '' }}
+            type=registry,ref=${{ env.REGISTRY }}/midnight-indexer:buildcache${{ matrix.platform.cache_scope }}
+            type=registry,ref=${{ env.REGISTRY }}/midnight-indexer:buildcache-${{ env.PROFILE }}${{ matrix.platform.cache_scope }}
+            ${{ needs.resolve-registry.outputs.registry == '' && format('type=registry,ref=ghcr.io/midnight-ntwrk/midnight-indexer:buildcache{0}', matrix.platform.cache_scope) || '' }}
+            ${{ needs.resolve-registry.outputs.registry == '' && format('type=registry,ref=ghcr.io/midnight-ntwrk/midnight-indexer:buildcache-{0}{1}', env.PROFILE, matrix.platform.cache_scope) || '' }}
 
       - name: Check the image reports its commit
         env:
-          IMAGE: ${{ matrix.image.name }}
+          IMAGE: midnight-indexer
         run: |
           version=$(docker run --rm --entrypoint "$IMAGE" "local/$IMAGE:check" --version)
           echo "$version"
@@ -256,7 +253,7 @@ jobs:
       - name: Check the image SBOM lists the Rust crates
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
-          IMAGE: local/${{ matrix.image.name }}:check
+          IMAGE: local/midnight-indexer:check
         run: |
           "$SYFT" scan "docker:$IMAGE" -o syft-json="$RUNNER_TEMP/sbom.syft.json"
           crates=$(jq '[.artifacts[] | select(.type == "rust-crate")] | length' "$RUNNER_TEMP/sbom.syft.json")
@@ -281,7 +278,7 @@ jobs:
           REGISTRY: *resolved-registry
         with:
           context: .
-          file: ./${{ matrix.image.name }}/Dockerfile
+          file: ./midnight-indexer/Dockerfile
           push: true
           secrets: *fetch-token
           build-args: *build-args
@@ -291,25 +288,20 @@ jobs:
           cache-from: *cache-from
           # Keep layers containing private Cargo sources out of the runtime image package.
           cache-to: |
-            ${{ env.FETCH != 'true' && format('type=registry,ref={0}/{1}:buildcache{2},mode=max', env.REGISTRY, matrix.image.name, matrix.platform.cache_scope) || '' }}
-            ${{ env.FETCH != 'true' && format('type=registry,ref={0}/{1}:buildcache-{2}{3},mode=max', env.REGISTRY, matrix.image.name, env.PROFILE, matrix.platform.cache_scope) || '' }}
+            ${{ env.FETCH != 'true' && format('type=registry,ref={0}/midnight-indexer:buildcache{1},mode=max', env.REGISTRY, matrix.platform.cache_scope) || '' }}
+            ${{ env.FETCH != 'true' && format('type=registry,ref={0}/midnight-indexer:buildcache-{1}{2},mode=max', env.REGISTRY, env.PROFILE, matrix.platform.cache_scope) || '' }}
           # Attaches an SPDX SBOM to the published image, next to its provenance. BuildKit runs this
           # syft-based scanner image on the final stage; pinned by digest and bumped by hand.
           attests: |
             type=sbom,generator=docker/buildkit-syft-scanner:1.12.1@sha256:873a7458c3c8ac8e32c7b796c10e1600b07b963d2aa000a72a2d97aaaa2d6315
 
   merge-manifests:
-    name: Merge multi-arch manifest (${{ matrix.image.name }})
+    name: Merge multi-arch manifest
     needs: [build-and-push, resolve-registry]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        image:
-          - name: midnight-indexer
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
