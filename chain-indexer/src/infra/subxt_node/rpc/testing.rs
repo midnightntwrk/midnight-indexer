@@ -222,7 +222,7 @@ impl Transport for Arc<FakeNode> {
     async fn batch(&self, calls: &[Call]) -> Result<Vec<CallResult>, TransportError> {
         let disconnect = self
             .disconnects
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok();
         if disconnect || self.connection_lost.load(Ordering::SeqCst) {
             return Err(TransportError::Disconnected("fake disconnect".into()));
@@ -230,7 +230,7 @@ impl Transport for Arc<FakeNode> {
 
         let timeout = self
             .timeouts
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok();
         if timeout
             || self
@@ -316,7 +316,7 @@ impl Transport for Arc<FakeNode> {
         self.reconnects.fetch_add(1, Ordering::SeqCst);
         let failing = self
             .failing_reconnects
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok();
         if failing {
             Err(TransportError::Disconnected(

@@ -684,7 +684,7 @@ async fn emitted_heights(
 fn first(n: usize) -> impl Fn() -> bool + Send + Sync + 'static {
     let left = AtomicUsize::new(n);
     move || {
-        left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+        left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
             left.checked_sub(1)
         })
         .is_ok()
