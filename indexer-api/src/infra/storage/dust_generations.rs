@@ -341,6 +341,15 @@ impl DustGenerationsStorage for Storage {
     ) -> impl Stream<Item = Result<DustNullifierTransaction, sqlx::Error>> + Send {
         let pool = self.pool.clone();
         let nullifier_prefixes = lookup_prefixes(nullifier_prefixes);
+        let from = from_block.min(i64::MAX as u64) as i64;
+        let to = to_block.min(i64::MAX as u64) as i64;
+        #[cfg(feature = "standalone")]
+        let wide_range = {
+            // One byte matches roughly 1/256 of all nullifiers. For small windows, or a
+            // window narrower than that fraction of the chain, let SQLite seek by height.
+            const BYTE_VALUES: u64 = 256;
+            to_block.saturating_sub(from_block) >= BYTE_VALUES.max(to_block / BYTE_VALUES)
+        };
 
         try_stream! {
             for prefix in &nullifier_prefixes {
@@ -354,11 +363,24 @@ impl DustGenerationsStorage for Storage {
                         JOIN blocks b ON b.id = dn.block_id
                         WHERE
                     "});
+                    #[cfg(feature = "standalone")]
+                    if prefix.len() == 1 && wide_range {
+                        // Entries in the SQLite prefix-byte index are ordered by rowid
+                        // within each byte, so the next page can seek straight to its cursor.
+                        query.push(" substr(dn.nullifier, 1, 1) = ").push_bind(prefix.as_slice());
+                    } else {
+                        prefix_range(&mut query, "dn.nullifier", prefix);
+                    }
+                    #[cfg(feature = "cloud")]
                     prefix_range(&mut query, "dn.nullifier", prefix);
-                    query
-                        .push(" AND b.height >= ").push_bind(from_block.min(i64::MAX as u64) as i64)
-                        .push(" AND b.height <= ").push_bind(to_block.min(i64::MAX as u64) as i64)
-                        .push(" AND dn.id > ").push_bind(cursor)
+
+                    if from == to {
+                        query.push(" AND b.height = ").push_bind(from);
+                    } else {
+                        query.push(" AND b.height BETWEEN ").push_bind(from)
+                            .push(" AND ").push_bind(to);
+                    }
+                    query.push(" AND dn.id > ").push_bind(cursor)
                         .push(" ORDER BY dn.id LIMIT ").push_bind(batch_size.get() as i64);
 
                     let rows = query
@@ -366,10 +388,9 @@ impl DustGenerationsStorage for Storage {
                         .fetch_all(&*pool)
                         .await?;
 
-                    match rows.last() {
-                        Some(last) => cursor = last.0,
-                        None => break,
-                    }
+                    let next_cursor = rows.last()
+                        .filter(|_| rows.len() == batch_size.get() as usize)
+                        .map(|row| row.0);
 
                     for (_, nullifier_le_bytes, commitment_le_bytes, transaction_id, transaction_hash, block_height, block_hash) in rows {
                         yield DustNullifierTransaction {
@@ -380,6 +401,11 @@ impl DustGenerationsStorage for Storage {
                             block_height: block_height as u32,
                             block_hash,
                         };
+                    }
+
+                    match next_cursor {
+                        Some(id) => cursor = id,
+                        None => break,
                     }
                 }
             }
