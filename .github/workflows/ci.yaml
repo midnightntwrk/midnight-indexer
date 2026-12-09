@@ -143,8 +143,11 @@ jobs:
     steps: &test-steps
       - *checkout
 
-      - name: Login to GHCR
-        if: github.job == 'test-with-package-access'
+      - &registry-login
+        name: Login to GHCR
+        if: >-
+          github.job == 'test-with-package-access' ||
+          (github.job == 'e2e' && github.event.repository.private && startsWith(vars.NODE_IMAGE, 'ghcr.io/'))
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         env:
           NODE_IMAGE_TOKEN: >-
@@ -155,7 +158,8 @@ jobs:
           username: ${{ env.NODE_IMAGE_TOKEN != '' && vars.NODE_IMAGE_USERNAME || github.actor }}
           password: ${{ (vars.NODE_IMAGE_USERNAME && env.NODE_IMAGE_TOKEN) || github.token }}
 
-      - name: Pre-pull Docker images
+      - &pull-node-image
+        name: Pre-pull Docker images
         run: |
           NODE_VERSION=$(tail -n 1 NODE_VERSIONS)
           echo "Pre-pulling $NODE_IMAGE:$NODE_VERSION..."
@@ -163,12 +167,14 @@ jobs:
           docker pull "$NODE_IMAGE:$NODE_VERSION" || \
           docker pull "$NODE_IMAGE:$NODE_VERSION"
 
-      - name: Install Rust
+      - &install-rust
+        name: Install Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{needs.changes.outputs.toolchain}}
 
-      - name: Install nextest
+      - &install-nextest
+        name: Install nextest
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: nextest
@@ -184,7 +190,8 @@ jobs:
           # PR caches are visible only to their own PR, so only main saves.
           save-if: ${{github.ref == 'refs/heads/main'}}
 
-      - name: Init Env Vars
+      - &init-env
+        name: Init Env Vars
         uses: ./.github/actions/init-env
 
       - *fetch
@@ -223,6 +230,43 @@ jobs:
           printf 'Without package access: %s\nWith package access: %s\n' "$WITHOUT_PACKAGE_ACCESS" "$WITH_PACKAGE_ACCESS"
           [[ "$WITHOUT_PACKAGE_ACCESS/$WITH_PACKAGE_ACCESS" == success/skipped ||
              "$WITHOUT_PACKAGE_ACCESS/$WITH_PACKAGE_ACCESS" == skipped/success ]]
+
+  e2e:
+    runs-on: ${{ vars.TEST_RUNNER || 'ubuntu-latest-8-core-x64' }}
+    needs: [changes]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    env: *test-env
+    steps:
+      - *checkout
+      - *registry-login
+      - *pull-node-image
+      - *install-rust
+      - *install-nextest
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{github.ref == 'refs/heads/main'}}
+
+      - *init-env
+      - *fetch
+
+      # Matching package and target selections let nextest reuse Cargo's build artifacts.
+      - name: Build the release indexer and end-to-end tests
+        run: cargo build --locked --release -p midnight-indexer -p indexer-tests --tests --bin midnight-indexer
+
+      - name: Run Docker-backed end-to-end tests
+        run: |
+          # These harnesses use the complete image reference.
+          NODE_VERSION=$(tail -n 1 NODE_VERSIONS)
+          export NODE_IMAGE="$NODE_IMAGE:$NODE_VERSION"
+          cargo nextest run --locked --release -p midnight-indexer -p indexer-tests \
+            --tests --bin midnight-indexer --run-ignored only --no-tests fail \
+            --test-threads 2 -E 'package(=indexer-tests) & kind(test)'
 
   doc:
     runs-on: ubuntu-latest
