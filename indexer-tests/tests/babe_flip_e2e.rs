@@ -18,8 +18,7 @@
 //! before the first BABE block, Bob from it on. Epochs are shortened to 10 slots, governance
 //! schedules the flip, and pausing the node past an epoch skips one.
 //!
-//! Requires Docker (Docker Desktop on macOS, e.g. `DOCKER_CONTEXT=desktop-linux`) and the release
-//! build of `midnight-indexer`:
+//! Requires a container engine and a release build of `midnight-indexer`.
 //!
 //! ```text
 //! cargo build --release -p midnight-indexer
@@ -27,6 +26,7 @@
 //! ```
 
 use anyhow::{Context, bail};
+use indexer_tests::container;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -61,7 +61,7 @@ const SKIP_PAUSE: Duration = Duration::from_secs(130);
 const SLOTS_PER_EPOCH: u64 = 10;
 const WS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
-/// Docker resources and the indexer process, removed when the test ends.
+/// Container resources and the indexer process, removed when the test ends.
 struct Cleanup {
     network: String,
     node_container: String,
@@ -74,13 +74,13 @@ impl Drop for Cleanup {
             let _ = indexer.kill();
             let _ = indexer.wait();
         }
-        let _ = docker(&["rm", "-f", &self.node_container]);
-        let _ = docker(&["network", "rm", &self.network]);
+        let _ = container::command(&["rm", "-f", &self.node_container]);
+        let _ = container::command(&["network", "rm", &self.network]);
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "boots docker containers and drives a live consensus flip; run explicitly"]
+#[ignore = "starts containers and drives a live consensus flip; run explicitly"]
 async fn babe_flip_with_skipped_epoch() -> anyhow::Result<()> {
     let node_version = latest_node_version()?;
     let node_image = env::var("NODE_IMAGE")
@@ -90,13 +90,13 @@ async fn babe_flip_with_skipped_epoch() -> anyhow::Result<()> {
     let temp_dir = tempfile::tempdir().context("create tempdir")?;
 
     // 1. A dev chain-spec with short epochs and a distinct BABE key.
-    let chainspec = docker(&[
+    let chainspec = container::command(&[
         "run",
         "--rm",
         "-e",
         "CFG_PRESET=dev",
         &node_image,
-        "build-spec",
+        "export-chain-spec",
     ])?;
     let mut chainspec = serde_json::from_str::<Value>(&chainspec).context("parse chain-spec")?;
     let config = &mut chainspec["genesis"]["runtimeGenesis"]["config"];
@@ -105,7 +105,7 @@ async fn babe_flip_with_skipped_epoch() -> anyhow::Result<()> {
     config["sessionCommitteeManagement"]["initialAuthorities"][0]["Permissioned"]["keys"]["babe"] =
         json!(BOB_SS58);
     let chainspec_path = temp_dir.path().join("chainspec.json");
-    fs::write(&chainspec_path, chainspec.to_string()).context("write chain-spec")?;
+    container::write_input(&chainspec_path, chainspec.to_string())?;
     println!(
         "[1] dev chain-spec: {SLOTS_PER_EPOCH}-slot epochs, validator keys Aura {}, BABE {}",
         key_name(Some(ALICE)),
@@ -116,16 +116,14 @@ async fn babe_flip_with_skipped_epoch() -> anyhow::Result<()> {
     let suffix = std::process::id();
     let network = format!("babe-flip-e2e-{suffix}");
     let node_container = format!("babe-flip-e2e-node-{suffix}");
-    docker(&["network", "create", &network])?;
+    container::command(&["network", "create", &network])?;
     let mut cleanup = Cleanup {
         network: network.clone(),
         node_container: node_container.clone(),
         indexer: None,
     };
-    let node_rpc_port = free_port()?;
-    docker(&[
-        "run",
-        "-d",
+    container::command(&[
+        "create",
         "--name",
         &node_container,
         "--network",
@@ -133,19 +131,20 @@ async fn babe_flip_with_skipped_epoch() -> anyhow::Result<()> {
         "--network-alias",
         "node",
         "-p",
-        &format!("{node_rpc_port}:9944"),
+        "127.0.0.1::9944",
         "-e",
         "CFG_PRESET=dev",
         "-e",
-        "CHAIN=/chainspec/chainspec.json",
+        "CHAIN=/chainspec.json",
         "-e",
         "APPEND_ARGS=--rpc-methods unsafe",
         "-e",
         &format!("SIDECHAIN_BLOCK_BENEFICIARY={SIDECHAIN_BLOCK_BENEFICIARY}"),
-        "-v",
-        &format!("{}:/chainspec/chainspec.json", chainspec_path.display()),
         &node_image,
     ])?;
+    container::copy_input(&node_container, &chainspec_path, "/chainspec.json")?;
+    container::command(&["start", &node_container])?;
+    let node_rpc_port = container::port(&node_container, "9944/tcp")?;
     let node_rpc = format!("http://localhost:{node_rpc_port}");
     // The dev chain rejects the council's governance transactions with `Inability to pay some
     // fees` when they are submitted at block 1 or 2. They succeed once the chain is past block 5.
@@ -153,7 +152,11 @@ async fn babe_flip_with_skipped_epoch() -> anyhow::Result<()> {
         let height = node::best_height(&node_rpc).await.unwrap_or_default();
         Ok((height >= 5).then_some(()))
     })
-    .await?;
+    .await
+    .with_context(|| match container::logs(&node_container) {
+        Ok(logs) => format!("{node_container} logs\n{logs}"),
+        Err(error) => format!("could not read {node_container} logs: {error:#}"),
+    })?;
     node::rpc(
         &node_rpc,
         "author_insertKey",
@@ -170,21 +173,22 @@ async fn babe_flip_with_skipped_epoch() -> anyhow::Result<()> {
 
     // 4. The flip, scheduled through governance.
     let call_path = temp_dir.path().join("schedule_flip.hex");
-    fs::write(&call_path, SCHEDULE_FLIP_CALL).context("write call")?;
-    docker(&[
-        "run",
-        "--rm",
-        "--network",
-        &network,
-        "-v",
-        &format!("{}:/call/schedule_flip.hex", call_path.display()),
-        &toolkit_image,
-        "root-call",
-        "--rpc-url",
-        "ws://node:9944",
-        "--encoded-call-file",
-        "/call/schedule_flip.hex",
-    ])?;
+    container::write_input(&call_path, SCHEDULE_FLIP_CALL)?;
+    container::run(
+        &format!("babe-flip-e2e-toolkit-{suffix}"),
+        &[
+            "--network",
+            &network,
+            &toolkit_image,
+            "root-call",
+            "--rpc-url",
+            "ws://node:9944",
+            "--encoded-call-file",
+            "/schedule_flip.hex",
+        ],
+        Some((&call_path, "/schedule_flip.hex")),
+        None,
+    )?;
     let scheduled_height = node::best_height(&node_rpc).await?;
     println!(
         "[4] flip scheduled at block {scheduled_height} (session {}, Midnight epoch {})",
@@ -207,9 +211,9 @@ async fn babe_flip_with_skipped_epoch() -> anyhow::Result<()> {
          two epochs, to skip one",
         SKIP_PAUSE.as_secs()
     );
-    docker(&["pause", &node_container])?;
+    container::command(&["pause", &node_container])?;
     sleep(SKIP_PAUSE).await;
-    docker(&["unpause", &node_container])?;
+    container::command(&["unpause", &node_container])?;
     // The node may seal a block between reading `paused_height` and pausing, so the skip lies
     // between two consecutive blocks within the next few.
     wait_for(
@@ -375,21 +379,6 @@ fn latest_node_version() -> anyhow::Result<String> {
 fn free_port() -> anyhow::Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").context("bind ephemeral port")?;
     Ok(listener.local_addr().context("local addr")?.port())
-}
-
-fn docker(args: &[&str]) -> anyhow::Result<String> {
-    let output = Command::new("docker")
-        .args(args)
-        .output()
-        .with_context(|| format!("run docker {}", args.join(" ")))?;
-    if !output.status.success() {
-        bail!(
-            "docker {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 mod node {

@@ -11,5 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub mod container;
 pub mod e2e;
 pub mod graphql_ws_client;

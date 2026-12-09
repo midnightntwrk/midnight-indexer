@@ -14,7 +14,7 @@
 //! The indexer reads finalized blocks only, against a dev chain of two authorities, Alice and
 //! Bob, whose finality needs both: with Bob's node stopped or the two partitioned, Alice's best
 //! chain grows past the finalized height until the nodes meet again. Each test starts the nodes in
-//! Docker containers, from `NODE_IMAGE` or the latest image in `NODE_VERSIONS`.
+//! containers, from `NODE_IMAGE` or the latest image in `NODE_VERSIONS`.
 //!
 //! The indexer tests run the release build of `midnight-indexer`:
 //!
@@ -29,6 +29,7 @@ use chain_indexer::{
 };
 use http::HeaderMap;
 use indexer_common::domain::{BlockHash, BlockNumber};
+use indexer_tests::container;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -38,7 +39,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
-use tokio::time::sleep;
+use tokio::{time::sleep, try_join};
 
 /// Alice's node key, and the peer id it gives.
 const ALICE_NODE_KEY: &str = "0000000000000000000000000000000000000000000000000000000000000001";
@@ -70,7 +71,7 @@ const STALLED_WATCH: Duration = Duration::from_secs(90);
 /// and fails a height above it, where the node has a block on its best chain only. Finality is
 /// stalled with Bob's node stopped.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "boots docker containers; run explicitly"]
+#[ignore = "starts containers; run explicitly"]
 async fn resolve_answers_finalized_heights_only() -> anyhow::Result<()> {
     let chain = Chain::stalled().await?;
     let [alice, _] = &chain.authorities;
@@ -124,7 +125,7 @@ async fn resolve_answers_finalized_heights_only() -> anyhow::Result<()> {
 /// and finality resumes on Bob's fork, resolving chunk by chunk from either node in turn gives one linked chain, the same as
 /// from each node alone, without the blocks of Alice's fork.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "boots docker containers; run explicitly"]
+#[ignore = "starts containers; run explicitly"]
 async fn resolve_answers_the_finalized_chain_from_either_node() -> anyhow::Result<()> {
     let chain = Chain::forked().await?;
     let [alice, bob] = chain.authorities.each_ref().map(|node| node.url.clone());
@@ -228,10 +229,10 @@ async fn resolve_answers_the_finalized_chain_from_either_node() -> anyhow::Resul
 /// node's block at its height. Finality is stalled with Bob's node stopped, and resumes when the
 /// test starts it again.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "boots docker containers and needs a release build of midnight-indexer; run explicitly"]
+#[ignore = "starts containers and needs a release build of midnight-indexer; run explicitly"]
 async fn indexer_waits_for_finality() -> anyhow::Result<()> {
-    let chain = Chain::stalled().await?;
-    let [alice, bob] = &chain.authorities;
+    let mut chain = Chain::stalled().await?;
+    let [alice, bob] = &mut chain.authorities;
     let url = alice.url.clone();
     let stalled = finalized_height(&url).await?;
     let best = best_height(&url).await?;
@@ -307,7 +308,7 @@ async fn indexer_waits_for_finality() -> anyhow::Result<()> {
 /// Alice's node reorganizes onto Bob's fork and finality resumes there: the indexer holds the finalized chain, and none of
 /// the blocks of Alice's fork, which were never finalized.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "boots docker containers and needs a release build of midnight-indexer; run explicitly"]
+#[ignore = "starts containers and needs a release build of midnight-indexer; run explicitly"]
 async fn indexer_indexes_finalized_blocks_only() -> anyhow::Result<()> {
     let chain = Chain::forked().await?;
     let [alice, _] = &chain.authorities;
@@ -411,7 +412,6 @@ struct Chain {
     /// The nodes of Alice and of Bob.
     authorities: [Node; 2],
     network: String,
-    _dir: TempDir,
 }
 
 /// The node of an authority of the chain.
@@ -443,11 +443,11 @@ impl Chain {
     /// fork of its own above the finalized height, Bob's the longer, as Alice's node is stopped
     /// for a while first.
     async fn forked() -> anyhow::Result<Self> {
-        let chain = Self::start().await?;
-        let [alice, bob] = &chain.authorities;
+        let mut chain = Self::start().await?;
         chain.peer().await?;
-        alice.wait_until_finalized(5).await?;
+        chain.authorities[0].wait_until_finalized(5).await?;
         chain.partition().await?;
+        let [alice, bob] = &mut chain.authorities;
         alice.stop()?;
         let bobs_best = best_height(&bob.url).await?;
         bob.wait_until_best(bobs_best + 6).await?;
@@ -470,7 +470,14 @@ impl Chain {
         let dir = tempfile::tempdir().context("create chain directory")?;
 
         // The dev chain spec, with Bob as a second authority and a committee kept for a day.
-        let chain_spec = docker(&["run", "--rm", "-e", "CFG_PRESET=dev", &image, "build-spec"])?;
+        let chain_spec = container::command(&[
+            "run",
+            "--rm",
+            "-e",
+            "CFG_PRESET=dev",
+            &image,
+            "export-chain-spec",
+        ])?;
         let mut chain_spec =
             serde_json::from_str::<Value>(&chain_spec).context("parse chain spec")?;
         let config = &mut chain_spec["genesis"]["runtimeGenesis"]["config"];
@@ -483,25 +490,35 @@ impl Chain {
             }}));
         config["sidechain"]["slotsPerEpoch"] = json!(SLOTS_PER_EPOCH);
         let chain_spec_path = dir.path().join("chain-spec.json");
-        fs::write(&chain_spec_path, chain_spec.to_string()).context("write chain spec")?;
+        container::write_input(&chain_spec_path, chain_spec.to_string())?;
 
         let suffix = std::process::id();
         let network = format!("finality-e2e-{suffix}");
-        docker(&["network", "create", &network])?;
-        let node = |name: &str, node_key: &str, peer_id: &'static str| -> anyhow::Result<Node> {
-            let container = format!("finality-e2e-{name}-{suffix}");
-            let port = free_port()?;
-            docker(&[
-                "run",
-                "-d",
+        let authorities = [
+            ("alice", ALICE_NODE_KEY, ALICE_PEER_ID),
+            ("bob", BOB_NODE_KEY, BOB_PEER_ID),
+        ];
+        container::command(&["network", "create", &network])?;
+        let mut chain = Self {
+            authorities: authorities.map(|(name, _, peer_id)| Node {
+                container: format!("finality-e2e-{name}-{suffix}"),
+                peer_id,
+                address: format!("/dns4/{name}/tcp/30333/p2p/{peer_id}"),
+                url: String::new(),
+            }),
+            network,
+        };
+        for (node, (name, node_key, _)) in chain.authorities.iter().zip(authorities) {
+            container::command(&[
+                "create",
                 "--name",
-                &container,
+                &node.container,
                 "--network",
-                &network,
+                &chain.network,
                 "--network-alias",
                 name,
                 "-p",
-                &format!("{port}:9944"),
+                "127.0.0.1::9944",
                 "-e",
                 "CFG_PRESET=dev",
                 "-e",
@@ -516,28 +533,12 @@ impl Chain {
                 ),
                 "-e",
                 &format!("SIDECHAIN_BLOCK_BENEFICIARY={SIDECHAIN_BLOCK_BENEFICIARY}"),
-                "-v",
-                &format!("{}:/chain-spec.json", chain_spec_path.display()),
                 &image,
             ])?;
-            Ok(Node {
-                container,
-                peer_id,
-                address: format!("/dns4/{name}/tcp/30333/p2p/{peer_id}"),
-                url: format!("ws://localhost:{port}"),
-            })
-        };
-        let chain = Self {
-            authorities: [
-                node("alice", ALICE_NODE_KEY, ALICE_PEER_ID)?,
-                node("bob", BOB_NODE_KEY, BOB_PEER_ID)?,
-            ],
-            network,
-            _dir: dir,
-        };
-        for node in &chain.authorities {
-            node.wait_until_serving().await?;
+            container::copy_input(&node.container, &chain_spec_path, "/chain-spec.json")?;
         }
+        let [alice, bob] = &mut chain.authorities;
+        try_join!(alice.start(), bob.start())?;
 
         Ok(chain)
     }
@@ -569,32 +570,36 @@ impl Chain {
 impl Drop for Chain {
     fn drop(&mut self) {
         for node in &self.authorities {
-            let _ = docker(&["rm", "-f", &node.container]);
+            let _ = container::command(&["rm", "-f", &node.container]);
         }
-        let _ = docker(&["network", "rm", &self.network]);
+        let _ = container::command(&["network", "rm", &self.network]);
     }
 }
 
 impl Node {
     /// Stop the node, keeping its database.
     fn stop(&self) -> anyhow::Result<()> {
-        docker(&["stop", &self.container]).map(|_| ())
+        container::command(&["stop", &self.container]).map(|_| ())
     }
 
-    /// Start the stopped node again, with no reserved peers.
-    async fn start(&self) -> anyhow::Result<()> {
-        docker(&["start", &self.container])?;
-        self.wait_until_serving().await
-    }
-
-    async fn wait_until_serving(&self) -> anyhow::Result<()> {
+    // Each node starts with no reserved peers.
+    async fn start(&mut self) -> anyhow::Result<()> {
+        container::command(&["start", &self.container])?;
+        let port = container::port(&self.container, "9944/tcp")?;
+        self.url = format!("ws://localhost:{port}");
         wait_for(NODE_TIMEOUT, || async {
             Ok(call::<Value>(&self.url, "system_health", json!([]))
                 .await
                 .is_ok())
         })
         .await
-        .with_context(|| format!("{} serving RPC", self.container))
+        .with_context(|| match container::logs(&self.container) {
+            Ok(logs) => format!("{} serving RPC\n{logs}", self.container),
+            Err(error) => format!(
+                "{} serving RPC\ncould not read node logs: {error:#}",
+                self.container
+            ),
+        })
     }
 
     /// Wait until the node has finalized the height, and return its finalized height.
@@ -631,20 +636,6 @@ async fn wait_for<F: Fn() -> Fut, Fut: Future<Output = anyhow::Result<bool>>>(
         }
         sleep(Duration::from_secs(1)).await;
     }
-}
-
-fn docker(args: &[&str]) -> anyhow::Result<String> {
-    let output = Command::new("docker")
-        .args(args)
-        .output()
-        .with_context(|| format!("run docker {}", args.join(" ")))?;
-    ensure!(
-        output.status.success(),
-        "docker {} failed: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn free_port() -> anyhow::Result<u16> {
