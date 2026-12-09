@@ -71,3 +71,6 @@ USER 10001
 WORKDIR /opt/midnight-indexer
 ENTRYPOINT ["entrypoint.sh"]
 EXPOSE 8088
+# entrypoint.sh creates this file on start and removes it on exit.
+HEALTHCHECK --interval=5s --timeout=2s --start-period=30s --start-interval=2s --retries=2 \
+    CMD ["cat", "/var/run/midnight-indexer/running"]
