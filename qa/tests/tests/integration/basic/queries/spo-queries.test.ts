@@ -131,6 +131,25 @@ async function fetchBlockSystemParametersAt(height: number): Promise<BlockSystem
   return block!;
 }
 
+// How many of the newest changes the historical boundary tests walk
+const BOUNDARY_SAMPLE = 3;
+
+/**
+ * The newest changes of a governance history that have a predecessor, each
+ * paired with the entry it replaced. Empty when the parameter has not changed
+ * since it was first set.
+ */
+function newestChanges<T>(history: T[]): { change: T; replaced: T }[] {
+  return history
+    .slice(0, -1)
+    .map((change, index) => ({ change, replaced: history[index + 1] }))
+    .slice(0, BOUNDARY_SAMPLE);
+}
+
+function noChangeReason(parameter: string): string {
+  return `no ${parameter} change since genesis on ${env.getCurrentEnvironmentName()}`;
+}
+
 function noCommitteeReason(): string {
   return `no committee data on ${env.getCurrentEnvironmentName()}`;
 }
@@ -484,6 +503,85 @@ describe('SPO queries', () => {
         nodeValue,
         `node Terms and Conditions at block ${block.height} (${block.hash})`,
       ).toEqual(block.systemParameters.termsAndConditions);
+    });
+  });
+
+  describe('historical queries (#1005)', () => {
+    /**
+     * @given an environment whose D-parameter changed at least once
+     * @when the block right before each change and a block midway between the
+     *       change and the entry it replaced are queried
+     * @then both report the replaced candidate counts, and the node's
+     *       D-parameter storage at those blocks agrees
+     *
+     * The entry's own block is covered by the by-hash and node tests above;
+     * together they pin the change to exactly one block.
+     */
+    test('should report the replaced D-parameter up to the block before each change', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'SPO', 'Governance', 'Node'] };
+
+      const response = await httpClient.getDParameterHistory();
+      expect(response).toBeSuccess();
+      const changes = newestChanges(response.data!.dParameterHistory);
+      if (changes.length === 0) return skipWithReason(ctx, noChangeReason('D-parameter'));
+
+      for (const { change, replaced } of changes) {
+        const expected = {
+          numPermissionedCandidates: replaced.numPermissionedCandidates,
+          numRegisteredCandidates: replaced.numRegisteredCandidates,
+        };
+        const before = change.blockHeight - 1;
+        const midway = Math.floor((replaced.blockHeight + change.blockHeight) / 2);
+
+        for (const height of new Set([before, midway])) {
+          const label = `block ${height}, before the change at ${change.blockHeight}`;
+          const block = await fetchBlockSystemParametersAt(height);
+          expect(block.systemParameters.dParameter, `indexer D-parameter at ${label}`).toEqual(
+            expected,
+          );
+          expect(
+            await nodeClient.getDParameter(block.hash),
+            `node D-parameter at ${label}`,
+          ).toEqual(expected);
+        }
+      }
+    });
+
+    /**
+     * @given an environment whose Terms and Conditions changed at least once
+     * @when the block right before each change and a block midway between the
+     *       change and the entry it replaced are queried
+     * @then both report the replaced hash and URL, and the node's Terms and
+     *       Conditions storage at those blocks agrees
+     */
+    test('should report the replaced Terms and Conditions up to the block before each change', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'SPO', 'Governance', 'Node'] };
+
+      const response = await httpClient.getTermsAndConditionsHistory();
+      expect(response).toBeSuccess();
+      const changes = newestChanges(response.data!.termsAndConditionsHistory);
+      if (changes.length === 0) {
+        return skipWithReason(ctx, noChangeReason('Terms and Conditions'));
+      }
+
+      for (const { change, replaced } of changes) {
+        const expected = { hash: replaced.hash, url: replaced.url };
+        const before = change.blockHeight - 1;
+        const midway = Math.floor((replaced.blockHeight + change.blockHeight) / 2);
+
+        for (const height of new Set([before, midway])) {
+          const label = `block ${height}, before the change at ${change.blockHeight}`;
+          const block = await fetchBlockSystemParametersAt(height);
+          expect(
+            block.systemParameters.termsAndConditions,
+            `indexer Terms and Conditions at ${label}`,
+          ).toEqual(expected);
+          expect(
+            await nodeClient.getTermsAndConditions(block.hash),
+            `node Terms and Conditions at ${label}`,
+          ).toEqual(expected);
+        }
+      }
     });
   });
 
