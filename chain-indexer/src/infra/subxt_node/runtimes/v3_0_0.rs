@@ -256,7 +256,10 @@ impl CallExt for runtime::Call {
             | TechnicalCommitteeMembership(_)
             | FederatedAuthority(_)
             | FederatedAuthorityObservation(_)
-            | SystemParameters(_) => None,
+            | SystemParameters(_)
+            | CandidateRegistrations(_)
+            | NightStaking(_)
+            | Snapshot(_) => None,
         }
     }
 
