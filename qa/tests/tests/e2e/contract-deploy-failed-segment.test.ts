@@ -76,6 +76,8 @@ const line = env.isUndeployedEnv() ? declaredIndexerLine() : { major: 0, minor: 
 // Only 4.4 and later speak NodeVersion V2_x. On 4.3 a node 2.x cannot be indexed at all, so
 // the block-advance case has nothing to observe there.
 const indexesNodeTwo = line.major > 4 || (line.major === 4 && line.minor >= 4);
+// Node 3.x (ledger 10) is indexed from 4.5 on; the 4.4 line stops at node 2.x.
+const indexesNodeThree = line.major > 4 || (line.major === 4 && line.minor >= 5);
 
 /**
  * Pink-tawny-owl vector B (SSE #612, indexer PR #1520, backports #1524 / #1526): a contract
@@ -113,9 +115,10 @@ describe
       indexer = new IndexerHttpClient();
       node = new NodeRpcClient();
 
-      // The halting path only exists against a node 2.x, and NODE_TAG defaults to the 1.0.x
-      // entry of NODE_VERSIONS — so a 4.4 run that was not pinned to 2.x exercises nothing.
-      // Fail here rather than skip: an unpinned run is a broken run.
+      // The halting path only exists against a node 2.x or later, and NODE_TAG defaults to the
+      // 1.0.x entry of NODE_VERSIONS — so a run that was not pinned to a node its indexer line can
+      // index (2.x on 4.4, 2.x or 3.x from 4.5) exercises nothing. Fail here rather than skip: an
+      // unpinned run is a broken run.
       const declaredNodeTag = env.getNodeVersion();
       const reportedVersion = await node.getSystemVersion();
       log.info(
@@ -127,10 +130,12 @@ describe
         `the running node reports "${reportedVersion}", which is not the declared NODE_TAG "${declaredNodeTag}"`,
       ).toBe(majorVersion(declaredNodeTag));
       if (indexesNodeTwo) {
+        const supportedNodeMajors = indexesNodeThree ? ['2', '3'] : ['2'];
         expect(
-          majorVersion(declaredNodeTag),
-          `indexer line ${line.major}.${line.minor} must be exercised against a node 2.x; NODE_TAG is "${declaredNodeTag}"`,
-        ).toBe('2');
+          supportedNodeMajors,
+          `indexer line ${line.major}.${line.minor} must be exercised against a node ` +
+            `${supportedNodeMajors.map((major) => `${major}.x`).join(' or ')}; NODE_TAG is "${declaredNodeTag}"`,
+        ).toContain(majorVersion(declaredNodeTag));
       }
 
       const finalizationDeadline = Date.now() + FINALIZATION_BUDGET_MS;

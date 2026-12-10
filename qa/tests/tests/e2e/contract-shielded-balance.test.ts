@@ -164,8 +164,36 @@ const isMoth = env.getTxBackend() === 'moth';
 // on a long-lived deployed chain takes hours per step (see Env gating in the test conventions).
 // Under TX_BACKEND=moth the calls go through midnight-js on a moth-synced wallet instead, no
 // toolkit is started, and the suite runs on deployed envs too.
+//
+// Known toolkit defect, https://github.com/midnightntwrk/midnight-node/issues/2597: from 3.0 the
+// toolkit's custom-contract builder balances shielded tokens, reads the `holdShielded` mint as a
+// surplus and adds a shielded change output for it. The call already consumes that mint through
+// `incUnshieldedInputs`, so the transaction is 1000 short and the toolkit refuses to prove it
+// (`BalanceCheckOverspend`) — nothing reaches the node or the indexer. The suite passes with the
+// 2.1.x toolkit. Skipped rather than left failing in setup; drop this gate once the issue is fixed.
+//
+// The tag is resolved as ToolkitWrapper resolves it — NODE_TOOLKIT_TAG, else `latest-main` — not
+// through the environment model, which pairs an unset tag with the node version instead. A tag
+// that names no release (`latest-main`, a branch build) is taken to be a current toolkit, so it
+// is gated as 3.x is.
+//
+// Not gated under TX_BACKEND=moth: whether moth or the toolkit builds the calls there is only
+// known once the chain's ledger has been read (`mothHandlesContracts()` in `beforeAll`), so a
+// moth run that falls back to a 3.x toolkit still fails in setup.
+const TOOLKIT_SHIELDED_MINT_ISSUE = 'https://github.com/midnightntwrk/midnight-node/issues/2597';
+const toolkitTag = process.env.NODE_TOOLKIT_TAG || 'latest-main';
+const toolkitMajor = Number.parseInt(toolkitTag.trim().replace(/^v/, ''), 10);
+const toolkitHasShieldedBalancing = Number.isNaN(toolkitMajor) || toolkitMajor >= 3;
+const blockedByToolkitIssue = !isMoth && env.isUndeployedEnv() && toolkitHasShieldedBalancing;
+if (blockedByToolkitIssue) {
+  log.warn(
+    `contract-shielded-balance skipped: toolkit ${toolkitTag} cannot build the ` +
+      `holdShielded call, see ${TOOLKIT_SHIELDED_MINT_ISSUE}`,
+  );
+}
+
 describe
-  .skipIf(!env.isUndeployedEnv() && !isMoth)
+  .skipIf((!env.isUndeployedEnv() && !isMoth) || blockedByToolkitIssue)
   .sequential('a contract whose balance map holds a shielded token', () => {
     let backend: ShieldedBalanceBackend | undefined;
     let contractAddress: string;
