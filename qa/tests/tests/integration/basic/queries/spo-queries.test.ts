@@ -28,12 +28,20 @@
 // the system under test. Elsewhere the data-dependent tests skip with a reason
 // and the data-free ones run everywhere, the undeployed stack included.
 //
+// The governance tests also cover #1005: the genesis entries, that the history
+// records only actual changes, and a comparison with the node's own
+// SystemParameters storage. That comparison is what makes them more than a
+// self-consistency check, since dParameterHistory and Block.systemParameters
+// read the same indexer table.
+//
 // Tracking: https://github.com/midnightntwrk/midnight-indexer/issues/1003
+//           https://github.com/midnightntwrk/midnight-indexer/issues/1005
 
 import { env } from 'environment/model';
 import type { TestContext } from 'vitest';
 import '@utils/logging/test-logging-hooks';
 import { IndexerHttpClient } from '@utils/indexer/http-client';
+import { NodeRpcClient } from '@utils/node/rpc-client';
 import {
   BlockSystemParametersSchema,
   CommitteeMemberSchema,
@@ -62,6 +70,7 @@ import {
 } from '@utils/indexer/spo-test-support';
 
 const httpClient = new IndexerHttpClient();
+const nodeClient = new NodeRpcClient();
 
 // How many epochs below the known committee epoch the multi-epoch series test spans
 const SERIES_SPAN = 5;
@@ -100,6 +109,26 @@ function expectNewestFirst(history: { blockHeight: number; timestamp: number }[]
       current.blockHeight < previous.blockHeight && current.timestamp <= previous.timestamp,
     label,
   );
+}
+
+/**
+ * The newest three entries of a governance history plus its oldest (genesis)
+ * one, de-duplicated for short histories; bounded so a test stays well inside
+ * its timeout on long histories.
+ */
+function sampleHistory<T extends { blockHash: string }>(history: T[]): T[] {
+  return [...history.slice(0, 3), history[history.length - 1]].filter(
+    (entry, index, all) => all.findIndex((e) => e.blockHash === entry.blockHash) === index,
+  );
+}
+
+/** Fetches the governance parameters at a block height and expects the block to exist. */
+async function fetchBlockSystemParametersAt(height: number): Promise<BlockSystemParameters> {
+  const response = await httpClient.getBlockSystemParameters({ height });
+  expect(response, `block(height: ${height})`).toBeSuccess();
+  const block = response.data!.block;
+  expect(block, `block ${height} should exist`).not.toBeNull();
+  return block!;
 }
 
 function noCommitteeReason(): string {
@@ -230,11 +259,7 @@ describe('SPO queries', () => {
       const history = response.data!.dParameterHistory;
       expect(history.length).toBeGreaterThanOrEqual(1);
 
-      // Newest three plus the genesis entry, de-duplicated for short histories;
-      // bounded so the test stays well inside its timeout on long histories.
-      const sample = [...history.slice(0, 3), history[history.length - 1]].filter(
-        (entry, index, all) => all.findIndex((e) => e.blockHash === entry.blockHash) === index,
-      );
+      const sample = sampleHistory(history);
 
       const blockResponses = await Promise.all(
         sample.map((entry) => httpClient.getBlockSystemParameters({ hash: entry.blockHash })),
@@ -252,6 +277,213 @@ describe('SPO queries', () => {
           numRegisteredCandidates: entry.numRegisteredCandidates,
         });
       });
+    });
+  });
+
+  describe('dParameterHistory (#1005)', () => {
+    /**
+     * @given an indexer that indexed its chain from genesis
+     * @when the oldest D-parameter history entry is compared with block 0
+     * @then the entry is at block height 0, carries block 0's hash and
+     *       timestamp, and block 0 reports the same candidate counts
+     *
+     * Block.systemParameters falls back to 0/0 when no entry exists at or below
+     * the block, so a missing genesis row would not surface as an error.
+     */
+    test('should record the genesis D-parameter at block height 0', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'SPO', 'Governance'] };
+
+      const response = await httpClient.getDParameterHistory();
+      expect(response).toBeSuccess();
+      const history = response.data!.dParameterHistory;
+      expect(history.length).toBeGreaterThanOrEqual(1);
+      const oldest = history[history.length - 1];
+
+      expect(oldest.blockHeight).toBe(0);
+
+      const genesis = await fetchBlockSystemParametersAt(0);
+      expect(genesis.hash).toBe(oldest.blockHash);
+      expect(genesis.timestamp).toBe(oldest.timestamp);
+      expect(genesis.systemParameters.dParameter).toEqual({
+        numPermissionedCandidates: oldest.numPermissionedCandidates,
+        numRegisteredCandidates: oldest.numRegisteredCandidates,
+      });
+    });
+
+    /**
+     * @given the D-parameter history
+     * @when each entry is compared with the one before it in time
+     * @then the candidate counts differ, since an entry is only written when
+     *       the D-parameter changes
+     */
+    test('should record only actual D-parameter changes', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'SPO', 'Governance'] };
+
+      const response = await httpClient.getDParameterHistory();
+      expect(response).toBeSuccess();
+
+      expectOrdered(
+        response.data!.dParameterHistory,
+        (newer, older) =>
+          newer.numPermissionedCandidates !== older.numPermissionedCandidates ||
+          newer.numRegisteredCandidates !== older.numRegisteredCandidates,
+        'dParameterHistory (consecutive entries must differ)',
+      );
+    });
+
+    /**
+     * @given the newest and the oldest D-parameter history entries
+     * @when the node's D-parameter storage is read at each entry's block hash
+     * @then the node reports the same candidate counts as the entry
+     */
+    test('should match the node D-parameter at the block of each change', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'SPO', 'Governance', 'Node'] };
+
+      const response = await httpClient.getDParameterHistory();
+      expect(response).toBeSuccess();
+      const history = response.data!.dParameterHistory;
+      expect(history.length).toBeGreaterThanOrEqual(1);
+
+      const sample = sampleHistory(history);
+      const nodeValues = await Promise.all(
+        sample.map((entry) => nodeClient.getDParameter(entry.blockHash)),
+      );
+      sample.forEach((entry, index) => {
+        expect(
+          nodeValues[index],
+          `node D-parameter at block ${entry.blockHeight} (${entry.blockHash})`,
+        ).toEqual({
+          numPermissionedCandidates: entry.numPermissionedCandidates,
+          numRegisteredCandidates: entry.numRegisteredCandidates,
+        });
+      });
+    });
+
+    /**
+     * @given the latest block the indexer serves
+     * @when the node's D-parameter storage is read at that block's hash
+     * @then the node reports the same candidate counts as
+     *       Block.systemParameters.dParameter
+     */
+    test('should match the node D-parameter at the latest block', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'SPO', 'Governance', 'Node'] };
+
+      const block = await fetchLatestBlockSystemParameters();
+      const nodeValue = await nodeClient.getDParameter(block.hash);
+
+      expect(nodeValue, `node D-parameter at block ${block.height} (${block.hash})`).toEqual(
+        block.systemParameters.dParameter,
+      );
+    });
+  });
+
+  describe('termsAndConditionsHistory (#1005)', () => {
+    /**
+     * @given an environment whose chain has Terms and Conditions set
+     * @when termsAndConditionsHistory is queried
+     * @then at least one entry is returned
+     *
+     * Every environment the suites target sets them in its chain spec, the
+     * undeployed stack included.
+     */
+    test('should return at least one Terms and Conditions entry', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'SPO', 'Governance'] };
+
+      const response = await httpClient.getTermsAndConditionsHistory();
+
+      expect(response).toBeSuccess();
+      expect(response.data!.termsAndConditionsHistory.length).toBeGreaterThanOrEqual(1);
+    });
+
+    /**
+     * @given the oldest Terms and Conditions history entry
+     * @when the block at its height and the block before it are queried
+     * @then the entry's block reports the entry's hash and URL, and the block
+     *       before it, if any, reports no Terms and Conditions
+     */
+    test('should start at the oldest entry with nothing in force before it', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'SPO', 'Governance'] };
+
+      const response = await httpClient.getTermsAndConditionsHistory();
+      expect(response).toBeSuccess();
+      const history = response.data!.termsAndConditionsHistory;
+      expect(history.length).toBeGreaterThanOrEqual(1);
+      const oldest = history[history.length - 1];
+
+      const block = await fetchBlockSystemParametersAt(oldest.blockHeight);
+      expect(block.hash).toBe(oldest.blockHash);
+      expect(block.timestamp).toBe(oldest.timestamp);
+      expect(block.systemParameters.termsAndConditions).toEqual({
+        hash: oldest.hash,
+        url: oldest.url,
+      });
+
+      if (oldest.blockHeight === 0) return;
+      const before = await fetchBlockSystemParametersAt(oldest.blockHeight - 1);
+      expect(before.systemParameters.termsAndConditions).toBeNull();
+    });
+
+    /**
+     * @given the Terms and Conditions history
+     * @when each entry is compared with the one before it in time
+     * @then the hash or the URL differs, since an entry is only written when
+     *       the Terms and Conditions change
+     */
+    test('should record only actual Terms and Conditions changes', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'SPO', 'Governance'] };
+
+      const response = await httpClient.getTermsAndConditionsHistory();
+      expect(response).toBeSuccess();
+
+      expectOrdered(
+        response.data!.termsAndConditionsHistory,
+        (newer, older) => newer.hash !== older.hash || newer.url !== older.url,
+        'termsAndConditionsHistory (consecutive entries must differ)',
+      );
+    });
+
+    /**
+     * @given the newest and the oldest Terms and Conditions history entries
+     * @when the node's Terms and Conditions storage is read at each entry's
+     *       block hash
+     * @then the node reports the same hash and URL as the entry
+     */
+    test('should match the node Terms and Conditions at the block of each change', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'SPO', 'Governance', 'Node'] };
+
+      const response = await httpClient.getTermsAndConditionsHistory();
+      expect(response).toBeSuccess();
+      const history = response.data!.termsAndConditionsHistory;
+      expect(history.length).toBeGreaterThanOrEqual(1);
+
+      const sample = sampleHistory(history);
+      const nodeValues = await Promise.all(
+        sample.map((entry) => nodeClient.getTermsAndConditions(entry.blockHash)),
+      );
+      sample.forEach((entry, index) => {
+        expect(
+          nodeValues[index],
+          `node Terms and Conditions at block ${entry.blockHeight} (${entry.blockHash})`,
+        ).toEqual({ hash: entry.hash, url: entry.url });
+      });
+    });
+
+    /**
+     * @given the latest block the indexer serves
+     * @when the node's Terms and Conditions storage is read at that block's hash
+     * @then the node reports the same hash and URL as
+     *       Block.systemParameters.termsAndConditions, or both report none
+     */
+    test('should match the node Terms and Conditions at the latest block', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'SPO', 'Governance', 'Node'] };
+
+      const block = await fetchLatestBlockSystemParameters();
+      const nodeValue = await nodeClient.getTermsAndConditions(block.hash);
+
+      expect(
+        nodeValue,
+        `node Terms and Conditions at block ${block.height} (${block.hash})`,
+      ).toEqual(block.systemParameters.termsAndConditions);
     });
   });
 
