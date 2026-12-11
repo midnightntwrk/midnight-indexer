@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::domain::{Block, ContractAction, Transaction};
+use crate::domain::Transaction;
 use indexer_common::domain::ContractAttributes;
 use metrics::{Counter, Gauge, Histogram, counter, gauge, histogram};
 use std::time::Duration;
@@ -116,81 +116,18 @@ impl Metrics {
 
     pub fn update(
         &self,
-        block: &Block,
-        transactions: &[Transaction],
+        block_height: u64,
+        stats: &BlockStats,
         node_block_height: u64,
         caught_up: bool,
     ) {
-        self.block_height.absolute(block.height);
-
+        self.block_height.absolute(block_height);
         self.node_block_height.absolute(node_block_height);
-
         self.caught_up.set(f64::from(caught_up));
-
-        self.transaction_count.increment(transactions.len() as u64);
-
-        self.contract_call_count.increment(
-            transactions
-                .iter()
-                .filter_map(|t| match t {
-                    Transaction::Regular(t) => Some(t),
-                    Transaction::System(_) => None,
-                })
-                .flat_map(|t| {
-                    t.contract_actions.iter().filter(|a| {
-                        matches!(
-                            a,
-                            ContractAction {
-                                attributes: ContractAttributes::Call { .. },
-                                ..
-                            }
-                        )
-                    })
-                })
-                .count() as u64,
-        );
-
-        self.contract_deploy_count.increment(
-            transactions
-                .iter()
-                .filter_map(|t| match t {
-                    Transaction::Regular(t) => Some(t),
-                    Transaction::System(_) => None,
-                })
-                .flat_map(|t| {
-                    t.contract_actions.iter().filter(|a| {
-                        matches!(
-                            a,
-                            ContractAction {
-                                attributes: ContractAttributes::Deploy,
-                                ..
-                            }
-                        )
-                    })
-                })
-                .count() as u64,
-        );
-
-        self.contract_update_count.increment(
-            transactions
-                .iter()
-                .filter_map(|t| match t {
-                    Transaction::Regular(t) => Some(t),
-                    Transaction::System(_) => None,
-                })
-                .flat_map(|t| {
-                    t.contract_actions.iter().filter(|a| {
-                        matches!(
-                            a,
-                            ContractAction {
-                                attributes: ContractAttributes::Update,
-                                ..
-                            }
-                        )
-                    })
-                })
-                .count() as u64,
-        );
+        self.transaction_count.increment(stats.transactions);
+        self.contract_call_count.increment(stats.contract_calls);
+        self.contract_deploy_count.increment(stats.contract_deploys);
+        self.contract_update_count.increment(stats.contract_updates);
     }
 
     /// Record one storage-core gc-v1 mark-and-sweep pass.
@@ -274,5 +211,131 @@ impl Metrics {
     pub fn record_index_block(&self, duration: Duration) {
         self.index_block_duration_seconds
             .record(duration.as_secs_f64());
+    }
+}
+
+/// The counts a block adds to the indexing metrics.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BlockStats {
+    pub transactions: u64,
+    pub contract_calls: u64,
+    pub contract_deploys: u64,
+    pub contract_updates: u64,
+}
+
+impl BlockStats {
+    /// The counts of the given transactions, their contract actions counted in one pass.
+    pub fn new<'a>(transactions: impl IntoIterator<Item = &'a Transaction>) -> Self {
+        use ContractAttributes::*;
+
+        transactions
+            .into_iter()
+            .fold(Self::default(), |stats, transaction| {
+                use Transaction::*;
+                let actions = match transaction {
+                    Regular(transaction) => transaction.contract_actions.as_slice(),
+                    System(_) => &[],
+                };
+                actions.iter().fold(
+                    Self {
+                        transactions: stats.transactions + 1,
+                        ..stats
+                    },
+                    |stats, action| match action.attributes {
+                        Call { .. } => Self {
+                            contract_calls: stats.contract_calls + 1,
+                            ..stats
+                        },
+                        Deploy => Self {
+                            contract_deploys: stats.contract_deploys + 1,
+                            ..stats
+                        },
+                        Update => Self {
+                            contract_updates: stats.contract_updates + 1,
+                            ..stats
+                        },
+                    },
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        application::metrics::BlockStats,
+        domain::{ContractAction, RegularTransaction, SystemTransaction, Transaction, node},
+    };
+    use indexer_common::domain::{ContractAttributes, ProtocolVersion};
+
+    const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V2_0(2_000_000);
+
+    /// Every transaction counts, system ones included, and each contract action counts by kind.
+    #[test]
+    fn block_stats_count_transactions_and_contract_actions_by_kind() {
+        let transactions = [
+            regular(&[
+                ContractAttributes::Deploy,
+                ContractAttributes::Call {
+                    entry_point: "a".to_owned(),
+                },
+            ]),
+            system(),
+            regular(&[]),
+            regular(&[
+                ContractAttributes::Call {
+                    entry_point: "b".to_owned(),
+                },
+                ContractAttributes::Update,
+                ContractAttributes::Call {
+                    entry_point: "c".to_owned(),
+                },
+            ]),
+        ];
+
+        assert_eq!(
+            BlockStats::new(&transactions),
+            BlockStats {
+                transactions: 4,
+                contract_calls: 3,
+                contract_deploys: 1,
+                contract_updates: 1,
+            }
+        );
+        assert_eq!(BlockStats::new(&[]), BlockStats::default());
+    }
+
+    fn regular(attributes: &[ContractAttributes]) -> Transaction {
+        let mut transaction = RegularTransaction::from(node::RegularTransaction {
+            hash: Default::default(),
+            protocol_version: PROTOCOL_VERSION,
+            raw: Default::default(),
+            identifiers: vec![],
+            contract_actions: vec![],
+        });
+        transaction.contract_actions = attributes
+            .iter()
+            .cloned()
+            .map(|attributes| ContractAction {
+                index: 0,
+                address: Default::default(),
+                segment: 0,
+                has_guaranteed_transcript: false,
+                raw_entry_point: None,
+                state_key: None,
+                zswap_state_key: None,
+                extracted_balances: vec![],
+                attributes,
+            })
+            .collect();
+        Transaction::Regular(Box::new(transaction))
+    }
+
+    fn system() -> Transaction {
+        Transaction::System(SystemTransaction::from(node::SystemTransaction {
+            hash: Default::default(),
+            protocol_version: PROTOCOL_VERSION,
+            raw: Default::default(),
+        }))
     }
 }
