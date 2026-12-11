@@ -91,11 +91,9 @@ pub type SerializedZswapState = ByteVec;
     Into,
     Serialize,
     Deserialize,
-    Type,
 )]
 #[as_ref([u8])]
 #[from(ByteVec, Vec<u8>)]
-#[sqlx(transparent)]
 pub struct SerializedContractStateKey(pub ByteVec);
 
 /// Tagged-serialized `TypedArenaKey` of a contract's filtered zswap state node in the ledger
@@ -114,11 +112,9 @@ pub struct SerializedContractStateKey(pub ByteVec);
     Into,
     Serialize,
     Deserialize,
-    Type,
 )]
 #[as_ref([u8])]
 #[from(ByteVec, Vec<u8>)]
-#[sqlx(transparent)]
 pub struct SerializedZswapStateKey(pub ByteVec);
 
 /// Network identifier.

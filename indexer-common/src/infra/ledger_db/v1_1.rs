@@ -92,10 +92,6 @@ impl DB for LedgerDb {
                     .await
                     .unwrap_or_panic("begin transaction for insert node");
 
-                let mut ser_object = Vec::with_capacity(object.serialized_size());
-                Serializable::serialize(&object, &mut ser_object)
-                    .unwrap_or_panic("cannot serialize object");
-
                 let query = indoc! {"
                     INSERT INTO ledger_db_nodes (
                         key,
@@ -111,7 +107,7 @@ impl DB for LedgerDb {
 
                 sqlx::query(query)
                     .bind(key.0.as_slice())
-                    .bind(ser_object.as_slice())
+                    .bind(serialize_object(&object))
                     .execute(&mut *tx)
                     .await
                     .unwrap_or_panic("cannot insert node");
