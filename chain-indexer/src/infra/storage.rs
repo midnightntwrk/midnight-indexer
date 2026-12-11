@@ -32,7 +32,7 @@ use indexer_common::{
 use indoc::indoc;
 use log::debug;
 use serde::{Deserialize, Serialize};
-use sqlx::{QueryBuilder, Type, types::Json};
+use sqlx::{QueryBuilder, Sqlite, Type, query_builder::Separated, types::Json};
 use std::{num::NonZeroUsize, time::SystemTime};
 
 /// Sqlx transaction for Sqlite.
@@ -635,6 +635,32 @@ async fn save_system_transaction(
     .await
 }
 
+/// Insert `rows` with the `INSERT INTO <table> (<columns>)` head `query`, at most
+/// `rows_per_statement` rows per statement, binding each row's values with `push_row`, and return
+/// the number of rows affected.
+async fn insert_chunked<'a, T>(
+    query: &'static str,
+    rows: &'a [T],
+    rows_per_statement: usize,
+    mut push_row: impl FnMut(Separated<'_, 'a, Sqlite, &'static str>, &'a T) + Send,
+    tx: &mut SqlxTransaction,
+) -> Result<u64, sqlx::Error>
+where
+    T: Sync,
+{
+    let mut affected = 0;
+    for chunk in rows.chunks(rows_per_statement.max(1)) {
+        affected += QueryBuilder::new(query)
+            .push_values(chunk, &mut push_row)
+            .build()
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
+    }
+
+    Ok(affected)
+}
+
 /// Rows per contract state translation insert: three binds each, within SQLite's bind limit
 /// (32,766).
 const CONTRACT_STATE_TRANSLATION_CHUNK: usize = 1_000;
@@ -660,19 +686,18 @@ async fn save_contract_state_translations(
         )
     "};
 
-    let mut inserted = 0;
-    for chunk in contract_state_translations.chunks(chunk_size.max(1)) {
-        inserted += QueryBuilder::new(query)
-            .push_values(chunk.iter(), |mut q, (contract_action_id, translation)| {
-                q.push_bind(*contract_action_id as i64)
-                    .push_bind(block_id)
-                    .push_bind(&translation.0);
-            })
-            .build()
-            .execute(&mut **tx)
-            .await?
-            .rows_affected();
-    }
+    let inserted = insert_chunked(
+        query,
+        contract_state_translations,
+        chunk_size,
+        |mut q, (contract_action_id, translation)| {
+            q.push_bind(*contract_action_id as i64)
+                .push_bind(block_id)
+                .push_bind(&translation.0);
+        },
+        tx,
+    )
+    .await?;
 
     if inserted as usize != contract_state_translations.len() {
         return Err(sqlx::Error::Protocol(format!(
