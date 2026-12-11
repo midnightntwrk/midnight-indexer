@@ -78,6 +78,17 @@ impl<const N: usize> Type<Sqlite> for ByteArray<N> {
     }
 }
 
+/// The array is copied into an owned blob, which is then moved into the query arguments: one copy,
+/// as for a bound `&[u8]`, which sqlx copies before executing.
+impl<'q, const N: usize> Encode<'q, Sqlite> for ByteArray<N> {
+    fn encode_by_ref(
+        &self,
+        buf: &mut <Sqlite as Database>::ArgumentBuffer<'q>,
+    ) -> Result<IsNull, BoxDynError> {
+        <Vec<u8> as Encode<'q, Sqlite>>::encode(self.0.to_vec(), buf)
+    }
+}
+
 impl<'r, const N: usize> Decode<'r, Sqlite> for ByteArray<N> {
     fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
         <&[u8] as Decode<'r, Sqlite>>::decode(value)

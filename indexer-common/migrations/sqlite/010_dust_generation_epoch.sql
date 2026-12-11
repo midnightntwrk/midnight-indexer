@@ -37,7 +37,10 @@ WHERE transaction_id IN (
 CREATE INDEX dust_generation_info_owner_epoch_generation_index_idx
     ON dust_generation_info (owner, dust_epoch, generation_index);
 
--- Serves the dtime-update join, which matches on night_utxo_hash and must not
--- pick up the same UTXO's row from a dead epoch.
-CREATE INDEX dust_generation_info_night_utxo_hash_epoch_idx
-    ON dust_generation_info (night_utxo_hash, dust_epoch);
+-- Identifies a generation as the ledger does: by its leaf in the epoch's
+-- generation tree. A dtime update names the leaf it updates, and a tree never
+-- reuses a leaf, whereas under ledger 8 one NIGHT UTXO can back two generations
+-- in an epoch, under different DUST owners. Serves both the chain-indexer's
+-- dtime updates and the API's dtime-update join.
+CREATE UNIQUE INDEX dust_generation_info_epoch_generation_index_idx
+    ON dust_generation_info (dust_epoch, generation_index);

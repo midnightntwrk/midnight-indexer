@@ -12,19 +12,24 @@
 // limitations under the License.
 
 use crate::domain::{
-    self, Block, BlockRef, ContractAction, ContractStateTranslation, DParameter,
-    DustRegistrationEvent, LatestContractAction, RegularTransaction, SystemParametersChange,
-    TermsAndConditions, Transaction,
+    self, BlockRef, ContractAction, ContractStateTranslation, DParameter, DustRegistrationEvent,
+    LatestContractAction, SystemParametersChange, TermsAndConditions,
     extrinsic::EventIndex,
-    keys::{BlockKeys, Ends, TransactionKeys},
+    keys::{
+        Block, BlockEventId, BlockId, ContractActionId, LedgerEventId, Next, Transaction,
+        TransactionId,
+    },
 };
+use Statement::*;
 use fastrace::trace;
 use indexer_common::{
     domain::{
-        BlockHash, ByteVec, ContractAttributes, LedgerEvent, LedgerEventAttributes,
-        LedgerEventGrouping, ProtocolVersion, SerializedContractAddress,
-        SerializedContractStateKey, SerializedLedgerStateKey, SerializedZswapStateKey,
-        TermsAndConditionsHash, UnshieldedUtxo, bridge::BridgeEvent,
+        BlockHash, ByteVec, ContractAttributes, ContractBalance, Index, LedgerEvent,
+        LedgerEventAttributes, LedgerEventGrouping, ProtocolVersion, SerializedContractAddress,
+        SerializedContractStateKey, SerializedLedgerStateKey, SerializedTransactionIdentifier,
+        SerializedZswapStateKey, TermsAndConditionsHash, UnshieldedUtxo,
+        bridge::{BridgeClaim, BridgeEvent},
+        dust::{DustGenerationInfo, QualifiedDustOutput},
     },
     error::BoxError,
     infra::sqlx::U128BeBytes,
@@ -34,7 +39,7 @@ use indoc::indoc;
 use log::debug;
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, Type, query_builder::Separated, types::Json};
-use std::{collections::HashMap, num::NonZeroUsize, time::SystemTime};
+use std::{collections::HashMap, mem, num::NonZeroUsize, time::SystemTime};
 
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
@@ -55,26 +60,14 @@ impl domain::storage::Storage for Storage {
     #[trace]
     async fn save_block(
         &mut self,
-        block: &Block,
-        keys: &BlockKeys<'_>,
-        ends: &Ends,
-        dust_registration_events: &[DustRegistrationEvent],
-        ledger_state_key: &SerializedLedgerStateKey,
+        block: Block,
+        transactions: Vec<Transaction>,
         system_parameters_change: Option<&SystemParametersChange>,
         contract_state_translations: &[(u64, ContractStateTranslation)],
     ) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
 
-        save_block(
-            block,
-            keys,
-            ends,
-            dust_registration_events,
-            ledger_state_key,
-            contract_state_translations,
-            &mut tx,
-        )
-        .await?;
+        save_block(block, transactions, contract_state_translations, &mut tx).await?;
 
         if let Some(change) = system_parameters_change {
             save_system_parameters_change(change, &mut tx).await?;
@@ -86,7 +79,7 @@ impl domain::storage::Storage for Storage {
     }
 
     #[trace]
-    async fn get_ends(&self) -> Result<Ends, sqlx::Error> {
+    async fn get_next_keys(&self) -> Result<Next, sqlx::Error> {
         let query = indoc! {"
             SELECT transaction_end, contract_action_end, block_event_end, ledger_event_end
             FROM blocks
@@ -94,20 +87,20 @@ impl domain::storage::Storage for Storage {
             LIMIT 1
         "};
 
-        let ends = sqlx::query_as::<_, (i64, i64, i64, i64)>(query)
+        let keys = sqlx::query_as::<_, (i64, i64, i64, i64)>(query)
             .fetch_optional(&*self.pool)
             .await?
             .map(
-                |(transaction, contract_action, block_event, ledger_event)| Ends {
-                    transaction: transaction as u64,
-                    contract_action: contract_action as u64,
-                    block_event: block_event as u64,
-                    ledger_event: ledger_event as u64,
+                |(transaction, contract_action, block_event, ledger_event)| Next {
+                    transaction: TransactionId(transaction as u64),
+                    contract_action: ContractActionId(contract_action as u64),
+                    block_event: BlockEventId(block_event as u64),
+                    ledger_event: LedgerEventId(ledger_event as u64),
                 },
             )
             .unwrap_or_default();
 
-        Ok(ends)
+        Ok(keys)
     }
 
     #[trace]
@@ -434,20 +427,67 @@ const fn max_rows(binds_per_row: usize) -> usize {
     MAX_BINDS / binds_per_row
 }
 
+/// A statement binding rows as `VALUES`: an insert they end, or an update they are joined into.
+enum Statement {
+    /// `INSERT INTO <table> (<columns>)`, followed by the rows.
+    Insert(&'static str),
+    /// An update with the rows in between `head` and `tail`, which joins them as `column1`,
+    /// `column2` and so on.
+    Update {
+        head: &'static str,
+        tail: &'static str,
+    },
+}
+
+/// Execute `statement` over `rows`, at most `rows_per_statement` rows per statement, binding each
+/// row's values with `push_row`, and return the number of rows affected.
+async fn execute_chunked<'a, T: Send>(
+    statement: Statement,
+    rows: impl IntoIterator<Item = T, IntoIter: Send>,
+    rows_per_statement: usize,
+    mut push_row: impl FnMut(Separated<'_, 'a, Sqlite, &'static str>, T) + Send,
+    tx: &mut SqlxTransaction,
+) -> Result<u64, sqlx::Error> {
+    let (head, tail) = match statement {
+        Insert(head) => (head, ""),
+        Update { head, tail } => (head, tail),
+    };
+
+    let mut rows = rows.into_iter().peekable();
+    let mut affected = 0;
+    while rows.peek().is_some() {
+        affected += QueryBuilder::new(head)
+            .push_values(rows.by_ref().take(rows_per_statement.max(1)), &mut push_row)
+            .push(tail)
+            .build()
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
+    }
+
+    Ok(affected)
+}
+
 /// Save the block and everything in it, with the keys computed beforehand: one statement per
 /// table, chunked to the bind limit, and nothing read back. Only updates of earlier rows go per
-/// row.
+/// row. Each table's writer gets only its rows.
 #[trace]
 async fn save_block(
-    block: &Block,
-    keys: &BlockKeys<'_>,
-    ends: &Ends,
-    dust_registration_events: &[DustRegistrationEvent],
-    ledger_state_key: &SerializedLedgerStateKey,
+    block: Block,
+    transactions: Vec<Transaction>,
     contract_state_translations: &[(u64, ContractStateTranslation)],
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
-    let block_id = keys.block as i64;
+    let Block {
+        id: block_id,
+        mut block,
+        event_start,
+        keys,
+        ledger_state_key,
+    } = block;
+    let timestamp = block.timestamp;
+    let dust_registration_events = mem::take(&mut block.dust_registration_events);
+    let bridge_events = mem::take(&mut block.bridge_events);
 
     let query = indoc! {"
         INSERT INTO blocks (
@@ -474,96 +514,271 @@ async fn save_block(
     "};
 
     QueryBuilder::new(query)
-        .push_values([()], |mut q, _| {
-            let Block {
-                hash,
-                height,
-                protocol_version,
-                parent_hash,
-                author,
-                timestamp,
-                zswap_merkle_tree_root,
-                ledger_parameters,
-                zswap_end_index,
-                dust_commitment_end_index,
-                dust_generation_end_index,
-                dust_commitment_merkle_tree_root,
-                dust_generation_merkle_tree_root,
-                ..
-            } = block;
-
-            q.push_bind(block_id)
-                .push_bind(hash.as_ref())
-                .push_bind(*height as i64)
-                .push_bind(protocol_version.into_i64())
-                .push_bind(parent_hash.as_ref())
-                .push_bind(author.as_ref().map(|a| a.as_ref()))
-                .push_bind(*timestamp as i64)
-                .push_bind(zswap_merkle_tree_root.as_ref())
-                .push_bind(ledger_parameters.as_ref())
-                .push_bind(ledger_state_key)
-                .push_bind(*zswap_end_index as i64)
-                .push_bind(*dust_commitment_end_index as i64)
-                .push_bind(*dust_generation_end_index as i64)
-                .push_bind(dust_commitment_merkle_tree_root.as_ref())
-                .push_bind(dust_generation_merkle_tree_root.as_ref())
-                .push_bind(ends.transaction as i64)
-                .push_bind(ends.contract_action as i64)
-                .push_bind(ends.block_event as i64)
-                .push_bind(ends.ledger_event as i64);
-        })
+        .push_values(
+            [(block, ledger_state_key)],
+            |mut q, (block, ledger_state_key)| {
+                let domain::Block {
+                    hash,
+                    height,
+                    protocol_version,
+                    parent_hash,
+                    author,
+                    timestamp,
+                    event_count: _,
+                    dust_registration_events: _,
+                    bridge_events: _,
+                    zswap_merkle_tree_root,
+                    ledger_parameters,
+                    zswap_end_index,
+                    dust_commitment_end_index,
+                    dust_generation_end_index,
+                    dust_commitment_merkle_tree_root,
+                    dust_generation_merkle_tree_root,
+                } = block;
+                q.push_bind(i64::from(block_id))
+                    .push_bind(hash)
+                    .push_bind(height as i64)
+                    .push_bind(protocol_version.into_i64())
+                    .push_bind(parent_hash)
+                    .push_bind(author)
+                    .push_bind(timestamp as i64)
+                    .push_bind(zswap_merkle_tree_root)
+                    .push_bind(ledger_parameters)
+                    .push_bind(ledger_state_key)
+                    .push_bind(zswap_end_index as i64)
+                    .push_bind(dust_commitment_end_index as i64)
+                    .push_bind(dust_generation_end_index as i64)
+                    .push_bind(dust_commitment_merkle_tree_root)
+                    .push_bind(dust_generation_merkle_tree_root)
+                    .push_bind(i64::from(keys.transaction))
+                    .push_bind(i64::from(keys.contract_action))
+                    .push_bind(i64::from(keys.block_event))
+                    .push_bind(i64::from(keys.ledger_event));
+            },
+        )
         .build()
         .execute(&mut **tx)
         .await?;
 
     save_contract_state_translations(
         contract_state_translations,
-        block_id,
+        i64::from(block_id),
         CONTRACT_STATE_TRANSLATION_CHUNK,
         tx,
     )
     .await?;
 
-    save_transactions(&keys.transactions, block_id, tx).await?;
+    // Split each transaction into the rows of the tables its parts go to, in one pass.
+    let mut stored = Vec::with_capacity(transactions.len());
+    let mut contract_actions = vec![];
+    let mut ledger_events = vec![];
+    let mut created_utxos = vec![];
+    let mut spent_utxos = vec![];
+    let mut dust_generations = vec![];
+    let mut dust_dtime_updates = vec![];
+    let mut dust_nullifiers = vec![];
+    let mut zswap_nullifiers = vec![];
+    for Transaction {
+        id,
+        index,
+        mut transaction,
+        contract_action_start,
+        ledger_event_start,
+    } in transactions
+    {
+        // The parts stored in tables of their own; the rest goes to the transaction's row. System
+        // transactions have no contract actions and spend no unshielded UTXOs.
+        let (actions, events, created, spent) = match &mut transaction {
+            domain::Transaction::Regular(transaction) => (
+                mem::take(&mut transaction.contract_actions),
+                mem::take(&mut transaction.ledger_events),
+                mem::take(&mut transaction.created_unshielded_utxos),
+                mem::take(&mut transaction.spent_unshielded_utxos),
+            ),
+            domain::Transaction::System(transaction) => (
+                vec![],
+                mem::take(&mut transaction.ledger_events),
+                mem::take(&mut transaction.created_unshielded_utxos),
+                vec![],
+            ),
+        };
 
-    save_dust_registration_events(dust_registration_events, block_id, block.timestamp, tx).await?;
+        // Ledger events whose data also goes to tables of their own, copied as each event is stored
+        // as a ledger event too: the DUST generations, and the DUST and zswap nullifiers revealed
+        // by regular transactions.
+        let regular = matches!(transaction, domain::Transaction::Regular(_));
+        let dust_epoch = transaction.protocol_version().ledger_version().dust_epoch();
+        for event in &events {
+            use LedgerEventAttributes::*;
+            match &event.attributes {
+                DustInitialUtxo {
+                    output,
+                    generation_info,
+                    generation_index,
+                } => dust_generations.push((
+                    id,
+                    dust_epoch,
+                    output.clone(),
+                    generation_info.clone(),
+                    *generation_index,
+                )),
+                DustGenerationDtimeUpdate {
+                    generation_info,
+                    generation_index,
+                    ..
+                } => {
+                    dust_dtime_updates.push((dust_epoch, *generation_index, generation_info.dtime))
+                }
+                DustSpendProcessed {
+                    nullifier,
+                    commitment,
+                } if regular => dust_nullifiers.push((id, nullifier.clone(), commitment.clone())),
+                ZswapInput { nullifier } if regular => {
+                    zswap_nullifiers.push((id, nullifier.clone()))
+                }
+                _ => {}
+            }
+        }
 
-    save_bridge_events(&keys.bridge_events, &keys.transactions, block_id, tx).await?;
+        // Key the contract actions and ledger events, linking each contract event to its call.
+        let action_ids = actions
+            .iter()
+            .map(|action| contract_action_start.at(action.index))
+            .collect::<Vec<_>>();
+        let correlated = correlate_contract_action_ids(&events, &actions, &action_ids);
+        ledger_events.extend(
+            events
+                .into_iter()
+                .zip(correlated)
+                .map(|(event, correlated)| {
+                    let contract_action_id =
+                        correlated.or(event.contract_action_id.map(ContractActionId));
+                    (
+                        ledger_event_start.at(event.index),
+                        id,
+                        contract_action_id,
+                        event,
+                    )
+                }),
+        );
+        contract_actions.extend(
+            action_ids
+                .into_iter()
+                .zip(actions)
+                .map(|(action_id, action)| (action_id, id, action)),
+        );
 
-    Ok(())
-}
-
-/// The block's regular transactions with their keys.
-fn regular_transactions<'a>(
-    transactions: &'a [TransactionKeys<'a>],
-) -> impl Iterator<Item = (&'a TransactionKeys<'a>, &'a RegularTransaction)> {
-    transactions
-        .iter()
-        .filter_map(|keys| match keys.transaction {
-            Transaction::Regular(transaction) => Some((keys, transaction.as_ref())),
-            Transaction::System(_) => None,
-        })
-}
-
-/// A transaction's stored ledger events, as decoded, regular or system.
-fn ledger_events_of(transaction: &Transaction) -> &[LedgerEvent] {
-    match transaction {
-        Transaction::Regular(transaction) => &transaction.ledger_events,
-        Transaction::System(transaction) => &transaction.ledger_events,
+        // The UTXOs and the transaction itself, under its key.
+        created_utxos.extend(created.into_iter().map(|utxo| (id, utxo)));
+        spent_utxos.extend(spent.into_iter().map(|utxo| (id, utxo)));
+        stored.push((id, index, transaction));
     }
+
+    // Key the bridge events, each linked to the transaction its handler produced, if any: the
+    // first of transactions sharing a hash, which the reversed collect inserts last.
+    let transaction_ids = if bridge_events.is_empty() {
+        HashMap::new()
+    } else {
+        stored
+            .iter()
+            .rev()
+            .map(|(id, _, transaction)| (transaction.hash(), *id))
+            .collect()
+    };
+    let bridge_events = bridge_events
+        .into_iter()
+        .map(|(event_index, event)| {
+            let transaction_id = transaction_ids.get(event.midnight_tx_hash()).copied();
+            (
+                event_start.at(event_index),
+                event_index,
+                transaction_id,
+                event,
+            )
+        })
+        .collect();
+
+    // Save each table's rows, those referenced before those referencing them.
+    save_transactions(block_id, stored, tx).await?;
+    save_contract_actions(contract_actions, tx).await?;
+    save_created_unshielded_utxos(created_utxos, tx).await?;
+    save_spent_unshielded_utxos(&spent_utxos, tx).await?;
+    save_ledger_events(ledger_events, tx).await?;
+    save_dust_generation_info(dust_generations, dust_dtime_updates, tx).await?;
+    save_dust_nullifiers(block_id, dust_nullifiers, tx).await?;
+    save_zswap_nullifiers(block_id, zswap_nullifiers, tx).await?;
+    save_dust_registration_events(
+        &dust_registration_events,
+        i64::from(block_id),
+        timestamp,
+        tx,
+    )
+    .await?;
+    save_bridge_events(block_id, bridge_events, tx).await
 }
 
-/// Save the block's transactions and everything they carry, table by table.
-#[trace(properties = { "block_id": "{block_id}" })]
+/// Save the block's transactions to the tables of their own: the transactions, the regular ones'
+/// details, their identifiers and their bridge claims.
+#[trace(properties = { "block_id": "{block_id:?}" })]
 async fn save_transactions(
-    transactions: &[TransactionKeys<'_>],
-    block_id: i64,
+    block_id: BlockId,
+    transactions: Vec<(TransactionId, Index, domain::Transaction)>,
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
     if transactions.is_empty() {
         return Ok(());
     }
 
+    // Split each transaction into its row and, if regular, its details, and those into their
+    // identifiers and bridge claim.
+    let capacity = transactions.len();
+    let (transactions, mut regular_transactions) = transactions.into_iter().fold(
+        (Vec::with_capacity(capacity), vec![]),
+        |(mut transactions, mut regular_transactions), (id, index, transaction)| {
+            let variant = transaction.variant();
+            let protocol_version = transaction.protocol_version();
+            use domain::Transaction::*;
+            match transaction {
+                Regular(mut transaction) => {
+                    let raw = mem::take(&mut transaction.raw);
+                    transactions.push((
+                        id,
+                        index,
+                        variant,
+                        transaction.hash,
+                        protocol_version,
+                        raw,
+                    ));
+                    regular_transactions.push((id, transaction));
+                }
+                System(transaction) => transactions.push((
+                    id,
+                    index,
+                    variant,
+                    transaction.hash,
+                    protocol_version,
+                    transaction.raw,
+                )),
+            }
+            (transactions, regular_transactions)
+        },
+    );
+    let identifiers = regular_transactions
+        .iter_mut()
+        .flat_map(|(id, transaction)| {
+            let id = *id;
+            mem::take(&mut transaction.identifiers)
+                .into_iter()
+                .map(move |identifier| (id, identifier))
+        })
+        .collect::<Vec<_>>();
+    let claims = regular_transactions
+        .iter_mut()
+        .filter_map(|(id, transaction)| transaction.bridge_claim.take().map(|claim| (*id, claim)))
+        .collect::<Vec<_>>();
+
+    // Every transaction, regular or system.
+    const TRANSACTIONS_COLUMNS: usize = 7;
     let query = indoc! {"
         INSERT INTO transactions (
             id,
@@ -575,29 +790,36 @@ async fn save_transactions(
             raw
         )
     "};
-    insert_chunked(
-        query,
+    let block_id = i64::from(block_id);
+    execute_chunked(
+        Insert(query),
         transactions,
-        max_rows(7),
-        |mut q, keys| {
-            let hash = match keys.transaction {
-                Transaction::Regular(transaction) => &transaction.hash,
-                Transaction::System(transaction) => &transaction.hash,
-            };
-            q.push_bind(keys.key as i64)
+        max_rows(TRANSACTIONS_COLUMNS),
+        |mut q, (id, index, variant, hash, protocol_version, raw)| {
+            q.push_bind(i64::from(id))
                 .push_bind(block_id)
-                .push_bind(keys.index as i64)
-                .push_bind(keys.transaction.variant())
-                .push_bind(hash.as_ref())
-                .push_bind(keys.transaction.protocol_version().into_i64())
-                .push_bind(keys.transaction.raw());
+                .push_bind(index as i64)
+                .push_bind(variant)
+                .push_bind(hash)
+                .push_bind(protocol_version.into_i64())
+                .push_bind(raw);
         },
         tx,
     )
     .await?;
 
-    let regular = regular_transactions(transactions).collect::<Vec<_>>();
+    save_regular_transactions(regular_transactions, tx).await?;
+    save_identifiers(identifiers, tx).await?;
+    save_bridge_claims(claims, tx).await
+}
 
+/// Save the details only regular transactions have: their result, tree indices and fees.
+#[trace]
+async fn save_regular_transactions(
+    regular_transactions: Vec<(TransactionId, Box<domain::RegularTransaction>)>,
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    const REGULAR_TRANSACTIONS_COLUMNS: usize = 11;
     let query = indoc! {"
         INSERT INTO regular_transactions (
             id,
@@ -613,455 +835,41 @@ async fn save_transactions(
             estimated_fees
         )
     "};
-    insert_chunked(
-        query,
-        &regular,
-        max_rows(11),
-        |mut q, (keys, transaction)| {
-            q.push_bind(keys.key as i64)
-                .push_bind(Json(&transaction.transaction_result))
-                .push_bind(&transaction.zswap_merkle_tree_root)
-                .push_bind(transaction.zswap_start_index as i64)
-                .push_bind(transaction.zswap_end_index as i64)
-                .push_bind(transaction.dust_commitment_start_index as i64)
-                .push_bind(transaction.dust_commitment_end_index as i64)
-                .push_bind(transaction.dust_generation_start_index as i64)
-                .push_bind(transaction.dust_generation_end_index as i64)
-                .push_bind(U128BeBytes::from(transaction.paid_fees))
-                .push_bind(U128BeBytes::from(transaction.estimated_fees));
-        },
-        tx,
-    )
-    .await?;
-
-    let identifiers = regular
-        .iter()
-        .flat_map(|(keys, transaction)| {
-            transaction
-                .identifiers
-                .iter()
-                .map(|identifier| (keys.key as i64, identifier))
-        })
-        .collect::<Vec<_>>();
-    let query = indoc! {"
-        INSERT INTO transaction_identifiers (
-            transaction_id,
-            identifier
-        )
-    "};
-    insert_chunked(
-        query,
-        &identifiers,
-        max_rows(2),
-        |mut q, (transaction_id, identifier)| {
-            q.push_bind(*transaction_id).push_bind(*identifier);
-        },
-        tx,
-    )
-    .await?;
-
-    save_contract_actions(transactions, tx).await?;
-
-    save_unshielded_utxos(transactions, tx).await?;
-
-    save_ledger_events(transactions, tx).await?;
-
-    save_dust_generation_info(transactions, tx).await?;
-
-    save_nullifiers(&regular, block_id, tx).await?;
-
-    let claims = regular
-        .iter()
-        .filter_map(|(keys, transaction)| {
-            transaction
-                .bridge_claim
-                .as_ref()
-                .map(|claim| (keys.key as i64, claim))
-        })
-        .collect::<Vec<_>>();
-    let query = indoc! {"
-        INSERT INTO bridge_claims (
-            transaction_id,
-            recipient,
-            amount
-        )
-    "};
-    insert_chunked(
-        query,
-        &claims,
-        max_rows(3),
-        |mut q, (transaction_id, claim)| {
-            q.push_bind(*transaction_id)
-                .push_bind(claim.recipient.as_ref())
-                .push_bind(U128BeBytes::from(claim.amount));
+    execute_chunked(
+        Insert(query),
+        regular_transactions,
+        max_rows(REGULAR_TRANSACTIONS_COLUMNS),
+        |mut q, (id, transaction)| {
+            let domain::RegularTransaction {
+                transaction_result,
+                zswap_merkle_tree_root,
+                zswap_start_index,
+                zswap_end_index,
+                dust_commitment_start_index,
+                dust_commitment_end_index,
+                dust_generation_start_index,
+                dust_generation_end_index,
+                paid_fees,
+                estimated_fees,
+                ..
+            } = *transaction;
+            q.push_bind(i64::from(id))
+                .push_bind(Json(transaction_result))
+                .push_bind(zswap_merkle_tree_root)
+                .push_bind(zswap_start_index as i64)
+                .push_bind(zswap_end_index as i64)
+                .push_bind(dust_commitment_start_index as i64)
+                .push_bind(dust_commitment_end_index as i64)
+                .push_bind(dust_generation_start_index as i64)
+                .push_bind(dust_generation_end_index as i64)
+                .push_bind(U128BeBytes::from(paid_fees))
+                .push_bind(U128BeBytes::from(estimated_fees));
         },
         tx,
     )
     .await?;
 
     Ok(())
-}
-
-/// Save the contract actions of the block's regular transactions and their balances.
-#[trace]
-async fn save_contract_actions(
-    transactions: &[TransactionKeys<'_>],
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    let contract_actions = transactions
-        .iter()
-        .flat_map(|keys| {
-            keys.contract_actions
-                .iter()
-                .map(|(key, action)| (keys.key as i64, *key as i64, *action))
-        })
-        .collect::<Vec<_>>();
-    let query = indoc! {"
-        INSERT INTO contract_actions (
-            id,
-            transaction_id,
-            variant,
-            address,
-            state_key,
-            zswap_state_key,
-            attributes
-        )
-    "};
-    insert_chunked(
-        query,
-        &contract_actions,
-        max_rows(7),
-        |mut q, (transaction_id, id, action)| {
-            q.push_bind(*id)
-                .push_bind(*transaction_id)
-                .push_bind(ContractActionVariant::from(&action.attributes))
-                .push_bind(&action.address)
-                .push_bind(action.state_key.as_ref())
-                .push_bind(action.zswap_state_key.as_ref())
-                .push_bind(Json(&action.attributes));
-        },
-        tx,
-    )
-    .await?;
-
-    let balances = contract_actions
-        .iter()
-        .flat_map(|(_, id, action)| {
-            action
-                .extracted_balances
-                .iter()
-                .map(move |balance| (*id, balance))
-        })
-        .collect::<Vec<_>>();
-    let query = indoc! {"
-        INSERT INTO contract_balances (
-            contract_action_id,
-            token_type,
-            amount
-        )
-    "};
-    insert_chunked(
-        query,
-        &balances,
-        max_rows(3),
-        |mut q, (contract_action_id, balance)| {
-            q.push_bind(*contract_action_id)
-                .push_bind(balance.token_type.as_ref())
-                .push_bind(U128BeBytes::from(balance.amount));
-        },
-        tx,
-    )
-    .await?;
-
-    Ok(())
-}
-
-/// Save the unshielded UTXOs the block's transactions create, then mark the ones its regular
-/// transactions spend: a UTXO may be created and spent in the same block.
-#[trace]
-async fn save_unshielded_utxos(
-    transactions: &[TransactionKeys<'_>],
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    let created = transactions
-        .iter()
-        .flat_map(|keys| {
-            let utxos = match keys.transaction {
-                Transaction::Regular(transaction) => &transaction.created_unshielded_utxos,
-                Transaction::System(transaction) => &transaction.created_unshielded_utxos,
-            };
-            utxos.iter().map(|utxo| (keys.key as i64, utxo))
-        })
-        .collect::<Vec<_>>();
-
-    if !created.is_empty() {
-        debug!(utxos:? = created; "saving created unshielded UTXOs");
-    }
-
-    let query = indoc! {"
-        INSERT INTO unshielded_utxos (
-            creating_transaction_id,
-            owner,
-            token_type,
-            value,
-            intent_hash,
-            output_index,
-            ctime,
-            initial_nonce,
-            registered_for_dust_generation
-        )
-    "};
-    insert_chunked(
-        query,
-        &created,
-        max_rows(9),
-        |mut q, (transaction_id, utxo)| {
-            let UnshieldedUtxo {
-                owner,
-                token_type,
-                value,
-                intent_hash,
-                output_index,
-                ctime,
-                initial_nonce,
-                registered_for_dust_generation,
-            } = utxo;
-
-            q.push_bind(*transaction_id)
-                .push_bind(owner.as_ref())
-                .push_bind(token_type.as_ref())
-                .push_bind(U128BeBytes::from(value))
-                .push_bind(intent_hash.as_ref())
-                .push_bind(*output_index as i64)
-                .push_bind(ctime.map(|n| n as i64))
-                .push_bind(initial_nonce.as_ref())
-                .push_bind(registered_for_dust_generation);
-        },
-        tx,
-    )
-    .await?;
-
-    let spent = regular_transactions(transactions)
-        .flat_map(|(keys, transaction)| {
-            transaction
-                .spent_unshielded_utxos
-                .iter()
-                .map(|utxo| (keys.key as i64, utxo))
-        })
-        .collect::<Vec<_>>();
-    save_spent_unshielded_utxos(&spent, tx).await?;
-
-    Ok(())
-}
-
-/// Save the ledger events of the block's transactions, correlating contract events with the
-/// emitting `ContractCall` via `correlate_contract_action_ids` (ticket #1162), and the indexed
-/// fields of the contract events.
-#[trace]
-async fn save_ledger_events(
-    transactions: &[TransactionKeys<'_>],
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    let ledger_events = transactions
-        .iter()
-        .flat_map(|keys| {
-            let contract_actions = match keys.transaction {
-                Transaction::Regular(transaction) => transaction.contract_actions.as_slice(),
-                Transaction::System(_) => &[],
-            };
-            let contract_action_ids = keys
-                .contract_actions
-                .iter()
-                .map(|(key, _)| *key as i64)
-                .collect::<Vec<_>>();
-            let correlated = correlate_contract_action_ids(
-                ledger_events_of(keys.transaction),
-                contract_actions,
-                &contract_action_ids,
-            );
-
-            keys.ledger_events
-                .iter()
-                .zip(correlated)
-                .map(move |((key, event), correlated)| {
-                    let contract_action_id =
-                        correlated.or_else(|| event.contract_action_id.map(|id| id as i64));
-                    (keys.key as i64, *key as i64, *event, contract_action_id)
-                })
-        })
-        .collect::<Vec<_>>();
-
-    let query = indoc! {"
-        INSERT INTO ledger_events (
-            id,
-            transaction_id,
-            event_index,
-            variant,
-            grouping,
-            raw,
-            attributes,
-            contract_address,
-            contract_action_id
-        )
-    "};
-    insert_chunked(
-        query,
-        &ledger_events,
-        max_rows(9),
-        |mut q, (transaction_id, id, event, contract_action_id)| {
-            q.push_bind(*id)
-                .push_bind(*transaction_id)
-                .push_bind(event.index as i64)
-                .push_bind(LedgerEventVariant::from(&event.attributes))
-                .push_bind(event.grouping)
-                .push_bind(event.raw.as_ref())
-                .push_bind(Json(&event.attributes))
-                .push_bind(
-                    event
-                        .contract_address
-                        .as_ref()
-                        .map(|address| address.as_ref()),
-                )
-                .push_bind(*contract_action_id);
-        },
-        tx,
-    )
-    .await?;
-
-    let indexed_fields = ledger_events
-        .iter()
-        .filter(|(_, _, event, _)| matches!(event.grouping, LedgerEventGrouping::Contract))
-        .flat_map(|(_, id, event, _)| {
-            event
-                .indexable_contract_fields()
-                .into_iter()
-                .map(|(name, value)| (*id, name, value))
-        })
-        .collect::<Vec<_>>();
-    let query = indoc! {"
-        INSERT INTO contract_event_indexed_fields (
-            ledger_event_id,
-            field_name,
-            field_value
-        )
-    "};
-    insert_chunked(
-        query,
-        &indexed_fields,
-        max_rows(3),
-        |mut q, (ledger_event_id, name, value)| {
-            q.push_bind(*ledger_event_id)
-                .push_bind(*name)
-                .push_bind(value.as_ref());
-        },
-        tx,
-    )
-    .await?;
-
-    Ok(())
-}
-
-/// Save the DUST and zswap nullifiers the block's regular transactions reveal.
-#[trace(properties = { "block_id": "{block_id}" })]
-async fn save_nullifiers(
-    regular: &[(&TransactionKeys<'_>, &RegularTransaction)],
-    block_id: i64,
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    let ledger_events = || {
-        regular.iter().flat_map(|(keys, transaction)| {
-            transaction
-                .ledger_events
-                .iter()
-                .map(|event| (keys.key as i64, event))
-        })
-    };
-
-    let dust_nullifiers = ledger_events()
-        .filter_map(|(transaction_id, event)| match &event.attributes {
-            LedgerEventAttributes::DustSpendProcessed {
-                nullifier,
-                commitment,
-            } => Some((transaction_id, nullifier, commitment)),
-
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let query = indoc! {"
-        INSERT INTO dust_nullifiers (
-            nullifier,
-            commitment,
-            transaction_id,
-            block_id
-        )
-    "};
-    insert_chunked(
-        query,
-        &dust_nullifiers,
-        max_rows(4),
-        |mut q, (transaction_id, nullifier, commitment)| {
-            q.push_bind(nullifier.as_ref())
-                .push_bind(commitment.as_ref())
-                .push_bind(*transaction_id)
-                .push_bind(block_id);
-        },
-        tx,
-    )
-    .await?;
-
-    let zswap_nullifiers = ledger_events()
-        .filter_map(|(transaction_id, event)| match &event.attributes {
-            LedgerEventAttributes::ZswapInput { nullifier } => Some((transaction_id, nullifier)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let query = indoc! {"
-        INSERT INTO zswap_nullifiers (
-            transaction_id,
-            block_id,
-            nullifier
-        )
-    "};
-    insert_chunked(
-        query,
-        &zswap_nullifiers,
-        max_rows(3),
-        |mut q, (transaction_id, nullifier)| {
-            q.push_bind(*transaction_id)
-                .push_bind(block_id)
-                .push_bind(nullifier.as_ref());
-        },
-        tx,
-    )
-    .await?;
-
-    Ok(())
-}
-
-/// Insert `rows` with the `INSERT INTO <table> (<columns>)` head `query`, at most
-/// `rows_per_statement` rows per statement, binding each row's values with `push_row`, and return
-/// the number of rows affected.
-async fn insert_chunked<'a, T>(
-    query: &'static str,
-    rows: &'a [T],
-    rows_per_statement: usize,
-    mut push_row: impl FnMut(Separated<'_, 'a, Sqlite, &'static str>, &'a T) + Send,
-    tx: &mut SqlxTransaction,
-) -> Result<u64, sqlx::Error>
-where
-    T: Sync,
-{
-    let mut affected = 0;
-    for chunk in rows.chunks(rows_per_statement.max(1)) {
-        affected += QueryBuilder::new(query)
-            .push_values(chunk, &mut push_row)
-            .build()
-            .execute(&mut **tx)
-            .await?
-            .rows_affected();
-    }
-
-    Ok(affected)
 }
 
 /// Rows per contract state translation insert: three binds each, within SQLite's bind limit
@@ -1089,8 +897,8 @@ async fn save_contract_state_translations(
         )
     "};
 
-    let inserted = insert_chunked(
-        query,
+    let inserted = execute_chunked(
+        Insert(query),
         contract_state_translations,
         chunk_size,
         |mut q, (contract_action_id, translation)| {
@@ -1112,6 +920,119 @@ async fn save_contract_state_translations(
     Ok(())
 }
 
+/// Save the given contract actions and their balances.
+#[trace]
+async fn save_contract_actions(
+    mut contract_actions: Vec<(ContractActionId, TransactionId, ContractAction)>,
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    let balances = contract_actions
+        .iter_mut()
+        .flat_map(|(id, _, action)| {
+            let id = *id;
+            mem::take(&mut action.extracted_balances)
+                .into_iter()
+                .map(move |balance| (id, balance))
+        })
+        .collect::<Vec<_>>();
+
+    const CONTRACT_ACTIONS_COLUMNS: usize = 7;
+    let query = indoc! {"
+        INSERT INTO contract_actions (
+            id,
+            transaction_id,
+            variant,
+            address,
+            state_key,
+            zswap_state_key,
+            attributes
+        )
+    "};
+    execute_chunked(
+        Insert(query),
+        contract_actions,
+        max_rows(CONTRACT_ACTIONS_COLUMNS),
+        |mut q, (id, transaction_id, action)| {
+            let ContractAction {
+                address,
+                state_key,
+                zswap_state_key,
+                attributes,
+                ..
+            } = action;
+            q.push_bind(i64::from(id))
+                .push_bind(i64::from(transaction_id))
+                .push_bind(ContractActionVariant::from(&attributes))
+                .push_bind(address)
+                .push_bind(state_key)
+                .push_bind(zswap_state_key)
+                .push_bind(Json(attributes));
+        },
+        tx,
+    )
+    .await?;
+
+    save_contract_balances(balances, tx).await
+}
+
+/// Save the created unshielded UTXOs, before the spent ones are marked: a UTXO may be created and
+/// spent in the same block.
+#[trace]
+async fn save_created_unshielded_utxos(
+    created: Vec<(TransactionId, UnshieldedUtxo)>,
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    if !created.is_empty() {
+        debug!(utxos:? = created; "saving created unshielded UTXOs");
+    }
+
+    const UNSHIELDED_UTXOS_COLUMNS: usize = 9;
+    let query = indoc! {"
+        INSERT INTO unshielded_utxos (
+            creating_transaction_id,
+            owner,
+            token_type,
+            value,
+            intent_hash,
+            output_index,
+            ctime,
+            initial_nonce,
+            registered_for_dust_generation
+        )
+    "};
+    execute_chunked(
+        Insert(query),
+        created,
+        max_rows(UNSHIELDED_UTXOS_COLUMNS),
+        |mut q, (transaction_id, utxo)| {
+            let UnshieldedUtxo {
+                owner,
+                token_type,
+                value,
+                intent_hash,
+                output_index,
+                ctime,
+                initial_nonce,
+                registered_for_dust_generation,
+            } = utxo;
+
+            q.push_bind(i64::from(transaction_id))
+                .push_bind(owner)
+                .push_bind(token_type)
+                .push_bind(U128BeBytes::from(value))
+                .push_bind(intent_hash)
+                .push_bind(output_index as i64)
+                .push_bind(ctime.map(|n| n as i64))
+                .push_bind(initial_nonce)
+                .push_bind(registered_for_dust_generation);
+        },
+        tx,
+    )
+    .await?;
+
+    Ok(())
+}
+
 /// The head of the statement marking UTXOs spent, followed by `VALUES` rows of the spending
 /// transaction's key, the intent hash and the output index, and [SPENT_UNSHIELDED_UTXOS_TAIL].
 const SPENT_UNSHIELDED_UTXOS_HEAD: &str = indoc! {"
@@ -1129,12 +1050,15 @@ const SPENT_UNSHIELDED_UTXOS_TAIL: &str = indoc! {"
     AND unshielded_utxos.output_index = spent.column3
     AND +unshielded_utxos.spending_transaction_id IS NULL
 "};
+/// The values bound per spent row: the spending transaction's key, the intent hash and the output
+/// index.
+const SPENT_UNSHIELDED_UTXOS_COLUMNS: usize = 3;
 
 /// Mark the given UTXOs spent by the transactions with the given keys, in one statement per chunk.
 /// Fewer rows updated than given is an error: a UTXO spent that is unknown or already spent.
 #[trace]
 async fn save_spent_unshielded_utxos(
-    spent: &[(i64, &UnshieldedUtxo)],
+    spent: &[(TransactionId, UnshieldedUtxo)],
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
     if spent.is_empty() {
@@ -1143,17 +1067,21 @@ async fn save_spent_unshielded_utxos(
 
     debug!(utxos:? = spent; "saving spent unshielded UTXOs");
 
-    let mut rows_affected = 0;
-    for chunk in spent.chunks(max_rows(3)) {
-        let mut query = QueryBuilder::new(SPENT_UNSHIELDED_UTXOS_HEAD);
-        query.push_values(chunk, |mut q, (transaction_id, utxo)| {
-            q.push_bind(*transaction_id)
+    let rows_affected = execute_chunked(
+        Update {
+            head: SPENT_UNSHIELDED_UTXOS_HEAD,
+            tail: SPENT_UNSHIELDED_UTXOS_TAIL,
+        },
+        spent,
+        max_rows(SPENT_UNSHIELDED_UTXOS_COLUMNS),
+        |mut q, (transaction_id, utxo)| {
+            q.push_bind(i64::from(*transaction_id))
                 .push_bind(utxo.intent_hash.as_ref())
                 .push_bind(utxo.output_index as i64);
-        });
-        query.push(SPENT_UNSHIELDED_UTXOS_TAIL);
-        rows_affected += query.build().execute(&mut **tx).await?.rows_affected();
-    }
+        },
+        tx,
+    )
+    .await?;
 
     if rows_affected != spent.len() as u64 {
         return Err(sqlx::Error::Protocol(format!(
@@ -1161,6 +1089,104 @@ async fn save_spent_unshielded_utxos(
             spent.len()
         )));
     }
+
+    Ok(())
+}
+
+/// Save the given ledger events, contract events with the id of the emitting `ContractCall` as
+/// correlated (ticket #1162), and the indexed fields of the contract events.
+#[trace]
+async fn save_ledger_events(
+    ledger_events: Vec<(
+        LedgerEventId,
+        TransactionId,
+        Option<ContractActionId>,
+        LedgerEvent,
+    )>,
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    let indexed_fields = ledger_events
+        .iter()
+        .filter(|(_, _, _, event)| matches!(event.grouping, LedgerEventGrouping::Contract))
+        .flat_map(|(id, _, _, event)| {
+            let id = *id;
+            event
+                .indexable_contract_fields()
+                .into_iter()
+                .map(move |(name, value)| (id, name, value))
+        })
+        .collect::<Vec<_>>();
+
+    const LEDGER_EVENTS_COLUMNS: usize = 9;
+    let query = indoc! {"
+        INSERT INTO ledger_events (
+            id,
+            transaction_id,
+            event_index,
+            variant,
+            grouping,
+            raw,
+            attributes,
+            contract_address,
+            contract_action_id
+        )
+    "};
+    execute_chunked(
+        Insert(query),
+        ledger_events,
+        max_rows(LEDGER_EVENTS_COLUMNS),
+        |mut q, (id, transaction_id, contract_action_id, event)| {
+            let LedgerEvent {
+                index,
+                grouping,
+                raw,
+                attributes,
+                contract_address,
+                ..
+            } = event;
+            q.push_bind(i64::from(id))
+                .push_bind(i64::from(transaction_id))
+                .push_bind(index as i64)
+                .push_bind(LedgerEventVariant::from(&attributes))
+                .push_bind(grouping)
+                .push_bind(raw)
+                .push_bind(Json(attributes))
+                .push_bind(contract_address)
+                .push_bind(contract_action_id.map(i64::from));
+        },
+        tx,
+    )
+    .await?;
+
+    save_contract_event_indexed_fields(indexed_fields, tx).await
+}
+
+/// Save the indexed fields of the given contract events, each under its ledger event's key.
+#[trace]
+async fn save_contract_event_indexed_fields(
+    indexed_fields: Vec<(LedgerEventId, &'static str, ByteVec)>,
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    const CONTRACT_EVENT_INDEXED_FIELDS_COLUMNS: usize = 3;
+    let query = indoc! {"
+        INSERT INTO contract_event_indexed_fields (
+            ledger_event_id,
+            field_name,
+            field_value
+        )
+    "};
+    execute_chunked(
+        Insert(query),
+        indexed_fields,
+        max_rows(CONTRACT_EVENT_INDEXED_FIELDS_COLUMNS),
+        |mut q, (ledger_event_id, name, value)| {
+            q.push_bind(i64::from(ledger_event_id))
+                .push_bind(name)
+                .push_bind(value);
+        },
+        tx,
+    )
+    .await?;
 
     Ok(())
 }
@@ -1175,8 +1201,8 @@ async fn save_spent_unshielded_utxos(
 fn correlate_contract_action_ids(
     ledger_events: &[LedgerEvent],
     contract_actions: &[ContractAction],
-    contract_action_ids: &[i64],
-) -> Vec<Option<i64>> {
+    contract_action_ids: &[ContractActionId],
+) -> Vec<Option<ContractActionId>> {
     ledger_events
         .iter()
         .map(|ledger_event| {
@@ -1199,10 +1225,13 @@ fn correlate_contract_action_ids(
         .collect()
 }
 
-/// Save the DUST generations the block's transactions start, in one statement per chunk, then
-/// apply their dtime updates per row and in chain order: an update can only follow the start of
-/// the generation it updates, in an earlier block or earlier in this one, and the same generation
-/// can be updated twice, the later update winning.
+/// Save the DUST generations the block's transactions start, then apply their dtime updates, each
+/// in one statement per chunk: an update can only follow the start of the generation it updates,
+/// in an earlier block or earlier in this one, and the same generation can be updated twice, the
+/// later update winning. An update names its generation by its leaf in the epoch's generation
+/// tree, as the ledger does, and not by its NIGHT UTXO, which under ledger 8 can back two
+/// generations in an epoch. An update matching no stored generation is an error; a unique index
+/// rules out one matching more.
 ///
 /// Each row is stamped with its transaction's `dust_epoch`: the incarnation of the DUST generation
 /// tree its events belong to, taken from the ledger version the transaction was applied against
@@ -1213,49 +1242,17 @@ fn correlate_contract_action_ids(
 /// exists.
 #[trace]
 async fn save_dust_generation_info(
-    transactions: &[TransactionKeys<'_>],
+    generations: Vec<(
+        TransactionId,
+        i64,
+        QualifiedDustOutput,
+        DustGenerationInfo,
+        u64,
+    )>,
+    updates: Vec<(i64, u64, u64)>,
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
-    let events = transactions
-        .iter()
-        .flat_map(|keys| {
-            let dust_epoch = keys
-                .transaction
-                .protocol_version()
-                .ledger_version()
-                .dust_epoch();
-            ledger_events_of(keys.transaction)
-                .iter()
-                .filter(|event| {
-                    matches!(
-                        event.attributes,
-                        LedgerEventAttributes::DustInitialUtxo { .. }
-                            | LedgerEventAttributes::DustGenerationDtimeUpdate { .. }
-                    )
-                })
-                .map(move |event| (keys.key as i64, dust_epoch, event))
-        })
-        .collect::<Vec<_>>();
-
-    let generations = events
-        .iter()
-        .filter_map(
-            |(transaction_id, dust_epoch, event)| match &event.attributes {
-                LedgerEventAttributes::DustInitialUtxo {
-                    output,
-                    generation_info,
-                    generation_index,
-                } => Some((
-                    *transaction_id,
-                    *dust_epoch,
-                    output,
-                    generation_info,
-                    *generation_index,
-                )),
-                _ => None,
-            },
-        )
-        .collect::<Vec<_>>();
+    const DUST_GENERATION_INFO_COLUMNS: usize = 12;
     let query = indoc! {"
         INSERT INTO dust_generation_info (
             night_utxo_hash,
@@ -1272,49 +1269,189 @@ async fn save_dust_generation_info(
             dust_epoch
         )
     "};
-    insert_chunked(
-        query,
-        &generations,
-        max_rows(12),
+    execute_chunked(
+        Insert(query),
+        generations,
+        max_rows(DUST_GENERATION_INFO_COLUMNS),
         |mut q, (transaction_id, dust_epoch, output, generation_info, generation_index)| {
             let dtime = (generation_info.dtime != u64::MAX).then_some(generation_info.dtime as i64);
-            q.push_bind(generation_info.night_utxo_hash.as_ref())
-                .push_bind(U128BeBytes::from(&generation_info.value))
-                .push_bind(generation_info.owner.as_ref())
-                .push_bind(generation_info.nonce.as_ref())
+            q.push_bind(generation_info.night_utxo_hash)
+                .push_bind(U128BeBytes::from(generation_info.value))
+                .push_bind(generation_info.owner)
+                .push_bind(generation_info.nonce)
                 .push_bind(generation_info.ctime as i64)
                 .push_bind(output.mt_index as i64)
-                .push_bind(*generation_index as i64)
-                .push_bind(output.backing_night.as_ref())
-                .push_bind(U128BeBytes::from(&output.initial_value))
+                .push_bind(generation_index as i64)
+                .push_bind(output.backing_night)
+                .push_bind(U128BeBytes::from(output.initial_value))
                 .push_bind(dtime)
-                .push_bind(*transaction_id)
-                .push_bind(*dust_epoch);
+                .push_bind(i64::from(transaction_id))
+                .push_bind(dust_epoch);
         },
         tx,
     )
     .await?;
 
-    for (_, dust_epoch, event) in &events {
-        if let LedgerEventAttributes::DustGenerationDtimeUpdate {
-            generation_info, ..
-        } = &event.attributes
-        {
-            let query = indoc! {"
-                UPDATE dust_generation_info
-                SET dtime = $1
-                WHERE night_utxo_hash = $2
-                AND dust_epoch = $3
-            "};
+    // The last update of each generation: one updated twice in the block keeps the later dtime.
+    let updates = updates
+        .into_iter()
+        .map(|(dust_epoch, generation_index, dtime)| ((dust_epoch, generation_index), dtime))
+        .collect::<HashMap<_, _>>()
+        .into_iter()
+        .collect::<Vec<_>>();
 
-            sqlx::query(query)
-                .bind(generation_info.dtime as i64)
-                .bind(generation_info.night_utxo_hash.as_ref())
-                .bind(dust_epoch)
-                .execute(&mut **tx)
-                .await?;
-        }
+    const DTIME_UPDATES_COLUMNS: usize = 3;
+    let head = indoc! {"
+        UPDATE dust_generation_info
+        SET dtime = updated.column1
+        FROM (
+    "};
+    let tail = indoc! {"
+        ) AS updated
+        WHERE dust_generation_info.dust_epoch = updated.column2
+        AND dust_generation_info.generation_index = updated.column3
+    "};
+    let rows_affected = execute_chunked(
+        Update { head, tail },
+        &updates,
+        max_rows(DTIME_UPDATES_COLUMNS),
+        |mut q, ((dust_epoch, generation_index), dtime)| {
+            q.push_bind(*dtime as i64)
+                .push_bind(*dust_epoch)
+                .push_bind(*generation_index as i64);
+        },
+        tx,
+    )
+    .await?;
+
+    if rows_affected != updates.len() as u64 {
+        return Err(sqlx::Error::Protocol(format!(
+            "expected {} DUST generation dtime updates but updated {rows_affected}",
+            updates.len()
+        )));
     }
+
+    Ok(())
+}
+
+/// Save the DUST nullifiers revealed by the block's regular transactions.
+#[trace(properties = { "block_id": "{block_id:?}" })]
+async fn save_dust_nullifiers(
+    block_id: BlockId,
+    dust_nullifiers: Vec<(TransactionId, ByteVec, ByteVec)>,
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    let block_id = i64::from(block_id);
+    const DUST_NULLIFIERS_COLUMNS: usize = 4;
+    let query = indoc! {"
+        INSERT INTO dust_nullifiers (
+            nullifier,
+            commitment,
+            transaction_id,
+            block_id
+        )
+    "};
+    execute_chunked(
+        Insert(query),
+        dust_nullifiers,
+        max_rows(DUST_NULLIFIERS_COLUMNS),
+        |mut q, (transaction_id, nullifier, commitment)| {
+            q.push_bind(nullifier)
+                .push_bind(commitment)
+                .push_bind(i64::from(transaction_id))
+                .push_bind(block_id);
+        },
+        tx,
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// Save the zswap nullifiers revealed by the block's regular transactions.
+#[trace(properties = { "block_id": "{block_id:?}" })]
+async fn save_zswap_nullifiers(
+    block_id: BlockId,
+    zswap_nullifiers: Vec<(TransactionId, ByteVec)>,
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    let block_id = i64::from(block_id);
+    const ZSWAP_NULLIFIERS_COLUMNS: usize = 3;
+    let query = indoc! {"
+        INSERT INTO zswap_nullifiers (
+            transaction_id,
+            block_id,
+            nullifier
+        )
+    "};
+    execute_chunked(
+        Insert(query),
+        zswap_nullifiers,
+        max_rows(ZSWAP_NULLIFIERS_COLUMNS),
+        |mut q, (transaction_id, nullifier)| {
+            q.push_bind(i64::from(transaction_id))
+                .push_bind(block_id)
+                .push_bind(nullifier);
+        },
+        tx,
+    )
+    .await?;
+
+    Ok(())
+}
+
+#[trace]
+async fn save_contract_balances(
+    balances: Vec<(ContractActionId, ContractBalance)>,
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    const CONTRACT_BALANCES_COLUMNS: usize = 3;
+    let query = indoc! {"
+        INSERT INTO contract_balances (
+            contract_action_id,
+            token_type,
+            amount
+        )
+    "};
+    execute_chunked(
+        Insert(query),
+        balances,
+        max_rows(CONTRACT_BALANCES_COLUMNS),
+        |mut q, (contract_action_id, balance)| {
+            q.push_bind(i64::from(contract_action_id))
+                .push_bind(balance.token_type)
+                .push_bind(U128BeBytes::from(balance.amount));
+        },
+        tx,
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// Save the identifiers of the regular transactions, each under its transaction's key.
+async fn save_identifiers(
+    identifiers: Vec<(TransactionId, SerializedTransactionIdentifier)>,
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    const TRANSACTION_IDENTIFIERS_COLUMNS: usize = 2;
+    let query = indoc! {"
+        INSERT INTO transaction_identifiers (
+            transaction_id,
+            identifier
+        )
+    "};
+
+    execute_chunked(
+        Insert(query),
+        identifiers,
+        max_rows(TRANSACTION_IDENTIFIERS_COLUMNS),
+        |mut q, (transaction_id, identifier)| {
+            q.push_bind(i64::from(transaction_id)).push_bind(identifier);
+        },
+        tx,
+    )
+    .await?;
 
     Ok(())
 }
@@ -1482,25 +1619,45 @@ async fn save_system_parameters_change(
     Ok(())
 }
 
-/// Save the block's bridge events, each linked to the system transaction its handler produced:
-/// the one in this block whose hash is the event's `midnight_tx_hash`.
-#[trace(properties = { "block_id": "{block_id}" })]
-async fn save_bridge_events(
-    events: &[(u64, &(EventIndex, BridgeEvent))],
-    transactions: &[TransactionKeys<'_>],
-    block_id: i64,
+/// Save the bridge claims of the regular transactions that claim bridged NIGHT.
+async fn save_bridge_claims(
+    claims: Vec<(TransactionId, BridgeClaim)>,
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
-    if events.is_empty() {
-        return Ok(());
-    }
+    const BRIDGE_CLAIMS_COLUMNS: usize = 3;
+    let query = indoc! {"
+        INSERT INTO bridge_claims (
+            transaction_id,
+            recipient,
+            amount
+        )
+    "};
+    execute_chunked(
+        Insert(query),
+        claims,
+        max_rows(BRIDGE_CLAIMS_COLUMNS),
+        |mut q, (transaction_id, claim)| {
+            q.push_bind(i64::from(transaction_id))
+                .push_bind(claim.recipient)
+                .push_bind(U128BeBytes::from(claim.amount));
+        },
+        tx,
+    )
+    .await?;
 
-    // In reverse, so that the first of transactions sharing a hash wins.
-    let transaction_ids = transactions
-        .iter()
-        .rev()
-        .map(|keys| (keys.transaction.hash(), keys.key as i64))
-        .collect::<HashMap<_, _>>();
+    Ok(())
+}
+
+/// Save the block's bridge events under their keys, each with its Substrate event index and the
+/// system transaction its handler produced in this block, if any.
+#[trace(properties = { "block_id": "{block_id:?}" })]
+async fn save_bridge_events(
+    block_id: BlockId,
+    events: Vec<(BlockEventId, EventIndex, Option<TransactionId>, BridgeEvent)>,
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    let block_id = i64::from(block_id);
+    const PROTOCOL_BRIDGE_EVENTS_COLUMNS: usize = 10;
     let query = indoc! {"
         INSERT INTO protocol_bridge_events (
             id,
@@ -1516,21 +1673,20 @@ async fn save_bridge_events(
         )
     "};
 
-    insert_chunked(
-        query,
-        events,
-        max_rows(10),
-        |mut q, (id, (event_index, event))| {
-            let transaction_id = transaction_ids.get(event.midnight_tx_hash()).copied();
+    execute_chunked(
+        Insert(query),
+        &events,
+        max_rows(PROTOCOL_BRIDGE_EVENTS_COLUMNS),
+        |mut q, (id, event_index, transaction_id, event)| {
             let count = match event {
                 BridgeEvent::SubminimalFlushTransfer { count, .. } => Some(*count as i32),
                 _ => None,
             };
 
-            q.push_bind(*id as i64)
+            q.push_bind(i64::from(*id))
                 .push_bind(block_id)
                 .push_bind(*event_index as i64)
-                .push_bind(transaction_id)
+                .push_bind(transaction_id.map(i64::from))
                 .push_bind(event.variant())
                 .push_bind(event.mc_tx_hash().map(|h| h.as_ref()))
                 .push_bind(event.amount().to_be_bytes().to_vec())
@@ -1695,6 +1851,10 @@ mod contract_event_correlation_tests {
     use super::*;
     use indexer_common::domain::ByteVec;
 
+    fn ids(keys: &[u64]) -> Vec<ContractActionId> {
+        keys.iter().copied().map(ContractActionId).collect()
+    }
+
     fn bv(bytes: &[u8]) -> ByteVec {
         ByteVec::from(bytes.to_vec())
     }
@@ -1754,8 +1914,11 @@ mod contract_event_correlation_tests {
             contract_event(&[0x02; 32], b"bar"),
         ];
 
-        let correlated = correlate_contract_action_ids(&events, &actions, &[10, 20]);
-        assert_eq!(correlated, vec![Some(10), Some(20)]);
+        let correlated = correlate_contract_action_ids(&events, &actions, &ids(&[10, 20]));
+        assert_eq!(
+            correlated,
+            vec![Some(ContractActionId(10)), Some(ContractActionId(20))]
+        );
     }
 
     fn raw_call_action(entry_point: &[u8], display_entry_point: &str) -> ContractAction {
@@ -1779,8 +1942,8 @@ mod contract_event_correlation_tests {
             let events = vec![contract_event(&[0x01; 32], raw)];
 
             assert_eq!(
-                correlate_contract_action_ids(&events, &actions, &[10]),
-                vec![Some(10)]
+                correlate_contract_action_ids(&events, &actions, &ids(&[10])),
+                vec![Some(ContractActionId(10))]
             );
         }
     }
@@ -1804,8 +1967,13 @@ mod contract_event_correlation_tests {
             .collect::<Vec<_>>();
 
         assert_eq!(
-            correlate_contract_action_ids(&events, &actions, &[10, 20, 30, 40]),
-            vec![Some(40), Some(30), Some(20), Some(10)]
+            correlate_contract_action_ids(&events, &actions, &ids(&[10, 20, 30, 40])),
+            vec![
+                Some(ContractActionId(40)),
+                Some(ContractActionId(30)),
+                Some(ContractActionId(20)),
+                Some(ContractActionId(10))
+            ]
         );
     }
 
@@ -1819,7 +1987,7 @@ mod contract_event_correlation_tests {
         ];
         let events = vec![contract_event(&[0x01; 32], b"foo")];
 
-        let correlated = correlate_contract_action_ids(&events, &actions, &[10, 20]);
+        let correlated = correlate_contract_action_ids(&events, &actions, &ids(&[10, 20]));
         assert_eq!(correlated, vec![None]);
     }
 
@@ -1834,8 +2002,11 @@ mod contract_event_correlation_tests {
             contract_event(&[0x01; 32], b"foo"),
         ];
 
-        let correlated = correlate_contract_action_ids(&events, &actions, &[10, 20]);
-        assert_eq!(correlated, vec![Some(20), Some(10)]);
+        let correlated = correlate_contract_action_ids(&events, &actions, &ids(&[10, 20]));
+        assert_eq!(
+            correlated,
+            vec![Some(ContractActionId(20)), Some(ContractActionId(10))]
+        );
     }
 
     #[test]
@@ -1846,7 +2017,7 @@ mod contract_event_correlation_tests {
             contract_event(&[0x03; 32], b"foo"),
         ];
 
-        let correlated = correlate_contract_action_ids(&events, &actions, &[10]);
+        let correlated = correlate_contract_action_ids(&events, &actions, &ids(&[10]));
         assert_eq!(correlated, vec![None, None]);
     }
 
@@ -1874,7 +2045,7 @@ mod contract_event_correlation_tests {
             },
         ];
 
-        let correlated = correlate_contract_action_ids(&events, &actions, &[10]);
+        let correlated = correlate_contract_action_ids(&events, &actions, &ids(&[10]));
         assert_eq!(correlated, vec![None, None]);
     }
 }
@@ -2158,8 +2329,8 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod spent_unshielded_utxos_tests {
     use super::{
-        SPENT_UNSHIELDED_UTXOS_HEAD, SPENT_UNSHIELDED_UTXOS_TAIL, save_spent_unshielded_utxos,
-        testing::storage,
+        SPENT_UNSHIELDED_UTXOS_HEAD, SPENT_UNSHIELDED_UTXOS_TAIL, TransactionId,
+        save_spent_unshielded_utxos, testing::storage,
     };
     use indexer_common::{
         domain::{ByteArray, UnshieldedUtxo},
@@ -2269,9 +2440,12 @@ mod spent_unshielded_utxos_tests {
 
         let (one, three) = (utxo(1), utxo(3));
         let mut tx = storage.pool.begin().await.expect("begin");
-        save_spent_unshielded_utxos(&[(0, &one), (1, &three)], &mut tx)
-            .await
-            .expect("save spent UTXOs");
+        save_spent_unshielded_utxos(
+            &[(TransactionId(0), one), (TransactionId(1), three)],
+            &mut tx,
+        )
+        .await
+        .expect("save spent UTXOs");
         tx.commit().await.expect("commit");
 
         assert_eq!(spending_transactions(&pool).await, [Some(0), None, Some(1)]);
@@ -2285,16 +2459,20 @@ mod spent_unshielded_utxos_tests {
 
         let (one, unknown) = (utxo(1), utxo(9));
         let mut tx = storage.pool.begin().await.expect("begin");
-        let error = save_spent_unshielded_utxos(&[(0, &one), (0, &unknown)], &mut tx).await;
+        let error = save_spent_unshielded_utxos(
+            &[(TransactionId(0), one), (TransactionId(0), unknown)],
+            &mut tx,
+        )
+        .await;
         assert!(error.is_err());
         drop(tx);
         assert_eq!(spending_transactions(&pool).await, [None, None, None]);
 
         let mut tx = storage.pool.begin().await.expect("begin");
-        save_spent_unshielded_utxos(&[(0, &one)], &mut tx)
+        save_spent_unshielded_utxos(&[(TransactionId(0), one)], &mut tx)
             .await
             .expect("spend once");
-        let error = save_spent_unshielded_utxos(&[(1, &one)], &mut tx).await;
+        let error = save_spent_unshielded_utxos(&[(TransactionId(1), one)], &mut tx).await;
         assert!(error.is_err(), "spent twice");
     }
 }
@@ -2304,13 +2482,13 @@ mod key_tests {
     use super::testing::storage;
     use crate::domain::{
         Block, ContractAction, RegularTransaction, SystemTransaction, Transaction,
-        keys::{self, Ends},
+        keys::{self, BlockEventId, ContractActionId, LedgerEventId, Next, TransactionId},
         node,
         storage::Storage as _,
     };
     use indexer_common::{
         domain::{
-            ByteArray, ByteVec, ContractAttributes, LedgerEvent, LedgerEventAttributes,
+            ByteArray, ByteVec, ContractAttributes, Index, LedgerEvent, LedgerEventAttributes,
             LedgerEventGrouping, ProtocolVersion, bridge::BridgeEvent,
         },
         infra::pool::sqlite::SqlitePool,
@@ -2349,7 +2527,7 @@ mod key_tests {
         }
     }
 
-    fn ledger_event(index: u32) -> LedgerEvent {
+    fn ledger_event(index: Index) -> LedgerEvent {
         LedgerEvent {
             index,
             grouping: LedgerEventGrouping::Zswap,
@@ -2360,7 +2538,7 @@ mod key_tests {
         }
     }
 
-    fn contract_action(index: u32) -> ContractAction {
+    fn contract_action(index: Index) -> ContractAction {
         ContractAction {
             index,
             address: ByteVec::from(vec![index as u8; 32]),
@@ -2436,16 +2614,17 @@ mod key_tests {
         ]
     }
 
-    /// Save the given blocks, continuing from the ends stored in the database.
+    /// Save the given blocks, continuing from the next keys stored in the database.
     async fn save(storage: &mut super::Storage, blocks: &[(Block, Vec<Transaction>)]) {
-        let mut ends = storage.get_ends().await.expect("get ends");
+        let mut keys = storage.get_next_keys().await.expect("get next keys");
         for (block, transactions) in blocks {
-            let (keys, next) = keys::assign(ends, block, transactions);
+            let (block, transactions) =
+                keys::assign(keys, block.clone(), transactions.clone(), vec![0].into());
+            keys = block.keys;
             storage
-                .save_block(block, &keys, &next, &[], &vec![0].into(), None, &[])
+                .save_block(block, transactions, None, &[])
                 .await
                 .expect("save block");
-            ends = next;
         }
     }
 
@@ -2472,7 +2651,7 @@ mod key_tests {
         tables
     }
 
-    /// The same chain gives the same keys, indices and ends in two fresh databases, and in one
+    /// The same chain gives the same keys, indices and next keys in two fresh databases, and in one
     /// restarted after a block whose last ledger event was not stored, and keys count what the
     /// chain emitted.
     #[tokio::test]
@@ -2531,12 +2710,12 @@ mod key_tests {
         // Block 1's Substrate events start at 0, as genesis has none; block 3's after block 2's.
         assert_eq!(bridge_events, [(2, 1, 2), (5, 1, 5), (8, 3, 0)]);
         assert_eq!(
-            storage_a.get_ends().await.expect("get ends"),
-            Ends {
-                transaction: 6,
-                contract_action: 6,
-                block_event: 12,
-                ledger_event: 12,
+            storage_a.get_next_keys().await.expect("get next keys"),
+            Next {
+                transaction: TransactionId(6),
+                contract_action: ContractActionId(6),
+                block_event: BlockEventId(12),
+                ledger_event: LedgerEventId(12),
             }
         );
     }
@@ -2561,6 +2740,89 @@ mod key_tests {
         .await
         .expect("count ledger events");
         assert_eq!((count, min, max), (4_000, 0, 3_999));
+    }
+
+    /// A dtime update of a DUST generation that is not stored is an error.
+    #[tokio::test]
+    async fn a_dtime_update_of_an_unknown_generation_is_an_error() {
+        let (_dir, _pool, storage) = storage().await;
+        let mut tx = storage.pool.begin().await.expect("begin");
+        let result = super::save_dust_generation_info(vec![], vec![(0, 0, 10)], &mut tx).await;
+        assert!(
+            matches!(
+                &result,
+                Err(sqlx::Error::Protocol(message))
+                    if message == "expected 1 DUST generation dtime updates but updated 0"
+            ),
+            "{result:?}"
+        );
+    }
+
+    /// Under ledger 8, one NIGHT UTXO can back two DUST generations in an epoch, under different
+    /// owners: both are stored, and a dtime update applies to the one whose leaf it names.
+    #[tokio::test]
+    async fn two_generations_of_a_night_utxo_in_an_epoch_are_updated_by_their_leaf() {
+        use indexer_common::domain::dust::{DustGenerationInfo, QualifiedDustOutput};
+
+        let generation_info = |owner: u8, dtime| DustGenerationInfo {
+            night_utxo_hash: ByteArray([7; 32]),
+            value: 1,
+            owner: vec![owner].into(),
+            nonce: ByteArray([2; 32]),
+            ctime: 0,
+            dtime,
+        };
+        let start = |owner: u8, generation_index| LedgerEventAttributes::DustInitialUtxo {
+            output: QualifiedDustOutput {
+                initial_value: 1,
+                owner: vec![owner].into(),
+                nonce: ByteArray([3; 32]),
+                seq: 0,
+                ctime: 0,
+                backing_night: ByteArray([7; 32]),
+                mt_index: generation_index,
+            },
+            generation_info: generation_info(owner, u64::MAX),
+            generation_index,
+        };
+        let update = LedgerEventAttributes::DustGenerationDtimeUpdate {
+            generation_info: generation_info(2, 10),
+            generation_index: 1,
+            tree_insertion_path: vec![0].into(),
+        };
+        let with_event = |seed, attributes| {
+            let mut transaction = regular(seed, (&[], 0), (&[], 1));
+            let Transaction::Regular(regular) = &mut transaction else {
+                unreachable!("a regular transaction")
+            };
+            regular.ledger_events = vec![LedgerEvent {
+                index: 0,
+                grouping: LedgerEventGrouping::Dust,
+                raw: vec![0].into(),
+                attributes,
+                contract_action_id: None,
+                contract_address: None,
+            }];
+            transaction
+        };
+        let chain = vec![
+            (
+                block(0, 0, &[]),
+                vec![with_event(1, start(1, 0)), with_event(2, start(2, 1))],
+            ),
+            (block(1, 0, &[]), vec![with_event(3, update)]),
+        ];
+
+        let (_dir, pool, mut storage) = storage().await;
+        save(&mut storage, &chain).await;
+
+        let generations = sqlx::query_as::<_, (i64, Vec<u8>, Option<i64>)>(
+            "SELECT generation_index, owner, dtime FROM dust_generation_info ORDER BY generation_index",
+        )
+        .fetch_all(&*pool)
+        .await
+        .expect("get generations");
+        assert_eq!(generations, [(0, vec![1], None), (1, vec![2], Some(10))]);
     }
 
     /// A DUST generation started and then updated twice in one block keeps the later dtime.

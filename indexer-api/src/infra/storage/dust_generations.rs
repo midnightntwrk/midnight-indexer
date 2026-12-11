@@ -227,20 +227,20 @@ impl DustGenerationsStorage for Storage {
 
         try_stream! {
             loop {
-                // Filter by indexed `variant` (TEXT-with-CHECK). Join
-                // `dust_generation_info`
-                // via `night_utxo_hash`, which is stored inside the
-                // attributes as a hex string (ByteVec uses
-                // #[serde(with = "const_hex")] which serialises with a `0x`
-                // prefix). Strip the prefix only if present (anchored, not
-                // global) so any malformed input fails loudly at decode
-                // time rather than being silently rewritten. The indexed
-                // BYTEA/BLOB equality predicate on dgi then fires. The full
-                // attributes blob (TEXT) is
-                // also returned so the caller can deserialise
-                // `LedgerEventAttributes::DustGenerationDtimeUpdate` to
-                // recover the tree_insertion_path (and dtime) without
-                // further SQL extraction.
+                // Filter by indexed `variant` (TEXT-with-CHECK). Join `dust_generation_info` on the
+                // generation the update names by its leaf in the epoch's generation tree, as the
+                // ledger does, through the unique index on `(dust_epoch, generation_index)`: under
+                // ledger 8 one NIGHT UTXO can back two generations in an epoch, under different
+                // owners, so joining on it would also serve one owner's update to the other.
+                //
+                // A fork that wipes DUST starts the tree over at leaf 0, so the join also requires
+                // the generation to be created no later than the update: no update precedes its
+                // generation, and every update from an earlier epoch precedes every generation of
+                // this one.
+                //
+                // The full attributes (TEXT) are also returned so the caller can deserialise
+                // `LedgerEventAttributes::DustGenerationDtimeUpdate` to recover the
+                // tree_insertion_path (and dtime) without further SQL extraction.
                 let query = indoc! {"
                     WITH dtime_events AS (
                         SELECT
@@ -248,8 +248,8 @@ impl DustGenerationsStorage for Storage {
                             le.transaction_id,
                             le.attributes,
                             json_extract(le.attributes,
-                                '$.DustGenerationDtimeUpdate.generation_info.night_utxo_hash')
-                                AS hash_hex
+                                '$.DustGenerationDtimeUpdate.generation_index')
+                                AS generation_index
                         FROM ledger_events le
                         WHERE le.variant = 'DustGenerationDtimeUpdate'
                         AND le.id >= $3
@@ -265,14 +265,12 @@ impl DustGenerationsStorage for Storage {
                     FROM dtime_events e
                     JOIN transactions t ON t.id = e.transaction_id
                     JOIN dust_generation_info dgi
-                      ON dgi.night_utxo_hash = unhex(iif(
-                            substr(e.hash_hex, 1, 2) = '0x',
-                            substr(e.hash_hex, 3),
-                            e.hash_hex))
+                      ON dgi.dust_epoch = $6
+                      AND dgi.generation_index = e.generation_index
+                      AND dgi.transaction_id <= e.transaction_id
                     WHERE ($1 IS NULL OR t.block_id > $1)
                     AND t.block_id <= $5
                     AND dgi.owner = $2
-                    AND dgi.dust_epoch = $6
                     ORDER BY e.ledger_event_id
                     LIMIT $4
                 "};
@@ -403,4 +401,184 @@ struct DtimeUpdateRow {
     attributes: LedgerEventAttributes,
     transaction_id: i64,
     transaction_hash: TransactionHash,
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        domain::storage::dust_generations::DustGenerationsStorage, infra::storage::Storage,
+    };
+    use futures::TryStreamExt;
+    use indexer_common::{
+        domain::{ByteArray, LedgerEventAttributes, ProtocolVersion, dust::DustGenerationInfo},
+        infra::{
+            migrations,
+            pool::sqlite::{self, SqlitePool},
+        },
+    };
+    use indoc::indoc;
+    use std::num::NonZeroU32;
+    use tempfile::TempDir;
+
+    const V8: ProtocolVersion = ProtocolVersion::V1_0(1_000_000);
+    const V9: ProtocolVersion = ProtocolVersion::V2_1(2_001_000);
+    const NIGHT_UTXO_HASH: [u8; 32] = [8; 32];
+    const OWNER_A: [u8; 32] = [1; 32];
+    const OWNER_B: [u8; 32] = [2; 32];
+
+    /// One NIGHT UTXO backs two generations in the same epoch, under owners A (leaf 0) and B
+    /// (leaf 1), and one dtime update ends B's.
+    #[tokio::test]
+    async fn a_dtime_update_reaches_only_the_owner_of_the_leaf_it_names() {
+        let (_dir, pool) = pool().await;
+        insert_transaction(&pool, 0, V9).await;
+        insert_generation(&pool, 0, OWNER_A, 0, V9).await;
+        insert_generation(&pool, 0, OWNER_B, 1, V9).await;
+        insert_dtime_update(&pool, 0, 0, OWNER_B, 1).await;
+        let storage = Storage::new(pool);
+
+        assert_eq!(updates(&storage, OWNER_A, 0, V9).await, []);
+        assert_eq!(updates(&storage, OWNER_B, 0, V9).await, [(0, 1)]);
+    }
+
+    /// A fork that wipes DUST starts the generation tree over, so leaf 0 names A's generation
+    /// before it and B's after; A's update from before the fork does not reach B.
+    #[tokio::test]
+    async fn a_dtime_update_from_an_earlier_epoch_does_not_reach_a_generation_of_this_one() {
+        let (_dir, pool) = pool().await;
+        insert_transaction(&pool, 0, V8).await;
+        insert_generation(&pool, 0, OWNER_A, 0, V8).await;
+        insert_dtime_update(&pool, 0, 0, OWNER_A, 0).await;
+        insert_transaction(&pool, 1, V9).await;
+        insert_generation(&pool, 1, OWNER_B, 0, V9).await;
+        insert_dtime_update(&pool, 1, 1, OWNER_B, 0).await;
+        let storage = Storage::new(pool);
+
+        assert_eq!(updates(&storage, OWNER_A, 0, V8).await, [(0, 0)]);
+        assert_eq!(updates(&storage, OWNER_B, 1, V9).await, [(1, 0)]);
+    }
+
+    async fn pool() -> (TempDir, SqlitePool) {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let url = dir.path().join("indexer.sqlite").display().to_string();
+        let pool = SqlitePool::new(sqlite::Config::with_url(url))
+            .await
+            .expect("create pool");
+        migrations::sqlite::run(&pool)
+            .await
+            .expect("run migrations");
+        (dir, pool)
+    }
+
+    /// A block at height `id` with one transaction, also with key `id`.
+    async fn insert_transaction(pool: &SqlitePool, id: i64, protocol_version: ProtocolVersion) {
+        sqlx::query(indoc! {"
+            INSERT INTO blocks (
+                id, hash, height, protocol_version, parent_hash, timestamp,
+                zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+                transaction_end, contract_action_end, block_event_end, ledger_event_end
+            )
+            VALUES (
+                $1, randomblob(32), $1, $2, zeroblob(32), 0, X'00', X'00', X'00',
+                $1 + 1, 0, 0, $1 + 1
+            )
+        "})
+        .bind(id)
+        .bind(protocol_version.into_i64())
+        .execute(&**pool)
+        .await
+        .expect("insert block");
+        sqlx::query(indoc! {"
+            INSERT INTO transactions (
+                id, block_id, transaction_index, variant, hash, protocol_version, raw
+            )
+            VALUES ($1, $1, 0, 'Regular', randomblob(32), $2, X'00')
+        "})
+        .bind(id)
+        .bind(protocol_version.into_i64())
+        .execute(&**pool)
+        .await
+        .expect("insert transaction");
+    }
+
+    async fn insert_generation(
+        pool: &SqlitePool,
+        transaction_id: i64,
+        owner: [u8; 32],
+        generation_index: i64,
+        protocol_version: ProtocolVersion,
+    ) {
+        sqlx::query(indoc! {"
+            INSERT INTO dust_generation_info (
+                night_utxo_hash, value, owner, nonce, ctime, merkle_index, transaction_id,
+                generation_index, dust_epoch
+            )
+            VALUES ($1, zeroblob(16), $2, zeroblob(32), 0, $3, $4, $3, $5)
+        "})
+        .bind(NIGHT_UTXO_HASH.as_slice())
+        .bind(owner.as_slice())
+        .bind(generation_index)
+        .bind(transaction_id)
+        .bind(protocol_version.ledger_version().dust_epoch())
+        .execute(&**pool)
+        .await
+        .expect("insert DUST generation");
+    }
+
+    async fn insert_dtime_update(
+        pool: &SqlitePool,
+        id: i64,
+        transaction_id: i64,
+        owner: [u8; 32],
+        generation_index: u64,
+    ) {
+        let attributes = LedgerEventAttributes::DustGenerationDtimeUpdate {
+            generation_info: DustGenerationInfo {
+                night_utxo_hash: ByteArray(NIGHT_UTXO_HASH),
+                value: 1,
+                owner: owner.to_vec().into(),
+                nonce: ByteArray([9; 32]),
+                ctime: 0,
+                dtime: 1,
+            },
+            generation_index,
+            tree_insertion_path: vec![0].into(),
+        };
+        sqlx::query(indoc! {"
+            INSERT INTO ledger_events (
+                id, transaction_id, event_index, variant, grouping, raw, attributes
+            )
+            VALUES ($1, $2, 0, 'DustGenerationDtimeUpdate', 'Dust', X'00', $3)
+        "})
+        .bind(id)
+        .bind(transaction_id)
+        .bind(serde_json::to_string(&attributes).expect("serialize attributes"))
+        .execute(&**pool)
+        .await
+        .expect("insert ledger event");
+    }
+
+    /// The `(ledger event key, generation index)` of each dtime update streamed to `owner` up to
+    /// block `upper_block_id`, as of `protocol_version`.
+    async fn updates(
+        storage: &Storage,
+        owner: [u8; 32],
+        upper_block_id: u64,
+        protocol_version: ProtocolVersion,
+    ) -> Vec<(u64, u64)> {
+        storage
+            .get_dust_generation_dtime_updates(
+                &owner,
+                None,
+                upper_block_id,
+                0,
+                NonZeroU32::new(10).unwrap(),
+                protocol_version.ledger_version(),
+            )
+            .await
+            .map_ok(|u| (u.ledger_event_id, u.generation_mt_index))
+            .try_collect()
+            .await
+            .expect("get dtime updates")
+    }
 }

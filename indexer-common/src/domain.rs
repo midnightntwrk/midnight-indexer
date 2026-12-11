@@ -36,6 +36,9 @@ use thiserror::Error;
 /// A block's number, its height: the runtime's `BlockNumber`.
 pub type BlockNumber = u32;
 
+/// An item's ordinal among the items of its kind its block or transaction emitted.
+pub type Index = u32;
+
 // Plain bytes: very simple hashes/identifiers used without serialization.
 pub type BlockAuthor = ByteArray<32>;
 pub type BlockHash = ByteArray<32>;
@@ -274,7 +277,7 @@ pub enum TransactionVariant {
 pub struct ContractAction {
     /// Ordinal among the transaction's contract actions, counted before any that did not apply
     /// are dropped.
-    pub index: u32,
+    pub index: Index,
     pub address: SerializedContractAddress,
     /// The physical intent segment this action belongs to; used to drop actions from segments that
     /// never applied.
@@ -353,7 +356,7 @@ pub struct UnshieldedUtxo {
 pub struct LedgerEvent {
     /// Index in the transaction's ledger event vector, counted before any variant the indexer
     /// does not store is dropped.
-    pub index: u32,
+    pub index: Index,
     pub grouping: LedgerEventGrouping,
     pub raw: SerializedLedgerEvent,
     pub attributes: LedgerEventAttributes,
@@ -371,7 +374,7 @@ pub struct LedgerEvent {
 }
 
 impl LedgerEvent {
-    fn zswap_input(index: u32, raw: SerializedLedgerEvent, nullifier: ByteVec) -> Self {
+    fn zswap_input(index: Index, raw: SerializedLedgerEvent, nullifier: ByteVec) -> Self {
         Self {
             index,
             grouping: LedgerEventGrouping::Zswap,
@@ -382,7 +385,7 @@ impl LedgerEvent {
         }
     }
 
-    fn zswap_output(index: u32, raw: SerializedLedgerEvent) -> Self {
+    fn zswap_output(index: Index, raw: SerializedLedgerEvent) -> Self {
         Self {
             index,
             grouping: LedgerEventGrouping::Zswap,
@@ -393,7 +396,7 @@ impl LedgerEvent {
         }
     }
 
-    fn param_change(index: u32, raw: SerializedLedgerEvent) -> Self {
+    fn param_change(index: Index, raw: SerializedLedgerEvent) -> Self {
         Self {
             index,
             grouping: LedgerEventGrouping::Dust,
@@ -405,7 +408,7 @@ impl LedgerEvent {
     }
 
     fn dust_initial_utxo(
-        index: u32,
+        index: Index,
         raw: SerializedLedgerEvent,
         output: dust::QualifiedDustOutput,
         generation_info: dust::DustGenerationInfo,
@@ -426,7 +429,7 @@ impl LedgerEvent {
     }
 
     fn dust_generation_dtime_update(
-        index: u32,
+        index: Index,
         raw: SerializedLedgerEvent,
         generation_info: dust::DustGenerationInfo,
         generation_index: u64,
@@ -447,7 +450,7 @@ impl LedgerEvent {
     }
 
     fn dust_spend_processed(
-        index: u32,
+        index: Index,
         raw: SerializedLedgerEvent,
         nullifier: ByteVec,
         commitment: ByteVec,
@@ -477,7 +480,7 @@ impl LedgerEvent {
     /// `ContractCall.contractEvents` (ticket #1162). `Some` is reserved for
     /// callers that already know the id (e.g. future upstream attribution).
     pub fn contract_event(
-        index: u32,
+        index: Index,
         raw: SerializedLedgerEvent,
         contract_address: SerializedContractAddress,
         contract_action_id: Option<u64>,

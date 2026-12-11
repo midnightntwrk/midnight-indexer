@@ -72,7 +72,8 @@ keep the other. Don't.
   ```
 
 - **Keys derived from chain state** (the release that edits `001_initial.sql`,
-  `007_bridge_events.sql` and `008_contract_events.sql` in place). Blocks are keyed
+  `007_bridge_events.sql`, `008_contract_events.sql` and
+  `010_dust_generation_epoch.sql` in place). Blocks are keyed
   by height, and transactions, contract actions, ledger events and bridge events by
   counts of what the chain emitted, with their indices in the block or transaction
   stored alongside; see [Keys](./architecture.md#keys). Data indexed before has
@@ -85,7 +86,7 @@ keep the other. Don't.
 
   ```text
   refusing to start: this database was created by an indexer version whose schema
-  has since changed (migrations [1, 7, 8]), so it must be rebuilt.
+  has since changed (migrations [1, 7, 8, 10]), so it must be rebuilt.
   ```
 
 ## SPO identity fixes and historical data

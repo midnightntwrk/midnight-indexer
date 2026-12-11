@@ -17,7 +17,7 @@
 use chain_indexer::{
     domain::{
         Block, ContractAction, RegularTransaction, Transaction,
-        keys::{self, Ends},
+        keys::{self, Next},
         storage::Storage as _,
     },
     infra::storage::Storage,
@@ -80,7 +80,7 @@ fn bytes(tag: u8, n: u64) -> [u8; 32] {
 struct Chain {
     _dir: tempfile::TempDir,
     storage: Storage,
-    ends: Ends,
+    keys: Next,
     height: u64,
     serial: u64,
     /// Created by the previous block, spent by the next.
@@ -101,7 +101,7 @@ impl Chain {
         Self {
             _dir: dir,
             storage: Storage::new(pool),
-            ends: Ends::default(),
+            keys: Next::default(),
             height: 0,
             serial: 0,
             unspent: vec![],
@@ -243,14 +243,15 @@ impl Chain {
 
         // Keys are computed before saving, so the time to compute them is part of saving.
         let start = Instant::now();
-        let (keys, ends) = keys::assign(self.ends, &block, &transactions);
+        let (block, transactions) = keys::assign(self.keys, block, transactions, ledger_state_key);
         self.storage
-            .save_block(&block, &keys, &ends, &[], &ledger_state_key, None, &[])
+            .save_block(block, transactions, None, &[])
             .await
             .expect("save block");
         let elapsed = start.elapsed();
 
-        self.ends = black_box(ends);
+        // Read back, outside the time saving took, as the chain-indexer does on a restart.
+        self.keys = black_box(self.storage.get_next_keys().await.expect("get next keys"));
         elapsed
     }
 }

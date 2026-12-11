@@ -21,9 +21,9 @@ use indexer_common::{
 use std::num::NonZeroUsize;
 
 use crate::domain::{
-    Block, BlockRef, ContractStateTranslation, DParameter, DustRegistrationEvent,
-    LatestContractAction, SystemParametersChange, TermsAndConditions,
-    keys::{BlockKeys, Ends},
+    BlockRef, ContractStateTranslation, DParameter, LatestContractAction, SystemParametersChange,
+    TermsAndConditions,
+    keys::{Block, Next, Transaction},
 };
 
 /// Storage abstraction.
@@ -32,22 +32,17 @@ pub trait Storage
 where
     Self: Clone + Send + Sync + Journal + 'static,
 {
-    /// Save the given block with its items under the given keys, the ends through it, and its
-    /// parameters, atomically.
-    #[allow(clippy::too_many_arguments)]
+    /// Save the given block and its transactions with their keys, and its parameters, atomically.
     async fn save_block(
         &mut self,
-        block: &Block,
-        keys: &BlockKeys<'_>,
-        ends: &Ends,
-        dust_registration_events: &[DustRegistrationEvent],
-        ledger_state_key: &SerializedLedgerStateKey,
+        block: Block,
+        transactions: Vec<Transaction>,
         system_parameters_change: Option<&SystemParametersChange>,
         contract_state_translations: &[(u64, ContractStateTranslation)],
     ) -> Result<(), sqlx::Error>;
 
-    /// The ends through the highest stored block; the default ends for an empty database.
-    async fn get_ends(&self) -> Result<Ends, sqlx::Error>;
+    /// The keys the next block starts from; the default for an empty database.
+    async fn get_next_keys(&self) -> Result<Next, sqlx::Error>;
 
     /// The latest contract action of every contract.
     async fn get_latest_contract_actions(

@@ -22,7 +22,7 @@ use crate::{
     domain::{
         Block, BlockRef, DParameter, LedgerState, SystemParametersChange, TermsAndConditions,
         Transaction,
-        keys::{self, Ends},
+        keys::{self, Next},
         node, should_bump_first_regular_tblock,
         storage::Storage,
     },
@@ -157,8 +157,8 @@ where
         .context("get highest block timestamp")?
         .unwrap_or(0);
 
-    // The ends through the highest stored block: where the next block's keys start.
-    let initial_ends = storage.get_ends().await.context("get ends")?;
+    // The keys the next block starts from.
+    let initial_keys = storage.get_next_keys().await.context("get next keys")?;
 
     // From here on, SIGTERM cancels the startup tasks, then ends the indexing below.
     let cancel = CancellationToken::new();
@@ -303,7 +303,7 @@ where
             let mut blocks = pin!(blocks);
             let mut caught_up = false;
             let mut parent_block_timestamp = initial_parent_block_timestamp;
-            let mut ends = initial_ends;
+            let mut keys = initial_keys;
             let mut blocks_since_gc = 0;
             let mut blocks_since_arena_metrics = 0;
 
@@ -317,7 +317,7 @@ where
                     &highest_block_on_node,
                     &mut caught_up,
                     &mut parent_block_timestamp,
-                    &mut ends,
+                    &mut keys,
                     &mut storage,
                     &mut stored_system_parameters,
                     &publisher,
@@ -468,7 +468,7 @@ async fn get_and_index_block<E>(
     highest_block_on_node: &Arc<RwLock<Option<BlockRef>>>,
     caught_up: &mut bool,
     parent_block_timestamp: &mut u64,
-    ends: &mut Ends,
+    keys: &mut Next,
     storage: &mut impl Storage,
     stored_system_parameters: &mut SystemParameters,
     publisher: &impl Publisher,
@@ -492,7 +492,7 @@ where
         highest_block_on_node,
         caught_up,
         parent_block_timestamp,
-        ends,
+        keys,
         storage,
         stored_system_parameters,
         publisher,
@@ -528,7 +528,7 @@ async fn index_block(
     highest_block_on_node: &Arc<RwLock<Option<BlockRef>>>,
     caught_up: &mut bool,
     parent_block_timestamp: &mut u64,
-    ends: &mut Ends,
+    keys: &mut Next,
     storage: &mut impl Storage,
     stored_system_parameters: &mut SystemParameters,
     publisher: &impl Publisher,
@@ -795,27 +795,57 @@ async fn index_block(
 
     // Save the block with its related data and system parameters atomically.
     let index_storage_started = Instant::now();
-    let (keys, next_ends) = keys::assign(*ends, &block, &transactions);
+    // The ledger state key is also returned below, for the next block.
+    let (block, transactions) = keys::assign(*keys, block, transactions, ledger_state_key.clone());
+    // What is needed once the block and its transactions are moved into storage.
+    let next_keys = block.keys;
+    let (height, hash, parent_hash, protocol_version) = (
+        block.height,
+        block.hash,
+        block.parent_hash,
+        block.protocol_version,
+    );
     // The last regular transaction's key, as wallet indexing scans up to it.
-    let max_transaction_id = keys
-        .transactions
+    let max_transaction_id = transactions
         .iter()
         .rev()
-        .find(|keys| matches!(keys.transaction, Transaction::Regular(_)))
-        .map(|keys| keys.key);
+        .find(|transaction| matches!(transaction.transaction, Transaction::Regular(_)))
+        .map(|transaction| transaction.id.into());
+    let addresses = transactions
+        .iter()
+        .flat_map(|transaction| match &transaction.transaction {
+            Transaction::Regular(transaction) => transaction
+                .created_unshielded_utxos
+                .iter()
+                .chain(transaction.spent_unshielded_utxos.iter()),
+            Transaction::System(transaction) => {
+                transaction.created_unshielded_utxos.iter().chain(&[])
+            }
+        })
+        .map(|utxo| utxo.owner)
+        .collect::<HashSet<_>>();
+    let bridge_events = block
+        .bridge_events
+        .iter()
+        .map(|(index, event)| (block.event_start.at(*index), event.clone()))
+        .collect::<Vec<_>>();
+    let stats = metrics.map(|_| {
+        BlockStats::new(
+            transactions
+                .iter()
+                .map(|transaction| &transaction.transaction),
+        )
+    });
     storage
         .save_block(
-            &block,
-            &keys,
-            &next_ends,
-            &block.dust_registration_events,
-            &ledger_state_key,
+            block,
+            transactions,
             system_parameters_change.as_ref(),
             &contract_state_translations,
         )
         .await
         .context("save block")?;
-    *ends = next_ends;
+    *keys = next_keys;
     if let Some(metrics) = metrics {
         metrics.record_index_storage(index_storage_started.elapsed());
     }
@@ -829,29 +859,15 @@ async fn index_block(
     let index_publish_started = Instant::now();
     publisher
         .publish(&BlockIndexed {
-            height: block.height,
+            height,
             max_transaction_id,
             caught_up: *caught_up,
-            protocol_version: block.protocol_version.into(),
+            protocol_version: protocol_version.into(),
         })
         .await
         .context("publish BlockIndexed event")?;
 
     // Publish UnshieldedUtxoIndexed events for affected addresses.
-    let addresses = transactions
-        .iter()
-        .flat_map(|transaction| match transaction {
-            Transaction::Regular(transaction) => transaction
-                .created_unshielded_utxos
-                .iter()
-                .chain(transaction.spent_unshielded_utxos.iter()),
-
-            Transaction::System(transaction) => {
-                transaction.created_unshielded_utxos.iter().chain(&[])
-            }
-        })
-        .map(|utxo| utxo.owner)
-        .collect::<HashSet<_>>();
     for address in addresses {
         publisher
             .publish(&UnshieldedUtxoIndexed { address })
@@ -860,12 +876,12 @@ async fn index_block(
     }
 
     // Publish BridgeEventIndexed for each c2m-bridge event.
-    for (key, (_, event)) in &keys.bridge_events {
+    for (key, event) in bridge_events {
         publisher
             .publish(&BridgeEventIndexed {
-                key: *key,
-                block_height: block.height,
-                event: event.clone(),
+                key: key.into(),
+                block_height: height,
+                event,
             })
             .await
             .context("publish BridgeEventIndexed event")?;
@@ -875,20 +891,15 @@ async fn index_block(
     }
 
     // Update metrics.
-    if let Some(metrics) = metrics {
-        metrics.update(
-            block.height,
-            &BlockStats::new(&transactions),
-            node_block_height,
-            *caught_up,
-        );
+    if let (Some(metrics), Some(stats)) = (metrics, stats) {
+        metrics.update(height, &stats, node_block_height, *caught_up);
     }
 
     info!(
-        hash:% = block.hash,
-        height = block.height,
-        parent_hash:% = block.parent_hash,
-        protocol_version:? = block.protocol_version,
+        hash:% = hash,
+        height,
+        parent_hash:% = parent_hash,
+        protocol_version:? = protocol_version,
         distance,
         caught_up = *caught_up;
         "block indexed"
@@ -1009,9 +1020,9 @@ mod tests {
             gc_catch_up_interval_default, get_next_block, index_block, run,
         },
         domain::{
-            Block, BlockRef, ContractStateTranslation, DParameter, DustRegistrationEvent,
-            LatestContractAction, LedgerState, SystemParametersChange, TermsAndConditions,
-            keys::{self, BlockKeys, Ends},
+            Block, BlockRef, ContractStateTranslation, DParameter, LatestContractAction,
+            LedgerState, SystemParametersChange, TermsAndConditions,
+            keys::{self, Next},
             node,
             storage::Storage,
         },
@@ -1179,17 +1190,10 @@ mod tests {
                 d_parameter,
                 terms_and_conditions,
             };
-            let (keys, ends) = keys::assign(Ends::default(), &block, &[]);
+            let (block, transactions) =
+                keys::assign(Next::default(), block, vec![], Default::default());
             storage
-                .save_block(
-                    &block,
-                    &keys,
-                    &ends,
-                    &[],
-                    &Default::default(),
-                    Some(&change),
-                    &[],
-                )
+                .save_block(block, transactions, Some(&change), &[])
                 .await?;
         }
 
@@ -1266,17 +1270,10 @@ mod tests {
                 None,
                 &stored,
             );
-            let (keys, ends) = keys::assign(Ends::default(), &block, &[]);
+            let (block, transactions) =
+                keys::assign(Next::default(), block, vec![], Default::default());
             storage
-                .save_block(
-                    &block,
-                    &keys,
-                    &ends,
-                    &[],
-                    &Default::default(),
-                    change.as_ref(),
-                    &[],
-                )
+                .save_block(block, transactions, change.as_ref(), &[])
                 .await?;
             if let Some(change) = change {
                 stored.apply(change);
@@ -1474,7 +1471,7 @@ mod tests {
                 &Arc::new(RwLock::new(None)),
                 &mut false,
                 &mut 0,
-                &mut Ends::default(),
+                &mut Next::default(),
                 storage,
                 &mut SystemParameters {
                     d_parameter: None,
@@ -1593,7 +1590,7 @@ mod tests {
                 &Arc::new(RwLock::new(None)),
                 &mut false,
                 &mut 0,
-                &mut Ends::default(),
+                &mut Next::default(),
                 storage,
                 stored_system_parameters,
                 &NoopPublisher,
@@ -1639,11 +1636,8 @@ mod tests {
     impl Storage for MockStorage {
         async fn save_block(
             &mut self,
-            _block: &Block,
-            _keys: &BlockKeys<'_>,
-            _ends: &Ends,
-            _dust_registration_events: &[DustRegistrationEvent],
-            _ledger_state_key: &SerializedLedgerStateKey,
+            _block: keys::Block,
+            _transactions: Vec<keys::Transaction>,
             system_parameters_change: Option<&SystemParametersChange>,
             _contract_state_translations: &[(u64, ContractStateTranslation)],
         ) -> Result<(), sqlx::Error> {
@@ -1656,8 +1650,8 @@ mod tests {
             Ok(())
         }
 
-        async fn get_ends(&self) -> Result<Ends, sqlx::Error> {
-            Ok(Ends::default())
+        async fn get_next_keys(&self) -> Result<Next, sqlx::Error> {
+            Ok(Next::default())
         }
 
         async fn get_latest_contract_actions(

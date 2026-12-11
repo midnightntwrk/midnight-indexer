@@ -12,7 +12,7 @@
 // limitations under the License.
 
 use indexer_common::domain::{
-    ByteVec, ContractAttributes, ContractBalance, SerializedContractAddress,
+    ByteVec, ContractAttributes, ContractBalance, Index, SerializedContractAddress,
     SerializedContractStateKey, SerializedZswapStateKey,
 };
 
@@ -29,7 +29,7 @@ use indexer_common::domain::{
 pub struct ContractAction {
     /// Ordinal among the transaction's contract actions, counted before any that did not apply
     /// are dropped.
-    pub index: u32,
+    pub index: Index,
     pub address: SerializedContractAddress,
     /// Physical segment containing this action.
     pub segment: u16,

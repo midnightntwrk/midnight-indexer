@@ -14,7 +14,7 @@
 use crate::{
     domain::{
         AddressOrContract, ApplyRegularTransactionOutcome, ApplySystemTransactionOutcome,
-        ByteArray, ByteVec, IntentHash, LedgerEvent, LedgerEventAttributes, LedgerVersion,
+        ByteArray, ByteVec, Index, IntentHash, LedgerEvent, LedgerEventAttributes, LedgerVersion,
         NetworkId, Nonce, SerializedContractAddress, SerializedContractStateKey,
         SerializedLedgerParameters, SerializedLedgerStateKey, SerializedTransaction,
         SerializedZswapMerkleTreeRoot, SerializedZswapState, SerializedZswapStateKey, TokenType,
@@ -2154,7 +2154,7 @@ where
 }
 
 fn make_dust_initial_utxo_v8(
-    index: u32,
+    index: Index,
     output: QualifiedDustOutputV8,
     generation: DustGenerationInfoV8,
     generation_index: u64,
@@ -2198,8 +2198,19 @@ fn make_dust_initial_utxo_v8(
     ))
 }
 
+/// The index of the leaf that a tree insertion path, given as whether it goes left at each node,
+/// leads to. The path runs from the leaf up, so its first node gives the lowest bit.
+fn leaf_index(goes_left: impl IntoIterator<Item = bool>) -> u64 {
+    goes_left.into_iter().enumerate().fold(
+        0,
+        |index, (bit, goes_left)| {
+            if goes_left { index } else { index | 1 << bit }
+        },
+    )
+}
+
 fn make_dust_generation_dtime_update_v8(
-    index: u32,
+    index: Index,
     update: TreeInsertionPath<DustGenerationInfoV8>,
     raw: ByteVec,
 ) -> Result<LedgerEvent, Error> {
@@ -2219,18 +2230,7 @@ fn make_dust_generation_dtime_update_v8(
         dtime: generation.dtime.to_secs(),
     };
 
-    let mt_index = update
-        .path
-        .iter()
-        .rev()
-        .enumerate()
-        .fold(0u64, |mt_index, (depth, entry)| {
-            if !entry.goes_left {
-                mt_index | (1u64 << depth)
-            } else {
-                mt_index
-            }
-        });
+    let mt_index = leaf_index(update.path.iter().map(|entry| entry.goes_left));
 
     let tree_insertion_path = update
         .tagged_serialize()
@@ -3364,7 +3364,7 @@ fn take_either_address(bytes: &[u8], offset: usize) -> Option<AddressOrContract>
 }
 
 fn make_dust_initial_utxo_v9(
-    index: u32,
+    index: Index,
     output: QualifiedDustOutputV9,
     generation: DustGenerationInfoV9,
     generation_index: u64,
@@ -3409,7 +3409,7 @@ fn make_dust_initial_utxo_v9(
 }
 
 fn make_dust_initial_utxo_v10(
-    index: u32,
+    index: Index,
     output: QualifiedDustOutputV10,
     generation: DustGenerationInfoV10,
     generation_index: u64,
@@ -3454,7 +3454,7 @@ fn make_dust_initial_utxo_v10(
 }
 
 fn make_dust_generation_dtime_update_v9(
-    index: u32,
+    index: Index,
     update: TreeInsertionPathV9<DustGenerationInfoV9>,
     raw: ByteVec,
 ) -> Result<LedgerEvent, Error> {
@@ -3474,18 +3474,7 @@ fn make_dust_generation_dtime_update_v9(
         dtime: generation.dtime.to_secs(),
     };
 
-    let mt_index = update
-        .path
-        .iter()
-        .rev()
-        .enumerate()
-        .fold(0u64, |mt_index, (depth, entry)| {
-            if !entry.goes_left {
-                mt_index | (1u64 << depth)
-            } else {
-                mt_index
-            }
-        });
+    let mt_index = leaf_index(update.path.iter().map(|entry| entry.goes_left));
 
     let tree_insertion_path = update
         .tagged_serialize()
@@ -3501,7 +3490,7 @@ fn make_dust_generation_dtime_update_v9(
 }
 
 fn make_dust_generation_dtime_update_v10(
-    index: u32,
+    index: Index,
     update: TreeInsertionPathV10<DustGenerationInfoV10>,
     raw: ByteVec,
 ) -> Result<LedgerEvent, Error> {
@@ -3521,18 +3510,7 @@ fn make_dust_generation_dtime_update_v10(
         dtime: generation.dtime.to_secs(),
     };
 
-    let mt_index = update
-        .path
-        .iter()
-        .rev()
-        .enumerate()
-        .fold(0u64, |mt_index, (depth, entry)| {
-            if !entry.goes_left {
-                mt_index | (1u64 << depth)
-            } else {
-                mt_index
-            }
-        });
+    let mt_index = leaf_index(update.path.iter().map(|entry| entry.goes_left));
 
     let tree_insertion_path = update
         .tagged_serialize()
@@ -4305,6 +4283,75 @@ pub(super) mod tests {
         state::{EntryPointBuf, StateValue},
     };
     use midnight_storage_core_v1::{arena::Sp, db::InMemoryDB};
+
+    /// A DUST generation dtime update names its generation by the index of its leaf in the
+    /// generation tree, as the generation's own event does, read from the ledger's insertion path.
+    #[test]
+    fn dust_generation_dtime_updates_name_the_leaf_of_their_insertion_path() -> Result<(), BoxError>
+    {
+        use midnight_base_crypto_v1::{hash::HashOutput, time::Timestamp};
+
+        const LEAVES: [u64; 5] = [0, 1, 5, (1 << 31) - 1, (1 << 32) - 1];
+
+        macro_rules! generation_indices {
+            ($ledger:ident, $crypto:ident, $make:ident) => {{
+                use $crypto::{curve::Fr, merkle_tree::MerkleTree};
+                use $ledger::dust::{DustGenerationInfo, DustPublicKey, InitialNonce};
+
+                let info = DustGenerationInfo {
+                    value: 1,
+                    owner: DustPublicKey(Fr::from(1)),
+                    nonce: InitialNonce(HashOutput([1; 32])),
+                    dtime: Timestamp::from_secs(1),
+                };
+                let tree = LEAVES
+                    .iter()
+                    .try_fold(MerkleTree::<_>::blank(32), |tree, leaf| {
+                        tree.try_update_hash(*leaf, HashOutput([2; 32]), info.clone())
+                    })?;
+                LEAVES
+                    .iter()
+                    .map(|leaf| {
+                        let update = tree.insertion_evidence(*leaf)?;
+                        let event = super::$make(0, update, Default::default())?;
+                        match event.attributes {
+                            LedgerEventAttributes::DustGenerationDtimeUpdate {
+                                generation_index,
+                                ..
+                            } => Ok(generation_index),
+                            attributes => Err(format!("unexpected {attributes:?}").into()),
+                        }
+                    })
+                    .collect::<Result<Vec<_>, BoxError>>()?
+            }};
+        }
+
+        assert_eq!(
+            generation_indices!(
+                midnight_ledger_v8,
+                midnight_transient_crypto_v2,
+                make_dust_generation_dtime_update_v8
+            ),
+            LEAVES
+        );
+        assert_eq!(
+            generation_indices!(
+                midnight_ledger_v9,
+                midnight_transient_crypto_v3,
+                make_dust_generation_dtime_update_v9
+            ),
+            LEAVES
+        );
+        assert_eq!(
+            generation_indices!(
+                midnight_ledger_v10,
+                midnight_transient_crypto_v4,
+                make_dust_generation_dtime_update_v10
+            ),
+            LEAVES
+        );
+        Ok(())
+    }
 
     /// A ledger event's index is its position in the ledger's event vector, and the count is that
     /// vector's length, so a variant the indexer drops leaves a gap rather than shifting the events
