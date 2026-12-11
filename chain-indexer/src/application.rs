@@ -32,8 +32,8 @@ use fastrace::{Span, future::FutureExt, prelude::SpanContext, trace};
 use futures::{Stream, TryStreamExt, future};
 use indexer_common::{
     domain::{
-        BlockIndexed, BlockNumber, BridgeEventIndexed, LedgerVersion, NetworkId, Publisher,
-        SerializedLedgerStateKey, UnshieldedUtxoIndexed, ledger::Leases,
+        BlockIndexed, BlockNumber, BridgeEventIndexed, LedgerVersion, NetworkId, ProtocolVersion,
+        Publisher, SerializedLedgerStateKey, UnshieldedUtxoIndexed, ledger::Leases,
     },
     infra::ledger_db,
     startup::{CancellationToken, sequential, task},
@@ -141,7 +141,10 @@ where
         .get_highest_block()
         .await
         .context("get highest block")?
-        .map(|(block_ref, _, _)| block_ref);
+        .map(|(block_ref, protocol_version, _)| (block_ref, protocol_version));
+    // The protocol version of the highest stored block: the next block starts a run of a protocol
+    // version if its own differs.
+    let (highest_block_ref, initial_parent_protocol_version) = highest_block_ref.unzip();
 
     let highest_block_height = highest_block_ref.map(|info| info.height);
     info!(highest_block_height:?; "starting indexing");
@@ -306,6 +309,7 @@ where
             let mut blocks = pin!(blocks);
             let mut caught_up = false;
             let mut parent_block_timestamp = initial_parent_block_timestamp;
+            let mut parent_protocol_version = initial_parent_protocol_version;
             let mut next = initial;
             let mut blocks_since_gc = 0;
             let mut blocks_since_arena_metrics = 0;
@@ -320,6 +324,7 @@ where
                     &highest_block_on_node,
                     &mut caught_up,
                     &mut parent_block_timestamp,
+                    &mut parent_protocol_version,
                     &mut next,
                     &mut storage,
                     &mut stored_system_parameters,
@@ -471,6 +476,7 @@ async fn get_and_index_block<E>(
     highest_block_on_node: &Arc<RwLock<Option<BlockRef>>>,
     caught_up: &mut bool,
     parent_block_timestamp: &mut u64,
+    parent_protocol_version: &mut Option<ProtocolVersion>,
     next: &mut Next,
     storage: &mut impl Storage,
     stored_system_parameters: &mut SystemParameters,
@@ -495,6 +501,7 @@ where
         highest_block_on_node,
         caught_up,
         parent_block_timestamp,
+        parent_protocol_version,
         next,
         storage,
         stored_system_parameters,
@@ -531,6 +538,7 @@ async fn index_block(
     highest_block_on_node: &Arc<RwLock<Option<BlockRef>>>,
     caught_up: &mut bool,
     parent_block_timestamp: &mut u64,
+    parent_protocol_version: &mut Option<ProtocolVersion>,
     next: &mut Next,
     storage: &mut impl Storage,
     stored_system_parameters: &mut SystemParameters,
@@ -836,12 +844,14 @@ async fn index_block(
         .save_block(
             block,
             transactions,
+            *parent_protocol_version != Some(protocol_version),
             system_parameters_change.as_ref(),
             &contract_state_translations,
         )
         .await
         .context("save block")?;
     *next = next_identifiers;
+    *parent_protocol_version = Some(protocol_version);
     if let Some(metrics) = metrics {
         metrics.record_index_storage(index_storage_started.elapsed());
     }
@@ -1026,8 +1036,8 @@ mod tests {
     use futures::stream;
     use indexer_common::{
         domain::{
-            BlockHash, ByteArray, ByteVec, LedgerVersion, Message, NetworkId, ProtocolVersion,
-            Publisher, SerializedContractStateKey, SerializedLedgerStateKey,
+            BlockHash, BlockNumber, ByteArray, ByteVec, LedgerVersion, Message, NetworkId,
+            ProtocolVersion, Publisher, SerializedContractStateKey, SerializedLedgerStateKey,
             SerializedZswapStateKey, id::ContractAction as ContractActionId, ledger::Leases,
         },
         error::BoxError,
@@ -1189,7 +1199,7 @@ mod tests {
             let (block, transactions) =
                 id::assign(Next::default(), block, vec![], Default::default());
             storage
-                .save_block(block, transactions, Some(&change), &[])
+                .save_block(block, transactions, true, Some(&change), &[])
                 .await?;
         }
 
@@ -1269,7 +1279,7 @@ mod tests {
             let (block, transactions) =
                 id::assign(Next::default(), block, vec![], Default::default());
             storage
-                .save_block(block, transactions, change.as_ref(), &[])
+                .save_block(block, transactions, true, change.as_ref(), &[])
                 .await?;
             if let Some(change) = change {
                 stored.apply(change);
@@ -1395,6 +1405,105 @@ mod tests {
         Ok(())
     }
 
+    /// Each run of a protocol version is recorded once, at its first block, also across a restart:
+    /// the first block after a restart starts a run only if its version differs from that of the
+    /// highest stored block.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_records_each_protocol_version_run_across_a_restart() -> Result<(), BoxError> {
+        let _ledger_db = init_ledger_db().await?;
+        let (_dir, pool, storage) = storage().await;
+        let genesis = ByteVec::from(fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../indexer-common/tests/v8_genesis_undeployed_0_22_0.raw"),
+        )?);
+        // Both of ledger version 8, so no block translates the ledger state.
+        let v1 = *PROTOCOL_VERSION;
+        let v2 = ProtocolVersion::try_from(1_000_000_u32)?;
+        let hash = |height: BlockNumber| ByteArray([height as u8 + 1; 32]);
+        // The state key after each empty block, as the node reports it.
+        let mut ledger_state = LedgerState::from_genesis(&genesis, LedgerVersion::V8)?;
+        let mut state_keys = vec![ledger_state.state_key()?];
+        for height in 1..=3 {
+            ledger_state.apply_transactions(
+                vec![],
+                BlockRef {
+                    hash: hash(height),
+                    height,
+                },
+                hash(height - 1),
+                0,
+                0,
+                false,
+            )?;
+            state_keys.push(ledger_state.state_key()?);
+        }
+        let block = |height: BlockNumber, protocol_version| node::Block {
+            hash: hash(height),
+            height,
+            protocol_version,
+            parent_hash: if height == 0 {
+                ZERO_HASH
+            } else {
+                hash(height - 1)
+            },
+            state_key: state_keys[height as usize].clone(),
+            ..BLOCK_0.to_owned()
+        };
+        let block_0 = node::Block {
+            genesis_ledger_state: Some(genesis.clone()),
+            ..block(0, v1)
+        };
+
+        // Blocks 0 and 1 of v1; after a restart, block 2 of v1 and block 3 of v2.
+        let runs = [
+            (None, vec![block_0, block(1, v1)]),
+            (Some(1), vec![block(2, v1), block(3, v2)]),
+        ];
+        let config = Config {
+            network_id: NetworkId::try_from("undeployed".to_string())?,
+            caught_up_max_distance: 10,
+            caught_up_leeway: 5,
+            gc_bound: Duration::ZERO,
+            gc_interval: NonZeroU32::MIN,
+            gc_catch_up_interval: NonZeroU32::MIN,
+            arena_metrics_interval: 0,
+            ledger_state_retention: NonZeroUsize::MIN,
+            decode_cpu_threads: NonZeroUsize::MIN,
+        };
+        for (start_height, blocks) in runs {
+            let blocks = move |start: Option<BlockRef>| {
+                assert_eq!(start.map(|start| start.height), start_height);
+                let blocks = stream::iter(blocks.into_iter().map(Ok::<_, BlockError>));
+                let (_, finalized) = watch::channel(None);
+                (blocks, finalized)
+            };
+            let error = run(
+                config.clone(),
+                false,
+                blocks,
+                storage.clone(),
+                CountingPublisher::default(),
+                Leases::new(pool.clone()),
+                signal(SignalKind::user_defined1())?,
+            )
+            .await
+            .expect_err("the stream ends");
+            assert!(
+                format!("{error:#}").contains("no more block from node"),
+                "{error:#}"
+            );
+        }
+
+        let runs = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT block_height, protocol_version FROM protocol_versions ORDER BY block_height",
+        )
+        .fetch_all(&*pool)
+        .await?;
+        assert_eq!(runs, [(0, v1.into_i64()), (3, v2.into_i64())]);
+
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn run_fails_when_the_block_stream_panics() -> Result<(), BoxError> {
         // As when sourcing panics: the stream panics and the finalized watch closes, and the
@@ -1467,6 +1576,7 @@ mod tests {
                 &Arc::new(RwLock::new(None)),
                 &mut false,
                 &mut 0,
+                &mut None,
                 &mut Next::default(),
                 storage,
                 &mut SystemParameters {
@@ -1586,6 +1696,7 @@ mod tests {
                 &Arc::new(RwLock::new(None)),
                 &mut false,
                 &mut 0,
+                &mut None,
                 &mut Next::default(),
                 storage,
                 stored_system_parameters,
@@ -1634,6 +1745,7 @@ mod tests {
             &mut self,
             _block: id::Block,
             _transactions: Vec<id::Transaction>,
+            _new_protocol_version: bool,
             system_parameters_change: Option<&SystemParametersChange>,
             _contract_state_translations: &[(ContractActionId, ContractStateTranslation)],
         ) -> Result<(), sqlx::Error> {

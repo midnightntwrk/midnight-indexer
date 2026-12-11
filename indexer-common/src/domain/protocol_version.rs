@@ -138,6 +138,15 @@ impl LedgerVersion {
     /// The newest ledger version; the DUST queries fall back to it before any state is indexed.
     pub const LATEST: Self = Self::V10;
 
+    /// The ledger's major version number.
+    pub const fn number(self) -> u32 {
+        match self {
+            Self::V8 => 8,
+            Self::V9 => 9,
+            Self::V10 => 10,
+        }
+    }
+
     /// Which incarnation of the DUST generation tree this ledger version writes
     /// into.
     ///
