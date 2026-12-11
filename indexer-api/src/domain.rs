@@ -21,6 +21,7 @@ mod contract_event;
 pub mod dust;
 mod ledger_event;
 mod ledger_state;
+pub mod network;
 pub mod shielded_nullifier;
 pub mod spo;
 pub mod system_parameters;

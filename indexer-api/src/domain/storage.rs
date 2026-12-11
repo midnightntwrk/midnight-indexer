@@ -19,6 +19,7 @@ pub mod dust;
 pub mod dust_generations;
 pub mod ledger_events;
 pub mod ledger_state;
+pub mod network;
 pub mod shielded_nullifiers;
 pub mod spo;
 pub mod system_parameters;
@@ -30,8 +31,9 @@ use crate::domain::storage::{
     block::BlockStorage, bridge::BridgeStorage, contract_action::ContractActionStorage,
     contract_event::ContractEventStorage, dust::DustStorage,
     dust_generations::DustGenerationsStorage, ledger_events::LedgerEventStorage,
-    ledger_state::LedgerStateStorage, shielded_nullifiers::ShieldedNullifiersStorage,
-    spo::SpoStorage, system_parameters::SystemParametersStorage, transaction::TransactionStorage,
+    ledger_state::LedgerStateStorage, network::NetworkStorage,
+    shielded_nullifiers::ShieldedNullifiersStorage, spo::SpoStorage,
+    system_parameters::SystemParametersStorage, transaction::TransactionStorage,
     unshielded::UnshieldedUtxoStorage,
 };
 
@@ -47,6 +49,7 @@ where
         + DustGenerationsStorage
         + LedgerEventStorage
         + LedgerStateStorage
+        + NetworkStorage
         + SpoStorage
         + SystemParametersStorage
         + TransactionStorage

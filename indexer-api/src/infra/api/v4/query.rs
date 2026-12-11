@@ -34,6 +34,7 @@ use crate::{
             dust::DustGenerationStatus,
             dust_generations::DustGenerations,
             merkle_tree_collapsed_update::MerkleTreeCollapsedUpdate,
+            network::Network,
             spo::{
                 CommitteeMember, EpochInfo, EpochPerf, FirstValidEpoch, PoolMetadata,
                 PresenceEvent, RegisteredStat, RegisteredTotals, Spo, SpoComposite, SpoIdentity,
@@ -77,6 +78,11 @@ impl<S> Query<S>
 where
     S: Storage,
 {
+    /// The network the indexer serves: its id and the history of its protocol versions.
+    async fn network(&self, cx: &Context<'_>) -> Network<S> {
+        Network::new(cx.get_network_id().to_string())
+    }
+
     /// Find a block for the given optional offset; if not present, the latest block is returned.
     #[trace(properties = { "offset": "{offset:?}" })]
     async fn block(
