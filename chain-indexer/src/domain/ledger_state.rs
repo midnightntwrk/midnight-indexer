@@ -21,9 +21,10 @@ use derive_more::derive::Deref;
 use fastrace::trace;
 use indexer_common::domain::ledger as domain;
 use indexer_common::domain::{
-    ApplyRegularTransactionOutcome, ApplySystemTransactionOutcome, BlockHash, LedgerVersion,
-    NetworkId, ProtocolVersion, SerializedContractAddress, SerializedLedgerStateKey,
-    TransactionHash, TransactionResult,
+    ApplyRegularTransactionOutcome, ApplySystemTransactionOutcome, BlockHash, BlockNumber,
+    LedgerVersion, NetworkId, ProtocolVersion, SerializedContractAddress, SerializedLedgerStateKey,
+    TransactionHash, TransactionResult, ZswapIndex,
+    id::ContractAction as ContractActionId,
     ledger::{self, ArenaHash, ContractZswapIndices, LedgerParameters, Pinned, RootCountRepair},
 };
 use log::{debug, warn};
@@ -81,7 +82,7 @@ fn node_skews_first_regular_tblock(protocol_version: ProtocolVersion) -> bool {
 /// transaction `tblock`. Genesis transactions never passed through the mempool, so they never use
 /// the cached validity result that caused the skew.
 pub(crate) fn should_bump_first_regular_tblock(
-    height: u64,
+    height: BlockNumber,
     protocol_version: ProtocolVersion,
 ) -> bool {
     height > 0 && node_skews_first_regular_tblock(protocol_version)
@@ -322,8 +323,8 @@ impl LedgerState {
     }
 
     /// The highest used zswap state index or none.
-    pub fn highest_zswap_state_index(&self) -> Option<u64> {
-        (self.zswap_first_free() != 0).then(|| self.zswap_first_free() - 1)
+    pub fn highest_zswap_state_index(&self) -> Option<ZswapIndex> {
+        self.zswap_first_free().before()
     }
 
     /// Capture the ledger-arena key and the token balances of the contract state of every contract
@@ -402,9 +403,9 @@ impl LedgerState {
     #[trace]
     pub(crate) fn contract_state_translations(
         &self,
-        latest_actions: Vec<(u64, LatestContractAction)>,
+        latest_actions: Vec<(ContractActionId, LatestContractAction)>,
         contracts_in_block: &HashSet<SerializedContractAddress>,
-    ) -> Result<Vec<(u64, ContractStateTranslation)>, Error> {
+    ) -> Result<Vec<(ContractActionId, ContractStateTranslation)>, Error> {
         latest_actions
             .into_iter()
             .filter(|(_, action)| !contracts_in_block.contains(&action.address))
@@ -475,7 +476,7 @@ impl LedgerState {
     fn set_state_range(
         &self,
         transaction: &mut RegularTransaction,
-        zswap_start_index: u64,
+        zswap_start_index: ZswapIndex,
         dust_commitment_start_index: u64,
         dust_generation_start_index: u64,
     ) -> Result<(), Error> {
@@ -553,6 +554,7 @@ impl LedgerState {
             created_unshielded_utxos,
             spent_unshielded_utxos,
             ledger_events,
+            ledger_event_count,
             fees,
             failure_reason,
             bridge_claim,
@@ -581,6 +583,7 @@ impl LedgerState {
         transaction.created_unshielded_utxos = created_unshielded_utxos;
         transaction.spent_unshielded_utxos = spent_unshielded_utxos;
         transaction.ledger_events = ledger_events;
+        transaction.ledger_event_count = ledger_event_count;
         transaction.paid_fees = fees;
         transaction.estimated_fees = fees;
         transaction.bridge_claim = bridge_claim;
@@ -615,6 +618,7 @@ impl LedgerState {
         let ApplySystemTransactionOutcome {
             created_unshielded_utxos,
             ledger_events,
+            ledger_event_count,
         } = self
             .0
             .apply_system_transaction(&transaction.raw, block_timestamp)
@@ -623,6 +627,7 @@ impl LedgerState {
         // Update transaction.
         transaction.created_unshielded_utxos = created_unshielded_utxos;
         transaction.ledger_events = ledger_events;
+        transaction.ledger_event_count = ledger_event_count;
 
         Ok(Transaction::System(transaction))
     }
@@ -778,8 +783,8 @@ fn retain_applied_contract_actions(
 #[cfg(test)]
 mod contract_action_tests {
     use super::retain_applied_contract_actions;
-    use crate::domain::ContractAction;
-    use indexer_common::domain::{ContractAttributes, TransactionResult};
+    use crate::domain::{ContractAction, RegularTransaction, node};
+    use indexer_common::domain::{ContractAttributes, ProtocolVersion, TransactionResult};
 
     #[test]
     fn retains_only_contract_actions_with_an_applied_execution_phase() {
@@ -829,6 +834,62 @@ mod contract_action_tests {
         assert_eq!(inconsistent, original);
     }
 
+    /// Ordinals and the action count are taken before actions that did not apply are dropped, so
+    /// the retained actions keep their ordinals, gaps included, and the count is unchanged.
+    #[test]
+    fn retained_contract_actions_keep_their_ordinals_and_the_count() {
+        let actions = [
+            action(7, ContractAttributes::Deploy, false),
+            action(8, call(), false),
+            action(9, call(), true),
+            action(u16::MAX, ContractAttributes::Update, false),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, action)| ContractAction {
+            index: index as u32,
+            ..action
+        })
+        .collect();
+        let mut transaction = RegularTransaction::from(node::RegularTransaction {
+            hash: Default::default(),
+            protocol_version: ProtocolVersion::V2_0(2_000_000),
+            raw: Default::default(),
+            identifiers: vec![],
+            contract_actions: actions,
+        });
+        assert_eq!(transaction.contract_action_count, 4);
+
+        retain_applied_contract_actions(
+            &mut transaction.contract_actions,
+            &TransactionResult::PartialSuccess(vec![
+                (0, true),
+                (7, false),
+                (8, false),
+                (9, false),
+                (u16::MAX, true),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            transaction
+                .contract_actions
+                .iter()
+                .map(|action| action.index)
+                .collect::<Vec<_>>(),
+            [2, 3]
+        );
+        assert_eq!(transaction.contract_action_count, 4);
+
+        retain_applied_contract_actions(
+            &mut transaction.contract_actions,
+            &TransactionResult::Failure,
+        )
+        .unwrap();
+        assert!(transaction.contract_actions.is_empty());
+        assert_eq!(transaction.contract_action_count, 4);
+    }
+
     fn call() -> ContractAttributes {
         ContractAttributes::Call {
             entry_point: "entry-point".to_owned(),
@@ -841,6 +902,7 @@ mod contract_action_tests {
         has_guaranteed_transcript: bool,
     ) -> ContractAction {
         ContractAction {
+            index: 0,
             address: Default::default(),
             segment,
             has_guaranteed_transcript,
@@ -908,8 +970,8 @@ mod apply_transactions_tblock_tests {
     };
     use indexer_common::{
         domain::{
-            BlockHash, ByteArray, LedgerVersion, ProtocolVersion, SerializedTransaction,
-            TransactionHash, TransactionResult, ledger,
+            BlockHash, BlockNumber, ByteArray, LedgerVersion, ProtocolVersion,
+            SerializedTransaction, TransactionHash, TransactionResult, ledger,
         },
         error::BoxError,
         testing::{Malformed, NETWORK_ID, dust_registration, init_ledger_db, malformed},
@@ -1085,7 +1147,7 @@ mod apply_transactions_tblock_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn preprod_164460_transaction_with_its_ttl_between_the_tblocks_is_accepted_at_block_time()
     -> Result<(), BoxError> {
-        const BLOCK_HEIGHT: u64 = 164_460;
+        const BLOCK_HEIGHT: BlockNumber = 164_460;
         const BLOCK_TIME: u64 = 1_775_081_616;
         const PARENT_BLOCK_TIME: u64 = 1_775_081_610;
         const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V0_22(22_000);
@@ -1123,7 +1185,7 @@ mod apply_transactions_tblock_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn mainnet_1788980_transaction_with_its_ttl_between_the_tblocks_is_accepted_at_block_time()
     -> Result<(), BoxError> {
-        const BLOCK_HEIGHT: u64 = 1_788_980;
+        const BLOCK_HEIGHT: BlockNumber = 1_788_980;
         const BLOCK_TIME: u64 = 1_784_643_558;
         const PARENT_BLOCK_TIME: u64 = 1_784_643_552;
         const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V1_0(1_000_000);
@@ -1163,7 +1225,7 @@ mod apply_transactions_tblock_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn preview_128537_transaction_with_its_ttl_between_the_tblocks_is_accepted_at_block_time()
     -> Result<(), BoxError> {
-        const BLOCK_HEIGHT: u64 = 128_537;
+        const BLOCK_HEIGHT: BlockNumber = 128_537;
         const BLOCK_TIME: u64 = 1_784_987_082;
         const PARENT_BLOCK_TIME: u64 = 1_784_987_076;
         const TRANSACTION_HASH: &str =
@@ -1595,21 +1657,21 @@ mod contract_state_translation_tests {
 
         let latest = vec![
             (
-                1,
+                ContractActionId::nth(1),
                 LatestContractAction {
                     address: a_serialized.clone(),
                     state_key: Some(a_v8_key),
                 },
             ),
             (
-                2,
+                ContractActionId::nth(2),
                 LatestContractAction {
                     address: b_serialized.clone(),
                     state_key: Some(b_v8_key),
                 },
             ),
             (
-                3,
+                ContractActionId::nth(3),
                 LatestContractAction {
                     address: c_serialized,
                     state_key: Some(c_current_key),
@@ -1625,7 +1687,7 @@ mod contract_state_translation_tests {
             1,
             "A only: B is in the block, C is current"
         );
-        assert_eq!(translations[0].0, 1);
+        assert_eq!(translations[0].0, ContractActionId::nth(1));
         assert_eq!(translations[0].1.0, v8_key(&v9, &a_serialized));
         assert!(
             v9.contract_state_key_in_current_encoding(&translations[0].1.0)?,
@@ -1644,7 +1706,7 @@ mod contract_state_translation_tests {
 
         let translations = v9.contract_state_translations(
             vec![(
-                7,
+                ContractActionId::nth(7),
                 LatestContractAction {
                     address: a_serialized.clone(),
                     state_key: None,
@@ -1654,7 +1716,7 @@ mod contract_state_translation_tests {
         )?;
 
         assert_eq!(translations.len(), 1);
-        assert_eq!(translations[0].0, 7);
+        assert_eq!(translations[0].0, ContractActionId::nth(7));
         assert_eq!(translations[0].1.0, v8_key(&v9, &a_serialized));
 
         Ok(())
@@ -1672,7 +1734,7 @@ mod contract_state_translation_tests {
 
         let result = v9.contract_state_translations(
             vec![(
-                9,
+                ContractActionId::nth(9),
                 LatestContractAction {
                     address: d_serialized.clone(),
                     state_key: Some(a_v8_key),

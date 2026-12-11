@@ -116,6 +116,7 @@ mod tests {
         domain::{
             BlockIndexed, BridgeEventIndexed, Message, Publisher, Subscriber, Topic,
             UnshieldedUtxoIndexed, WalletIndexed, bridge::BridgeEvent,
+            id::BlockEvent as BridgeEventId,
         },
         infra::pub_sub::in_mem::{InMemPubSub, capacity},
     };
@@ -160,6 +161,7 @@ mod tests {
 
                 Topic::BridgeEventIndexed => {
                     let event = BridgeEventIndexed {
+                        id: BridgeEventId::nth(7),
                         block_height: 42,
                         event: BridgeEvent::ReserveTransfer {
                             mc_tx_hash: [1u8; 32].into(),

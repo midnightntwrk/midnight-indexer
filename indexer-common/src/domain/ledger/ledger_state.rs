@@ -14,11 +14,11 @@
 use crate::{
     domain::{
         AddressOrContract, ApplyRegularTransactionOutcome, ApplySystemTransactionOutcome,
-        ByteArray, ByteVec, IntentHash, LedgerEvent, LedgerEventAttributes, LedgerVersion,
+        ByteArray, ByteVec, Index, IntentHash, LedgerEvent, LedgerEventAttributes, LedgerVersion,
         NetworkId, Nonce, SerializedContractAddress, SerializedContractStateKey,
         SerializedLedgerParameters, SerializedLedgerStateKey, SerializedTransaction,
         SerializedZswapMerkleTreeRoot, SerializedZswapState, SerializedZswapStateKey, TokenType,
-        TransactionResult, UnshieldedAddress, UnshieldedUtxo,
+        TransactionResult, UnshieldedAddress, UnshieldedUtxo, ZswapIndex,
         bridge::BridgeClaim,
         dust::{self},
         ledger::{
@@ -224,7 +224,7 @@ pub enum LedgerState<D: DB = v1_1::LedgerDb> {
 #[derive(Debug, Default)]
 pub struct ContractZswapIndices {
     // The commitment tree's `first_free` when the indices last caught up; leaves below it are indexed.
-    first_free: u64,
+    first_free: ZswapIndex,
     // Each contract's leaf indices, ascending.
     indices: HashMap<SerializedContractAddress, Vec<u64>>,
 }
@@ -954,7 +954,7 @@ impl LedgerState<v1_1::LedgerDb> {
                         &ledger_state,
                     );
 
-                let ledger_events = make_ledger_events_v8(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v8(events)?;
 
                 *self = Self::V8 {
                     ledger_state,
@@ -966,6 +966,7 @@ impl LedgerState<v1_1::LedgerDb> {
                     created_unshielded_utxos,
                     spent_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                     fees,
                     failure_reason,
                     // The bridge relies on ledger 9 primitives, so a `CardanoBridge` claim cannot
@@ -1088,7 +1089,7 @@ impl LedgerState<v1_1::LedgerDb> {
                         &ledger_state,
                     );
 
-                let ledger_events = make_ledger_events_v9(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v9(events)?;
 
                 *self = Self::V9 {
                     ledger_state,
@@ -1100,6 +1101,7 @@ impl LedgerState<v1_1::LedgerDb> {
                     created_unshielded_utxos,
                     spent_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                     fees,
                     failure_reason,
                     bridge_claim,
@@ -1220,7 +1222,7 @@ impl LedgerState<v1_1::LedgerDb> {
                         &ledger_state,
                     );
 
-                let ledger_events = make_ledger_events_v10(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v10(events)?;
 
                 *self = Self::V10 {
                     ledger_state,
@@ -1232,6 +1234,7 @@ impl LedgerState<v1_1::LedgerDb> {
                     created_unshielded_utxos,
                     spent_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                     fees,
                     failure_reason,
                     bridge_claim,
@@ -1265,7 +1268,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 let created_unshielded_utxos =
                     make_unshielded_utxos_for_system_transaction_v8(transaction, &ledger_state);
 
-                let ledger_events = make_ledger_events_v8(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v8(events)?;
 
                 *self = Self::V8 {
                     ledger_state,
@@ -1275,6 +1278,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 Ok(ApplySystemTransactionOutcome {
                     created_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                 })
             }
 
@@ -1295,7 +1299,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 let created_unshielded_utxos =
                     make_unshielded_utxos_for_system_transaction_v9(transaction, &ledger_state);
 
-                let ledger_events = make_ledger_events_v9(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v9(events)?;
 
                 *self = Self::V9 {
                     ledger_state,
@@ -1305,6 +1309,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 Ok(ApplySystemTransactionOutcome {
                     created_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                 })
             }
 
@@ -1325,7 +1330,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 let created_unshielded_utxos =
                     make_unshielded_utxos_for_system_transaction_v10(transaction, &ledger_state);
 
-                let ledger_events = make_ledger_events_v10(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v10(events)?;
 
                 *self = Self::V10 {
                     ledger_state,
@@ -1335,6 +1340,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 Ok(ApplySystemTransactionOutcome {
                     created_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                 })
             }
         }
@@ -1343,12 +1349,13 @@ impl LedgerState<v1_1::LedgerDb> {
 
 impl<D: DB> LedgerState<D> {
     /// Get the first free index of the zswap state.
-    pub fn zswap_first_free(&self) -> u64 {
+    pub fn zswap_first_free(&self) -> ZswapIndex {
         match self {
             Self::V8 { ledger_state, .. } => ledger_state.zswap.first_free,
             Self::V9 { ledger_state, .. } => ledger_state.zswap.first_free,
             Self::V10 { ledger_state, .. } => ledger_state.zswap.first_free,
         }
+        .into()
     }
 
     /// Get the first free index of the dust commitment tree.
@@ -1655,7 +1662,7 @@ impl<D: DB> LedgerState<D> {
             *contract_zswap_indices = ContractZswapIndices::default();
         }
 
-        let range = contract_zswap_indices.first_free..first_free;
+        let range = contract_zswap_indices.first_free.0..first_free.0;
         let owned_leaves = match self {
             Self::V8 { ledger_state, .. } => ledger_state
                 .zswap
@@ -1779,9 +1786,10 @@ impl<D: DB> LedgerState<D> {
     /// Create a zswap state Merkle tree collapsed update.
     pub fn make_zswap_collapsed_update(
         &self,
-        start_index: u64,
-        end_index: u64,
+        start_index: ZswapIndex,
+        end_index: ZswapIndex,
     ) -> Result<ByteVec, Error> {
+        let (start_index, end_index) = (start_index.0, end_index.0);
         match self {
             Self::V8 { ledger_state, .. } => MerkleTreeCollapsedUpdate::new(
                 &ledger_state.zswap.coin_coms.rehash(),
@@ -2080,31 +2088,36 @@ fn timestamp(block_timestamp: u64) -> Timestamp {
     Timestamp::from_secs(block_timestamp / 1000)
 }
 
-fn make_ledger_events_v8<D>(events: Vec<EventV8<D>>) -> Result<Vec<LedgerEvent>, Error>
+/// The ledger events the indexer stores, each with its index in `events`, and the number of
+/// `events`, which counts the variants not stored too.
+fn make_ledger_events_v8<D>(events: Vec<EventV8<D>>) -> Result<(Vec<LedgerEvent>, u32), Error>
 where
     D: DB,
 {
-    events
+    let count = events.len() as u32;
+    let ledger_events = events
         .into_iter()
-        .map(|event| {
+        .enumerate()
+        .map(|(index, event)| {
             let raw = event
                 .tagged_serialize()
                 .map_err(|error| Error::Serialize("EventV8", error))?;
-            Ok::<_, Error>((event, raw))
+            Ok::<_, Error>((index as u32, event, raw))
         })
-        .filter_map_ok(|(event, raw)| match event.content {
+        .filter_map_ok(|(index, event, raw)| match event.content {
             EventDetailsV8::ZswapInput { nullifier, .. } => Some(Ok(LedgerEvent::zswap_input(
+                index,
                 raw,
                 nullifier.0.0.to_vec().into(),
             ))),
 
-            EventDetailsV8::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(raw))),
+            EventDetailsV8::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(index, raw))),
 
             EventDetailsV8::ContractDeploy { .. } => None,
 
             EventDetailsV8::ContractLog { .. } => None,
 
-            EventDetailsV8::ParamChange(..) => Some(Ok(LedgerEvent::param_change(raw))),
+            EventDetailsV8::ParamChange(..) => Some(Ok(LedgerEvent::param_change(index, raw))),
 
             EventDetailsV8::DustInitialUtxo {
                 output,
@@ -2112,6 +2125,7 @@ where
                 generation_index,
                 ..
             } => Some(make_dust_initial_utxo_v8(
+                index,
                 output,
                 generation,
                 generation_index,
@@ -2119,7 +2133,7 @@ where
             )),
 
             EventDetailsV8::DustGenerationDtimeUpdate { update, .. } => {
-                Some(make_dust_generation_dtime_update_v8(update, raw))
+                Some(make_dust_generation_dtime_update_v8(index, update, raw))
             }
 
             EventDetailsV8::DustSpendProcessed {
@@ -2127,6 +2141,7 @@ where
                 commitment,
                 ..
             } => Some(Ok(LedgerEvent::dust_spend_processed(
+                index,
                 raw,
                 nullifier.0.0.to_bytes_le().to_vec().into(),
                 commitment.0.0.to_bytes_le().to_vec().into(),
@@ -2135,10 +2150,13 @@ where
             other => Some(Err(Error::UnsupportedEventVariant(format!("{other:?}")))),
         })
         .flatten()
-        .collect::<Result<_, _>>()
+        .collect::<Result<_, _>>()?;
+
+    Ok((ledger_events, count))
 }
 
 fn make_dust_initial_utxo_v8(
+    index: Index,
     output: QualifiedDustOutputV8,
     generation: DustGenerationInfoV8,
     generation_index: u64,
@@ -2174,6 +2192,7 @@ fn make_dust_initial_utxo_v8(
     };
 
     Ok(LedgerEvent::dust_initial_utxo(
+        index,
         raw,
         qualified_output,
         generation_info,
@@ -2181,7 +2200,19 @@ fn make_dust_initial_utxo_v8(
     ))
 }
 
+/// The index of the leaf that a tree insertion path, given as whether it goes left at each node,
+/// leads to. The path runs from the leaf up, so its first node gives the lowest bit.
+fn leaf_index(goes_left: impl IntoIterator<Item = bool>) -> u64 {
+    goes_left.into_iter().enumerate().fold(
+        0,
+        |index, (bit, goes_left)| {
+            if goes_left { index } else { index | 1 << bit }
+        },
+    )
+}
+
 fn make_dust_generation_dtime_update_v8(
+    index: Index,
     update: TreeInsertionPath<DustGenerationInfoV8>,
     raw: ByteVec,
 ) -> Result<LedgerEvent, Error> {
@@ -2201,24 +2232,14 @@ fn make_dust_generation_dtime_update_v8(
         dtime: generation.dtime.to_secs(),
     };
 
-    let mt_index = update
-        .path
-        .iter()
-        .rev()
-        .enumerate()
-        .fold(0u64, |mt_index, (depth, entry)| {
-            if !entry.goes_left {
-                mt_index | (1u64 << depth)
-            } else {
-                mt_index
-            }
-        });
+    let mt_index = leaf_index(update.path.iter().map(|entry| entry.goes_left));
 
     let tree_insertion_path = update
         .tagged_serialize()
         .map_err(|error| Error::Serialize("TreeInsertionPath<DustGenerationInfoV8>", error))?;
 
     Ok(LedgerEvent::dust_generation_dtime_update(
+        index,
         raw,
         generation_info,
         mt_index,
@@ -2501,25 +2522,30 @@ where
 // v9, so the shared domain / cost / merkle types are reused; only the ledger
 // (events, dust, structure) types are v9-specific.
 
-fn make_ledger_events_v9<D>(events: Vec<EventV9<D>>) -> Result<Vec<LedgerEvent>, Error>
+/// The ledger events the indexer stores, each with its index in `events`, and the number of
+/// `events`, which counts the variants not stored too.
+fn make_ledger_events_v9<D>(events: Vec<EventV9<D>>) -> Result<(Vec<LedgerEvent>, u32), Error>
 where
     D: DB,
 {
-    events
+    let count = events.len() as u32;
+    let ledger_events = events
         .into_iter()
-        .map(|event| {
+        .enumerate()
+        .map(|(index, event)| {
             let raw = event
                 .tagged_serialize()
                 .map_err(|error| Error::Serialize("EventV9", error))?;
-            Ok::<_, Error>((event, raw))
+            Ok::<_, Error>((index as u32, event, raw))
         })
-        .filter_map_ok(|(event, raw)| match event.content {
+        .filter_map_ok(|(index, event, raw)| match event.content {
             EventDetailsV9::ZswapInput { nullifier, .. } => Some(Ok(LedgerEvent::zswap_input(
+                index,
                 raw,
                 nullifier.0.0.to_vec().into(),
             ))),
 
-            EventDetailsV9::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(raw))),
+            EventDetailsV9::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(index, raw))),
 
             EventDetailsV9::ContractDeploy { .. } => None,
 
@@ -2530,6 +2556,7 @@ where
             } => {
                 let attributes = make_contract_event_attributes(&logged_item, entry_point);
                 Some(Ok(LedgerEvent::contract_event(
+                    index,
                     raw,
                     address.0.0.to_vec().into(),
                     None,
@@ -2537,7 +2564,7 @@ where
                 )))
             }
 
-            EventDetailsV9::ParamChange(..) => Some(Ok(LedgerEvent::param_change(raw))),
+            EventDetailsV9::ParamChange(..) => Some(Ok(LedgerEvent::param_change(index, raw))),
 
             EventDetailsV9::DustInitialUtxo {
                 output,
@@ -2545,6 +2572,7 @@ where
                 generation_index,
                 ..
             } => Some(make_dust_initial_utxo_v9(
+                index,
                 output,
                 generation,
                 generation_index,
@@ -2552,7 +2580,7 @@ where
             )),
 
             EventDetailsV9::DustGenerationDtimeUpdate { update, .. } => {
-                Some(make_dust_generation_dtime_update_v9(update, raw))
+                Some(make_dust_generation_dtime_update_v9(index, update, raw))
             }
 
             EventDetailsV9::DustSpendProcessed {
@@ -2560,6 +2588,7 @@ where
                 commitment,
                 ..
             } => Some(Ok(LedgerEvent::dust_spend_processed(
+                index,
                 raw,
                 nullifier.0.0.to_bytes_le().to_vec().into(),
                 commitment.0.0.to_bytes_le().to_vec().into(),
@@ -2568,28 +2597,33 @@ where
             other => Some(Err(Error::UnsupportedEventVariant(format!("{other:?}")))),
         })
         .flatten()
-        .collect::<Result<_, _>>()
+        .collect::<Result<_, _>>()?;
+
+    Ok((ledger_events, count))
 }
 
-fn make_ledger_events_v10<D>(events: Vec<EventV10<D>>) -> Result<Vec<LedgerEvent>, Error>
+fn make_ledger_events_v10<D>(events: Vec<EventV10<D>>) -> Result<(Vec<LedgerEvent>, u32), Error>
 where
     D: DB,
 {
-    events
+    let count = events.len() as u32;
+    let ledger_events = events
         .into_iter()
-        .map(|event| {
+        .enumerate()
+        .map(|(index, event)| {
             let raw = event
                 .tagged_serialize()
                 .map_err(|error| Error::Serialize("EventV10", error))?;
-            Ok::<_, Error>((event, raw))
+            Ok::<_, Error>((index as u32, event, raw))
         })
-        .filter_map_ok(|(event, raw)| match event.content {
+        .filter_map_ok(|(index, event, raw)| match event.content {
             EventDetailsV10::ZswapInput { nullifier, .. } => Some(Ok(LedgerEvent::zswap_input(
+                index,
                 raw,
                 nullifier.0.0.to_vec().into(),
             ))),
 
-            EventDetailsV10::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(raw))),
+            EventDetailsV10::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(index, raw))),
 
             EventDetailsV10::ContractDeploy { .. } => None,
 
@@ -2600,6 +2634,7 @@ where
             } => {
                 let attributes = make_contract_event_attributes_v10(&logged_item, entry_point);
                 Some(Ok(LedgerEvent::contract_event(
+                    index,
                     raw,
                     address.0.0.to_vec().into(),
                     None,
@@ -2607,7 +2642,7 @@ where
                 )))
             }
 
-            EventDetailsV10::ParamChange(..) => Some(Ok(LedgerEvent::param_change(raw))),
+            EventDetailsV10::ParamChange(..) => Some(Ok(LedgerEvent::param_change(index, raw))),
 
             EventDetailsV10::DustInitialUtxo {
                 output,
@@ -2615,6 +2650,7 @@ where
                 generation_index,
                 ..
             } => Some(make_dust_initial_utxo_v10(
+                index,
                 output,
                 generation,
                 generation_index,
@@ -2622,7 +2658,7 @@ where
             )),
 
             EventDetailsV10::DustGenerationDtimeUpdate { update, .. } => {
-                Some(make_dust_generation_dtime_update_v10(update, raw))
+                Some(make_dust_generation_dtime_update_v10(index, update, raw))
             }
 
             EventDetailsV10::DustSpendProcessed {
@@ -2630,6 +2666,7 @@ where
                 commitment,
                 ..
             } => Some(Ok(LedgerEvent::dust_spend_processed(
+                index,
                 raw,
                 nullifier.0.0.to_bytes_le().to_vec().into(),
                 commitment.0.0.to_bytes_le().to_vec().into(),
@@ -2638,7 +2675,9 @@ where
             other => Some(Err(Error::UnsupportedEventVariant(format!("{other:?}")))),
         })
         .flatten()
-        .collect::<Result<_, _>>()
+        .collect::<Result<_, _>>()?;
+
+    Ok((ledger_events, count))
 }
 
 /// Map a v9 `VersionedLogItem` to the corresponding `LedgerEventAttributes`
@@ -3327,6 +3366,7 @@ fn take_either_address(bytes: &[u8], offset: usize) -> Option<AddressOrContract>
 }
 
 fn make_dust_initial_utxo_v9(
+    index: Index,
     output: QualifiedDustOutputV9,
     generation: DustGenerationInfoV9,
     generation_index: u64,
@@ -3362,6 +3402,7 @@ fn make_dust_initial_utxo_v9(
     };
 
     Ok(LedgerEvent::dust_initial_utxo(
+        index,
         raw,
         qualified_output,
         generation_info,
@@ -3370,6 +3411,7 @@ fn make_dust_initial_utxo_v9(
 }
 
 fn make_dust_initial_utxo_v10(
+    index: Index,
     output: QualifiedDustOutputV10,
     generation: DustGenerationInfoV10,
     generation_index: u64,
@@ -3405,6 +3447,7 @@ fn make_dust_initial_utxo_v10(
     };
 
     Ok(LedgerEvent::dust_initial_utxo(
+        index,
         raw,
         qualified_output,
         generation_info,
@@ -3413,6 +3456,7 @@ fn make_dust_initial_utxo_v10(
 }
 
 fn make_dust_generation_dtime_update_v9(
+    index: Index,
     update: TreeInsertionPathV9<DustGenerationInfoV9>,
     raw: ByteVec,
 ) -> Result<LedgerEvent, Error> {
@@ -3432,24 +3476,14 @@ fn make_dust_generation_dtime_update_v9(
         dtime: generation.dtime.to_secs(),
     };
 
-    let mt_index = update
-        .path
-        .iter()
-        .rev()
-        .enumerate()
-        .fold(0u64, |mt_index, (depth, entry)| {
-            if !entry.goes_left {
-                mt_index | (1u64 << depth)
-            } else {
-                mt_index
-            }
-        });
+    let mt_index = leaf_index(update.path.iter().map(|entry| entry.goes_left));
 
     let tree_insertion_path = update
         .tagged_serialize()
         .map_err(|error| Error::Serialize("TreeInsertionPath<DustGenerationInfoV9>", error))?;
 
     Ok(LedgerEvent::dust_generation_dtime_update(
+        index,
         raw,
         generation_info,
         mt_index,
@@ -3458,6 +3492,7 @@ fn make_dust_generation_dtime_update_v9(
 }
 
 fn make_dust_generation_dtime_update_v10(
+    index: Index,
     update: TreeInsertionPathV10<DustGenerationInfoV10>,
     raw: ByteVec,
 ) -> Result<LedgerEvent, Error> {
@@ -3477,24 +3512,14 @@ fn make_dust_generation_dtime_update_v10(
         dtime: generation.dtime.to_secs(),
     };
 
-    let mt_index = update
-        .path
-        .iter()
-        .rev()
-        .enumerate()
-        .fold(0u64, |mt_index, (depth, entry)| {
-            if !entry.goes_left {
-                mt_index | (1u64 << depth)
-            } else {
-                mt_index
-            }
-        });
+    let mt_index = leaf_index(update.path.iter().map(|entry| entry.goes_left));
 
     let tree_insertion_path = update
         .tagged_serialize()
         .map_err(|error| Error::Serialize("TreeInsertionPath<DustGenerationInfoV10>", error))?;
 
     Ok(LedgerEvent::dust_generation_dtime_update(
+        index,
         raw,
         generation_info,
         mt_index,
@@ -4237,7 +4262,7 @@ pub(super) mod tests {
 
     use crate::{
         domain::{
-            AddressOrContract, LedgerEventAttributes, LedgerVersion,
+            AddressOrContract, LedgerEventAttributes, LedgerVersion, ZswapIndex,
             ledger::{
                 contract_state,
                 ledger_state::{make_contract_event_attributes, take_either_address},
@@ -4260,6 +4285,122 @@ pub(super) mod tests {
         state::{EntryPointBuf, StateValue},
     };
     use midnight_storage_core_v1::{arena::Sp, db::InMemoryDB};
+
+    /// A DUST generation dtime update names its generation by the index of its leaf in the
+    /// generation tree, as the generation's own event does, read from the ledger's insertion path.
+    #[test]
+    fn dust_generation_dtime_updates_name_the_leaf_of_their_insertion_path() -> Result<(), BoxError>
+    {
+        use midnight_base_crypto_v1::{hash::HashOutput, time::Timestamp};
+
+        const LEAVES: [u64; 5] = [0, 1, 5, (1 << 31) - 1, (1 << 32) - 1];
+
+        macro_rules! generation_indices {
+            ($ledger:ident, $crypto:ident, $make:ident) => {{
+                use $crypto::{curve::Fr, merkle_tree::MerkleTree};
+                use $ledger::dust::{DustGenerationInfo, DustPublicKey, InitialNonce};
+
+                let info = DustGenerationInfo {
+                    value: 1,
+                    owner: DustPublicKey(Fr::from(1)),
+                    nonce: InitialNonce(HashOutput([1; 32])),
+                    dtime: Timestamp::from_secs(1),
+                };
+                let tree = LEAVES
+                    .iter()
+                    .try_fold(MerkleTree::<_>::blank(32), |tree, leaf| {
+                        tree.try_update_hash(*leaf, HashOutput([2; 32]), info.clone())
+                    })?;
+                LEAVES
+                    .iter()
+                    .map(|leaf| {
+                        let update = tree.insertion_evidence(*leaf)?;
+                        let event = super::$make(0, update, Default::default())?;
+                        match event.attributes {
+                            LedgerEventAttributes::DustGenerationDtimeUpdate {
+                                generation_index,
+                                ..
+                            } => Ok(generation_index),
+                            attributes => Err(format!("unexpected {attributes:?}").into()),
+                        }
+                    })
+                    .collect::<Result<Vec<_>, BoxError>>()?
+            }};
+        }
+
+        assert_eq!(
+            generation_indices!(
+                midnight_ledger_v8,
+                midnight_transient_crypto_v2,
+                make_dust_generation_dtime_update_v8
+            ),
+            LEAVES
+        );
+        assert_eq!(
+            generation_indices!(
+                midnight_ledger_v9,
+                midnight_transient_crypto_v3,
+                make_dust_generation_dtime_update_v9
+            ),
+            LEAVES
+        );
+        assert_eq!(
+            generation_indices!(
+                midnight_ledger_v10,
+                midnight_transient_crypto_v4,
+                make_dust_generation_dtime_update_v10
+            ),
+            LEAVES
+        );
+        Ok(())
+    }
+
+    /// A ledger event's index is its position in the ledger's event vector, and the count is that
+    /// vector's length, so a variant the indexer drops leaves a gap rather than shifting the events
+    /// after it, including when it is the last.
+    #[test]
+    fn ledger_event_indices_count_dropped_variants() -> Result<(), BoxError> {
+        use midnight_base_crypto_v1::hash::HashOutput;
+        use midnight_coin_structure_v3::{coin::Nullifier, contract::ContractAddress};
+        use midnight_ledger_v9::{
+            events::{Event, EventDetails, EventSource},
+            structure::TransactionHash,
+        };
+
+        let event = |content| Event::<InMemoryDB> {
+            source: EventSource {
+                transaction_hash: TransactionHash(HashOutput([0; 32])),
+                logical_segment: 0,
+                physical_segment: 0,
+            },
+            content,
+        };
+        let zswap_input = |byte| {
+            event(EventDetails::ZswapInput {
+                nullifier: Nullifier(HashOutput([byte; 32])),
+                contract: None,
+            })
+        };
+        let deploy = |byte| {
+            event(EventDetails::ContractDeploy {
+                address: ContractAddress(HashOutput([byte; 32])),
+                initial_state: Default::default(),
+            })
+        };
+        let events = vec![zswap_input(1), deploy(2), zswap_input(3), deploy(4)];
+
+        let (ledger_events, count) = super::make_ledger_events_v9(events)?;
+
+        assert_eq!(
+            ledger_events
+                .iter()
+                .map(|event| event.index)
+                .collect::<Vec<_>>(),
+            [0, 2]
+        );
+        assert_eq!(count, 4);
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_translate() -> Result<(), BoxError> {
@@ -4455,7 +4596,7 @@ pub(super) mod tests {
             }
         };
 
-        let update_bytes = reloaded.make_zswap_collapsed_update(0, LEAVES - 1)?;
+        let update_bytes = reloaded.make_zswap_collapsed_update(0.into(), (LEAVES - 1).into())?;
         let update = tagged_deserialize::<MerkleTreeCollapsedUpdate>(&mut update_bytes.as_ref())
             .map_err(|error| format!("deserialize collapsed update: {error}"))?;
 
@@ -4552,7 +4693,8 @@ pub(super) mod tests {
         let reloaded = LedgerState::load(&key, LedgerVersion::V8)?;
 
         // First collapsed update and served root, as the subscription API serves them.
-        let first_update_bytes = reloaded.make_zswap_collapsed_update(0, FIRST_LEAVES - 1)?;
+        let first_update_bytes =
+            reloaded.make_zswap_collapsed_update(0.into(), (FIRST_LEAVES - 1).into())?;
         let first_root = v8_zswap_root(&reloaded);
 
         // Add more leaves to the lazily reloaded state, persist, and reload again.
@@ -4564,8 +4706,10 @@ pub(super) mod tests {
 
         // Second collapsed update over the newly added range only — contiguous with the first,
         // matching the `[index, zswap_start_index - 1]` ranges of the shielded subscription.
-        let second_update_bytes =
-            reloaded.make_zswap_collapsed_update(FIRST_LEAVES, FIRST_LEAVES + SECOND_LEAVES - 1)?;
+        let second_update_bytes = reloaded.make_zswap_collapsed_update(
+            FIRST_LEAVES.into(),
+            (FIRST_LEAVES + SECOND_LEAVES - 1).into(),
+        )?;
         let second_root = v8_zswap_root(&reloaded);
 
         let first_update =
@@ -5018,11 +5162,11 @@ pub(super) mod tests {
                 let mut state = new_state()?;
                 for Range { start, end } in [0..12, 12..LEAVES] {
                     insert(&mut state, start..end);
-                    assert_eq!(contract_zswap_indices.first_free, start);
+                    assert_eq!(contract_zswap_indices.first_free, ZswapIndex::from(start));
                     for address in addresses {
                         assert_matches_filter(&state, &mut contract_zswap_indices, address)?;
                     }
-                    assert_eq!(contract_zswap_indices.first_free, end);
+                    assert_eq!(contract_zswap_indices.first_free, ZswapIndex::from(end));
                 }
 
                 // Existing contract zswap indices covering a longer tree than the state's belong to
@@ -5033,7 +5177,7 @@ pub(super) mod tests {
                 for address in addresses {
                     assert_matches_filter(&state, &mut contract_zswap_indices, address)?;
                 }
-                assert_eq!(contract_zswap_indices.first_free, 6);
+                assert_eq!(contract_zswap_indices.first_free, ZswapIndex::from(6));
 
                 Ok(())
             }

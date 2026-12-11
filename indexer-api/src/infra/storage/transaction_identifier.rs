@@ -13,9 +13,12 @@
 
 use super::Storage;
 use crate::domain::{Transaction, storage::transaction::TransactionStorage};
-use indexer_common::infra::{
-    migrations,
-    pool::sqlite::{self, SqlitePool},
+use indexer_common::{
+    domain::id::Transaction as TransactionId,
+    infra::{
+        migrations,
+        pool::sqlite::{self, SqlitePool},
+    },
 };
 use indoc::indoc;
 use std::sync::{
@@ -35,16 +38,19 @@ async fn storage() -> anyhow::Result<Storage> {
     sqlx::raw_sql(indoc! {"
         INSERT INTO blocks (
             id, hash, height, protocol_version, parent_hash, timestamp,
-            zswap_merkle_tree_root, ledger_parameters, ledger_state_key
-        ) VALUES (1, zeroblob(32), 1, 2001000, zeroblob(32), 0, X'', X'', X'');
+            zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+            transaction_total, contract_action_total, block_event_total, ledger_event_total
+        ) VALUES (1, zeroblob(32), 1, 2001000, zeroblob(32), 0, X'', X'', X'', 0, 0, 0, 0);
 
         WITH RECURSIVE ids(id) AS (
             SELECT 1
             UNION ALL
             SELECT id + 1 FROM ids WHERE id < 10000
         )
-        INSERT INTO transactions (id, block_id, variant, hash, protocol_version, raw)
-        SELECT id, 1, 'Regular', zeroblob(32), 2001000, X'' FROM ids;
+        INSERT INTO transactions (
+            id, block_id, transaction_index, variant, hash, protocol_version, raw
+        )
+        SELECT id, 1, id, 'Regular', zeroblob(32), 2001000, X'' FROM ids;
 
         INSERT INTO regular_transactions (
             id, transaction_result, zswap_merkle_tree_root,
@@ -83,7 +89,7 @@ async fn identifier_lookup_returns_each_match_once_in_transaction_order() -> any
 
     assert_eq!(
         transactions.iter().map(Transaction::id).collect::<Vec<_>>(),
-        [2, 9000]
+        [TransactionId::nth(2), TransactionId::nth(9000)]
     );
     Ok(())
 }

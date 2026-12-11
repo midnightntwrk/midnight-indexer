@@ -13,6 +13,7 @@
 
 pub mod bridge;
 pub mod dust;
+pub mod id;
 pub mod ledger;
 
 mod bytes;
@@ -35,6 +36,9 @@ use thiserror::Error;
 
 /// A block's number, its height: the runtime's `BlockNumber`.
 pub type BlockNumber = u32;
+
+/// An item's ordinal among the items of its kind its block or transaction emitted.
+pub type Index = u32;
 
 // Plain bytes: very simple hashes/identifiers used without serialization.
 pub type BlockAuthor = ByteArray<32>;
@@ -91,11 +95,9 @@ pub type SerializedZswapState = ByteVec;
     Into,
     Serialize,
     Deserialize,
-    Type,
 )]
 #[as_ref([u8])]
 #[from(ByteVec, Vec<u8>)]
-#[sqlx(transparent)]
 pub struct SerializedContractStateKey(pub ByteVec);
 
 /// Tagged-serialized `TypedArenaKey` of a contract's filtered zswap state node in the ledger
@@ -114,12 +116,38 @@ pub struct SerializedContractStateKey(pub ByteVec);
     Into,
     Serialize,
     Deserialize,
-    Type,
 )]
 #[as_ref([u8])]
 #[from(ByteVec, Vec<u8>)]
-#[sqlx(transparent)]
 pub struct SerializedZswapStateKey(pub ByteVec);
+
+/// A position in the zswap commitment tree, as the ledger's `first_free`: the commitments a
+/// transaction adds occupy a range of them.
+#[derive(
+    Debug,
+    Display,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    From,
+    Into,
+)]
+#[serde(transparent)]
+pub struct ZswapIndex(pub(crate) u64);
+
+impl ZswapIndex {
+    /// The index before this one, if any.
+    pub fn before(self) -> Option<Self> {
+        self.0.checked_sub(1).map(Self)
+    }
+}
 
 /// Network identifier.
 #[derive(Debug, Display, Clone, PartialEq, Eq, Hash, Deref, Into, Deserialize)]
@@ -215,6 +243,8 @@ pub struct ApplyRegularTransactionOutcome {
     pub created_unshielded_utxos: Vec<UnshieldedUtxo>,
     pub spent_unshielded_utxos: Vec<UnshieldedUtxo>,
     pub ledger_events: Vec<LedgerEvent>,
+    /// The number of events the ledger emitted, including variants not in `ledger_events`.
+    pub ledger_event_count: u32,
     pub fees: u128,
     /// The ledger's reason for a `Failure`, rendered; `None` otherwise.
     pub failure_reason: Option<String>,
@@ -229,6 +259,8 @@ pub struct ApplyRegularTransactionOutcome {
 pub struct ApplySystemTransactionOutcome {
     pub created_unshielded_utxos: Vec<UnshieldedUtxo>,
     pub ledger_events: Vec<LedgerEvent>,
+    /// The number of events the ledger emitted, including variants not in `ledger_events`.
+    pub ledger_event_count: u32,
 }
 
 /// The result of applying a transaction to the ledger state.
@@ -272,20 +304,19 @@ pub enum TransactionVariant {
 /// captured separately, once per block, from the indexer's own ledger state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractAction {
+    /// Ordinal among the transaction's contract actions, counted before any that did not apply
+    /// are dropped.
+    pub index: Index,
     pub address: SerializedContractAddress,
-
     /// The physical intent segment this action belongs to; used to drop actions from segments that
     /// never applied.
     pub segment: u16,
-
     /// A Call with a guaranteed transcript also executes in logical segment 0, independently of
     /// whether its physical/fallible segment succeeds. Always false for Deploy and Update.
     pub has_guaranteed_transcript: bool,
-
     /// Original Call entry-point bytes for event correlation, before display decoding.
     /// None for Deploy and Update; not persisted in the action's JSON attributes.
     pub raw_entry_point: Option<ByteVec>,
-
     pub attributes: ContractAttributes,
 }
 
@@ -352,15 +383,17 @@ pub struct UnshieldedUtxo {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerEvent {
+    /// Index in the transaction's ledger event vector, counted before any variant the indexer
+    /// does not store is dropped.
+    pub index: Index,
     pub grouping: LedgerEventGrouping,
     pub raw: SerializedLedgerEvent,
     pub attributes: LedgerEventAttributes,
-    /// Emitting `ContractCall.id` (from `contract_actions.id`) for contract
-    /// events; `None` for zswap/dust events and for contract events whose
-    /// originating action is not yet correlated. Mapped onto the indexed
-    /// `ledger_events.contract_action_id` column; powers the nested
-    /// `ContractCall.contractEvents` GraphQL surface (ticket #1162).
-    pub contract_action_id: Option<u64>,
+    /// The identifier of the emitting contract action, if already known; `None` for zswap/dust
+    /// events, and for contract events until the chain-indexer correlates them with the actions of
+    /// their transaction when saving. Mapped onto the indexed `ledger_events.contract_action_id`
+    /// column; powers the nested `ContractCall.contractEvents` GraphQL surface (ticket #1162).
+    pub contract_action_id: Option<id::ContractAction>,
     /// Emitting contract address. Populated only for contract events
     /// (`LedgerEventGrouping::Contract`); `None` for zswap/dust events. Mapped
     /// onto the indexed `ledger_events.contract_address` column for fast
@@ -369,8 +402,9 @@ pub struct LedgerEvent {
 }
 
 impl LedgerEvent {
-    fn zswap_input(raw: SerializedLedgerEvent, nullifier: ByteVec) -> Self {
+    fn zswap_input(index: Index, raw: SerializedLedgerEvent, nullifier: ByteVec) -> Self {
         Self {
+            index,
             grouping: LedgerEventGrouping::Zswap,
             raw,
             attributes: LedgerEventAttributes::ZswapInput { nullifier },
@@ -379,8 +413,9 @@ impl LedgerEvent {
         }
     }
 
-    fn zswap_output(raw: SerializedLedgerEvent) -> Self {
+    fn zswap_output(index: Index, raw: SerializedLedgerEvent) -> Self {
         Self {
+            index,
             grouping: LedgerEventGrouping::Zswap,
             raw,
             attributes: LedgerEventAttributes::ZswapOutput,
@@ -389,8 +424,9 @@ impl LedgerEvent {
         }
     }
 
-    fn param_change(raw: SerializedLedgerEvent) -> Self {
+    fn param_change(index: Index, raw: SerializedLedgerEvent) -> Self {
         Self {
+            index,
             grouping: LedgerEventGrouping::Dust,
             raw,
             attributes: LedgerEventAttributes::ParamChange,
@@ -400,12 +436,14 @@ impl LedgerEvent {
     }
 
     fn dust_initial_utxo(
+        index: Index,
         raw: SerializedLedgerEvent,
         output: dust::QualifiedDustOutput,
         generation_info: dust::DustGenerationInfo,
         generation_index: u64,
     ) -> Self {
         Self {
+            index,
             grouping: LedgerEventGrouping::Dust,
             raw,
             attributes: LedgerEventAttributes::DustInitialUtxo {
@@ -419,12 +457,14 @@ impl LedgerEvent {
     }
 
     fn dust_generation_dtime_update(
+        index: Index,
         raw: SerializedLedgerEvent,
         generation_info: dust::DustGenerationInfo,
         generation_index: u64,
         tree_insertion_path: SerializedDustTreeInsertionPath,
     ) -> Self {
         Self {
+            index,
             grouping: LedgerEventGrouping::Dust,
             raw,
             attributes: LedgerEventAttributes::DustGenerationDtimeUpdate {
@@ -438,11 +478,13 @@ impl LedgerEvent {
     }
 
     fn dust_spend_processed(
+        index: Index,
         raw: SerializedLedgerEvent,
         nullifier: ByteVec,
         commitment: ByteVec,
     ) -> Self {
         Self {
+            index,
             grouping: LedgerEventGrouping::Dust,
             raw,
             attributes: LedgerEventAttributes::DustSpendProcessed {
@@ -458,17 +500,16 @@ impl LedgerEvent {
     /// chain-indexer has parsed `VersionedLogItem` into a known `LogEventType`
     /// variant via `make_ledger_events_v9` (see ticket #1158).
     ///
-    /// `contract_action_id` is the `contract_actions.id` of the originating
-    /// `ContractCall`. The ledger decode path passes `None` (the id is only
-    /// assigned at save time); the chain-indexer correlates events with
-    /// actions when saving them, populating the indexed
-    /// `ledger_events.contract_action_id` column which powers
-    /// `ContractCall.contractEvents` (ticket #1162). `Some` is reserved for
-    /// callers that already know the id (e.g. future upstream attribution).
+    /// `contract_action_id` is the identifier of the originating `ContractCall`. The ledger decode
+    /// path passes `None`, as an event does not name its action; the chain-indexer correlates
+    /// events with the actions of their transaction when saving them, populating the indexed
+    /// `ledger_events.contract_action_id` column which powers `ContractCall.contractEvents`
+    /// (ticket #1162). `Some` is for callers that already know the identifier.
     pub fn contract_event(
+        index: Index,
         raw: SerializedLedgerEvent,
         contract_address: SerializedContractAddress,
-        contract_action_id: Option<u64>,
+        contract_action_id: Option<id::ContractAction>,
         attributes: LedgerEventAttributes,
     ) -> Self {
         debug_assert!(
@@ -476,6 +517,7 @@ impl LedgerEvent {
             "contract_event() called with non-contract attributes"
         );
         Self {
+            index,
             grouping: LedgerEventGrouping::Contract,
             raw,
             attributes,
@@ -877,28 +919,39 @@ mod contract_event_tests {
     #[test]
     fn contract_event_constructor_sets_contract_grouping() {
         let attrs = shielded_spend_attrs();
-        let event =
-            LedgerEvent::contract_event(bv(b"raw"), bv(&[0x01; 32]), Some(42), attrs.clone());
+        let event = LedgerEvent::contract_event(
+            0,
+            bv(b"raw"),
+            bv(&[0x01; 32]),
+            Some(id::ContractAction::nth(42)),
+            attrs.clone(),
+        );
         assert!(matches!(event.grouping, LedgerEventGrouping::Contract));
         assert_eq!(event.contract_address, Some(bv(&[0x01; 32])));
-        assert_eq!(event.contract_action_id, Some(42));
+        assert_eq!(event.contract_action_id, Some(id::ContractAction::nth(42)));
         assert_eq!(event.attributes, attrs);
     }
 
     #[test]
     fn contract_event_constructor_accepts_none_contract_action_id() {
-        let event =
-            LedgerEvent::contract_event(bv(b"raw"), bv(&[0x02; 32]), None, shielded_spend_attrs());
+        let event = LedgerEvent::contract_event(
+            0,
+            bv(b"raw"),
+            bv(&[0x02; 32]),
+            None,
+            shielded_spend_attrs(),
+        );
         assert!(matches!(event.grouping, LedgerEventGrouping::Contract));
         assert!(event.contract_action_id.is_none());
     }
 
     #[test]
     fn existing_event_constructors_leave_contract_envelope_fields_unset() {
-        let zswap_in = LedgerEvent::zswap_input(bv(b"raw"), bv(&[0; 32]));
-        let zswap_out = LedgerEvent::zswap_output(bv(b"raw"));
-        let param = LedgerEvent::param_change(bv(b"raw"));
-        let dust_spend = LedgerEvent::dust_spend_processed(bv(b"raw"), bv(&[0; 32]), bv(&[0; 32]));
+        let zswap_in = LedgerEvent::zswap_input(0, bv(b"raw"), bv(&[0; 32]));
+        let zswap_out = LedgerEvent::zswap_output(0, bv(b"raw"));
+        let param = LedgerEvent::param_change(0, bv(b"raw"));
+        let dust_spend =
+            LedgerEvent::dust_spend_processed(0, bv(b"raw"), bv(&[0; 32]), bv(&[0; 32]));
 
         for e in [&zswap_in, &zswap_out, &param, &dust_spend] {
             assert!(e.contract_address.is_none());
@@ -913,8 +966,13 @@ mod contract_event_tests {
 
     #[test]
     fn indexable_contract_fields_shielded_spend_returns_nullifier_only() {
-        let event =
-            LedgerEvent::contract_event(bv(b"raw"), bv(&[0x01; 32]), None, shielded_spend_attrs());
+        let event = LedgerEvent::contract_event(
+            0,
+            bv(b"raw"),
+            bv(&[0x01; 32]),
+            None,
+            shielded_spend_attrs(),
+        );
         let fields = event.indexable_contract_fields();
         assert_eq!(fields.len(), 1);
         assert_eq!(fields[0].0, "nullifier");
@@ -923,6 +981,7 @@ mod contract_event_tests {
     #[test]
     fn indexable_contract_fields_shielded_receive_includes_ciphertext_when_present() {
         let with_ct = LedgerEvent::contract_event(
+            0,
             bv(b"raw"),
             bv(&[0x01; 32]),
             None,
@@ -942,7 +1001,7 @@ mod contract_event_tests {
             ciphertext: None,
             receiving_contract_address: None,
         };
-        let no_ct = LedgerEvent::contract_event(bv(b"raw"), bv(&[0x01; 32]), None, no_ct_attrs);
+        let no_ct = LedgerEvent::contract_event(0, bv(b"raw"), bv(&[0x01; 32]), None, no_ct_attrs);
         let names: Vec<_> = no_ct
             .indexable_contract_fields()
             .into_iter()
@@ -954,6 +1013,7 @@ mod contract_event_tests {
     #[test]
     fn indexable_contract_fields_unshielded_spend_three_fields() {
         let event = LedgerEvent::contract_event(
+            0,
             bv(b"raw"),
             bv(&[0x01; 32]),
             None,
@@ -970,15 +1030,15 @@ mod contract_event_tests {
     #[test]
     fn indexable_contract_fields_paused_unpaused_misc_are_empty() {
         for attrs in [paused_attrs(), unpaused_attrs(), misc_attrs()] {
-            let event = LedgerEvent::contract_event(bv(b"raw"), bv(&[0x01; 32]), None, attrs);
+            let event = LedgerEvent::contract_event(0, bv(b"raw"), bv(&[0x01; 32]), None, attrs);
             assert!(event.indexable_contract_fields().is_empty());
         }
     }
 
     #[test]
     fn indexable_contract_fields_legacy_event_types_are_empty() {
-        let zswap_in = LedgerEvent::zswap_input(bv(b"raw"), bv(&[0; 32]));
-        let param = LedgerEvent::param_change(bv(b"raw"));
+        let zswap_in = LedgerEvent::zswap_input(0, bv(b"raw"), bv(&[0; 32]));
+        let param = LedgerEvent::param_change(0, bv(b"raw"));
         assert!(zswap_in.indexable_contract_fields().is_empty());
         assert!(param.indexable_contract_fields().is_empty());
     }
@@ -1007,7 +1067,7 @@ mod contract_event_tests {
             misc_attrs(),
         ];
         for attrs in all_attrs {
-            let event = LedgerEvent::contract_event(bv(b"raw"), bv(&[0x01; 32]), None, attrs);
+            let event = LedgerEvent::contract_event(0, bv(b"raw"), bv(&[0x01; 32]), None, attrs);
             for (name, _) in event.indexable_contract_fields() {
                 assert!(INDEXABLE_CONTRACT_FIELD_NAMES.contains(&name));
             }

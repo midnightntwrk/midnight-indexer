@@ -15,6 +15,7 @@ use crate::domain::{ContractAction, ContractActionAtBlock, ContractBalance, stor
 use futures::{Stream, stream};
 use indexer_common::domain::{
     BlockHash, SerializedContractAddress, SerializedTransactionIdentifier, TransactionHash,
+    id::{ContractAction as ContractActionId, Transaction as TransactionId},
 };
 use std::num::NonZeroU32;
 
@@ -90,13 +91,13 @@ where
     /// Get the contract actions for the transaction with the given id, ordered by transaction ID.
     async fn get_contract_actions_by_transaction_id(
         &self,
-        id: u64,
+        id: TransactionId,
     ) -> Result<Vec<ContractAction>, sqlx::Error>;
 
     /// Get the contract actions for the transactions with the given ids, ordered by transaction ID.
     async fn get_contract_actions_by_transaction_ids(
         &self,
-        ids: &[u64],
+        ids: &[TransactionId],
     ) -> Result<Vec<ContractAction>, sqlx::Error>;
 
     /// Get up to `limit` most recent contract actions for the given address, newest first,
@@ -115,7 +116,7 @@ where
     fn get_contract_actions_by_address(
         &self,
         address: &SerializedContractAddress,
-        contract_action_id: u64,
+        contract_action_id: ContractActionId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<ContractActionAtBlock, sqlx::Error>> + Send;
 
@@ -138,15 +139,15 @@ where
     /// Get unshielded token balances for a contract action.
     async fn get_unshielded_balances_by_contract_action_id(
         &self,
-        contract_action_id: u64,
+        contract_action_id: ContractActionId,
     ) -> Result<Vec<ContractBalance>, sqlx::Error>;
 
-    /// The ID of the first contract action from the given block height on, else one past the
-    /// highest ID, else `0`.
+    /// The identifier of the first contract action from the given block height on, else the
+    /// identifier after the highest, else `0`.
     async fn get_contract_action_id_by_block_height(
         &self,
         block_height: u32,
-    ) -> Result<u64, sqlx::Error>;
+    ) -> Result<ContractActionId, sqlx::Error>;
 }
 
 #[allow(unused_variables)]
@@ -223,14 +224,14 @@ impl ContractActionStorage for NoopStorage {
 
     async fn get_contract_actions_by_transaction_id(
         &self,
-        id: u64,
+        id: TransactionId,
     ) -> Result<Vec<ContractAction>, sqlx::Error> {
         unimplemented!()
     }
 
     async fn get_contract_actions_by_transaction_ids(
         &self,
-        _ids: &[u64],
+        _ids: &[TransactionId],
     ) -> Result<Vec<ContractAction>, sqlx::Error> {
         unimplemented!()
     }
@@ -247,7 +248,7 @@ impl ContractActionStorage for NoopStorage {
     fn get_contract_actions_by_address(
         &self,
         address: &SerializedContractAddress,
-        contract_action_id: u64,
+        contract_action_id: ContractActionId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<ContractActionAtBlock, sqlx::Error>> + Send {
         stream::empty()
@@ -271,7 +272,7 @@ impl ContractActionStorage for NoopStorage {
 
     async fn get_unshielded_balances_by_contract_action_id(
         &self,
-        contract_action_id: u64,
+        contract_action_id: ContractActionId,
     ) -> Result<Vec<ContractBalance>, sqlx::Error> {
         unimplemented!()
     }
@@ -279,7 +280,7 @@ impl ContractActionStorage for NoopStorage {
     async fn get_contract_action_id_by_block_height(
         &self,
         block_height: u32,
-    ) -> Result<u64, sqlx::Error> {
+    ) -> Result<ContractActionId, sqlx::Error> {
         unimplemented!()
     }
 }

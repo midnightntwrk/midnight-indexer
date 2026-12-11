@@ -15,13 +15,16 @@ use crate::{
     domain::storage::Storage,
     infra::api::{
         ApiResult, ContextExt, OptionExt, ResultExt,
-        v4::{HexEncodable, HexEncoded, directives::beta, transaction::Transaction},
+        v4::{
+            HexEncodable, HexEncoded, directives::beta, get_transaction_by_id, legacy_id::Legacy,
+            transaction::Transaction,
+        },
     },
 };
 use async_graphql::{ComplexObject, Context, SimpleObject, Subscription};
 use async_stream::try_stream;
 use futures::{Stream, TryStreamExt};
-use indexer_common::domain::{BlockIndexed, Subscriber};
+use indexer_common::domain::{BlockIndexed, Subscriber, id::Transaction as TransactionId};
 use log::{debug, warn};
 use std::{marker::PhantomData, pin::pin};
 
@@ -52,15 +55,14 @@ where
     /// The hex-encoded commitment, in 32-byte little-endian form.
     #[graphql(directive = beta::apply())]
     pub commitment_le_bytes: HexEncoded,
-    /// The transaction ID (indexer-internal BIGSERIAL, use as resumption cursor).
-    pub transaction_id: u64,
+    /// The transaction ID, which follows the chain's transaction order.
+    pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,
     /// The block height containing this transaction.
     pub block_height: u32,
     /// The hex-encoded block hash (use to query block with ledger parameters).
     pub block_hash: HexEncoded,
-
     #[graphql(skip)]
     _s: PhantomData<S>,
 }
@@ -73,15 +75,7 @@ where
     /// The transaction containing this nullifier match.
     #[graphql(directive = beta::apply())]
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        let id = self.transaction_id;
-        let transaction = cx
-            .get_transaction_by_id_loader::<S>()
-            .load_one(id)
-            .await
-            .map_err_into_server_error(|| format!("get transaction by id {id}"))?
-            .some_or_server_error(|| format!("transaction with id {id} not found"))?;
-
-        Ok(transaction.into())
+        get_transaction_by_id(self.transaction_id.0, cx).await
     }
 }
 
@@ -153,7 +147,7 @@ where
                 yield DustNullifierTransaction {
                     nullifier_le_bytes: entry.nullifier_le_bytes.hex_encode(),
                     commitment_le_bytes: entry.commitment_le_bytes.hex_encode(),
-                    transaction_id: entry.transaction_id,
+                    transaction_id: Legacy(entry.transaction_id),
                     transaction_hash: entry.transaction_hash.hex_encode(),
                     block_height: entry.block_height,
                     block_hash: entry.block_hash.hex_encode(),
@@ -194,7 +188,7 @@ where
                     yield DustNullifierTransaction {
                         nullifier_le_bytes: entry.nullifier_le_bytes.hex_encode(),
                         commitment_le_bytes: entry.commitment_le_bytes.hex_encode(),
-                        transaction_id: entry.transaction_id,
+                        transaction_id: Legacy(entry.transaction_id),
                         transaction_hash: entry.transaction_hash.hex_encode(),
                         block_height: entry.block_height,
                         block_hash: entry.block_hash.hex_encode(),

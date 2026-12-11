@@ -16,7 +16,7 @@ use derive_more::Debug;
 use indexer_common::domain::{
     LedgerEvent, ProtocolVersion, SerializedTransaction, SerializedTransactionIdentifier,
     SerializedZswapMerkleTreeRoot, TransactionHash, TransactionResult, TransactionVariant,
-    UnshieldedUtxo,
+    UnshieldedUtxo, ZswapIndex,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,15 +80,17 @@ pub struct RegularTransaction {
     pub identifiers: Vec<SerializedTransactionIdentifier>,
     #[debug(skip)]
     pub contract_actions: Vec<ContractAction>,
+    /// The number of contract actions the transaction carries, counted before any that did not
+    /// apply are dropped from `contract_actions`.
+    pub contract_action_count: u32,
     pub paid_fees: u128,
     pub estimated_fees: u128,
-
     // These fields are set after applying the transaction to the ledger state.
     pub transaction_result: TransactionResult,
     #[debug(skip)]
     pub zswap_merkle_tree_root: SerializedZswapMerkleTreeRoot,
-    pub zswap_start_index: u64,
-    pub zswap_end_index: u64, // Exclusive, i.e. the next free index.
+    pub zswap_start_index: ZswapIndex,
+    pub zswap_end_index: ZswapIndex, // Exclusive, i.e. the next free index.
     pub dust_commitment_start_index: u64,
     pub dust_commitment_end_index: u64,
     pub dust_generation_start_index: u64,
@@ -99,6 +101,8 @@ pub struct RegularTransaction {
     pub spent_unshielded_utxos: Vec<UnshieldedUtxo>,
     #[debug(skip)]
     pub ledger_events: Vec<LedgerEvent>,
+    /// The number of events the ledger emitted, including variants not in `ledger_events`.
+    pub ledger_event_count: u32,
     /// Populated when the underlying transaction is a `ClaimRewards` with
     /// `ClaimKind::CardanoBridge` (a user claiming bridged NIGHT). Set from the indexer-common
     /// apply outcome; `None` for every other transaction.
@@ -113,6 +117,7 @@ impl From<node::RegularTransaction> for RegularTransaction {
             protocol_version: transaction.protocol_version,
             identifiers: transaction.identifiers,
             raw: transaction.raw,
+            contract_action_count: transaction.contract_actions.len() as u32,
             contract_actions: transaction.contract_actions,
             paid_fees: Default::default(),
             estimated_fees: Default::default(),
@@ -127,6 +132,7 @@ impl From<node::RegularTransaction> for RegularTransaction {
             created_unshielded_utxos: Default::default(),
             spent_unshielded_utxos: Default::default(),
             ledger_events: Default::default(),
+            ledger_event_count: 0,
             // Set after applying the transaction; see `apply_regular_transaction`.
             bridge_claim: None,
         }
@@ -140,12 +146,13 @@ pub struct SystemTransaction {
     pub protocol_version: ProtocolVersion,
     #[debug(skip)]
     pub raw: SerializedTransaction,
-
     // These fields are set after applying the transaction to the ledger state.
     #[debug(skip)]
     pub created_unshielded_utxos: Vec<UnshieldedUtxo>,
     #[debug(skip)]
     pub ledger_events: Vec<LedgerEvent>,
+    /// The number of events the ledger emitted, including variants not in `ledger_events`.
+    pub ledger_event_count: u32,
 }
 
 impl From<node::SystemTransaction> for SystemTransaction {
@@ -156,6 +163,7 @@ impl From<node::SystemTransaction> for SystemTransaction {
             raw: transaction.raw,
             created_unshielded_utxos: Default::default(),
             ledger_events: Default::default(),
+            ledger_event_count: 0,
         }
     }
 }

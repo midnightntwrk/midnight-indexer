@@ -13,16 +13,19 @@
 
 use crate::infra::pool::sqlite::SqlitePool;
 use indoc::indoc;
-use sqlx::migrate::MigrateError;
+use sqlx::migrate::{MigrateError, Migrator};
 use thiserror::Error;
 
 /// Version of `011_contract_state_keys.sql`, which drops the contract-state blob columns.
 const CONTRACT_STATE_KEYS_VERSION: i64 = 11;
+/// The indexer DB's migrations.
+static MIGRATOR: Migrator = sqlx::migrate!("migrations/sqlite");
 
 /// Run the database migrations for SQLite.
 pub async fn run(pool: &SqlitePool) -> Result<(), Error> {
+    refuse_changed_migrations(pool, &MIGRATOR).await?;
     refuse_unconvertible_contract_states(pool).await?;
-    sqlx::migrate!("migrations/sqlite").run(&**pool).await?;
+    MIGRATOR.run(&**pool).await?;
     Ok(())
 }
 
@@ -34,6 +37,52 @@ pub async fn run_for_ledger_db(pool: &SqlitePool) -> Result<(), Error> {
     sqlx::migrate!("migrations/sqlite-ledger-db")
         .run(&**pool)
         .await?;
+    Ok(())
+}
+
+/// Refuse a database to which a migration was applied that has changed since.
+///
+/// A change to an applied migration is how a reindex is required: the schema it creates differs
+/// from the one in the database, and the rows were written under other rules. sqlx would refuse
+/// too, but only with a bare version mismatch, so this runs first and says what to do. Any byte
+/// change counts, a comment included, so an applied migration is edited only to force a reindex.
+async fn refuse_changed_migrations(pool: &SqlitePool, migrator: &Migrator) -> Result<(), Error> {
+    // No migrations table means nothing was applied.
+    let migrations_exist = sqlx::query_scalar::<_, i64>(indoc! {"
+        SELECT 1
+        FROM sqlite_master
+        WHERE type = 'table' AND name = '_sqlx_migrations'
+        LIMIT 1
+    "})
+    .fetch_optional(&**pool)
+    .await?
+    .is_some();
+    if !migrations_exist {
+        return Ok(());
+    }
+
+    let applied = sqlx::query_as::<_, (i64, Vec<u8>)>(indoc! {"
+        SELECT version, checksum
+        FROM _sqlx_migrations
+        ORDER BY version
+    "})
+    .fetch_all(&**pool)
+    .await?;
+
+    let changed = applied
+        .into_iter()
+        .filter(|(version, checksum)| {
+            migrator
+                .iter()
+                .find(|migration| migration.version == *version)
+                .is_some_and(|migration| migration.checksum.as_ref() != checksum.as_slice())
+        })
+        .map(|(version, _)| version)
+        .collect::<Vec<_>>();
+    if !changed.is_empty() {
+        return Err(Error::ChangedMigrations(changed));
+    }
+
     Ok(())
 }
 
@@ -50,6 +99,10 @@ pub async fn run_for_ledger_db(pool: &SqlitePool) -> Result<(), Error> {
 /// The check necessarily runs *before* the migration, so it cannot ask about `state_key` - the
 /// migration is what adds that column. It asks the equivalent question of the pre-migration
 /// schema instead: are there contract actions whose blobs this migration would drop?
+///
+/// Every database with this migration still to apply has `001_initial.sql` applied in an earlier
+/// form, so [refuse_changed_migrations] refuses it first; this check only still applies to a
+/// database without a migrations table.
 async fn refuse_unconvertible_contract_states(pool: &SqlitePool) -> Result<(), Error> {
     // No table means a fresh database, which has nothing to lose.
     let contract_actions_exists = sqlx::query_scalar::<_, i64>(indoc! {"
@@ -108,10 +161,8 @@ async fn refuse_unconvertible_contract_states(pool: &SqlitePool) -> Result<(), E
 pub enum Error {
     #[error("cannot run migrations for sqlite")]
     Migrate(#[from] MigrateError),
-
     #[error("cannot inspect the database before running migrations for sqlite")]
     Inspect(#[from] sqlx::Error),
-
     #[error(
         "refusing to migrate: this database stores contract states as blobs, which \
          011_contract_state_keys.sql drops without converting them; the blobs cannot be \
@@ -120,15 +171,22 @@ pub enum Error {
          docs/reindexing.md"
     )]
     UnconvertibleContractStates,
+    #[error(
+        "refusing to start: this database was created by an indexer version whose schema has \
+         since changed (migrations {0:?}), so it must be rebuilt. Wipe both the indexer database \
+         and the ledger DB and reindex from genesis, or sync a new indexer and cut over"
+    )]
+    ChangedMigrations(Vec<i64>),
 }
 
 #[cfg(test)]
 mod tests {
     use crate::infra::{
-        migrations::sqlite::{Error, refuse_unconvertible_contract_states, run},
+        migrations::sqlite::{Error, MIGRATOR, refuse_unconvertible_contract_states, run},
         pool::{self, sqlite::SqlitePool},
     };
     use anyhow::Context;
+    use sqlx::migrate::MigrateError;
     use std::error::Error as StdError;
 
     /// A fresh database has no contract actions to lose, so migrating is allowed and creates the
@@ -240,6 +298,138 @@ mod tests {
 
         // Idempotent: running again on an already-migrated database is still fine.
         run(&pool).await.context("re-run migrations")?;
+
+        Ok(())
+    }
+
+    /// A database migrated by the release before chain-derived identifiers, as its migrations
+    /// table records it, is refused with the reindex instruction, naming exactly the migrations
+    /// edited in place since.
+    #[tokio::test]
+    async fn test_database_before_chain_derived_identifiers_is_refused()
+    -> Result<(), Box<dyn StdError>> {
+        // The SHA-384 checksums of `001_initial.sql`, `002_dust_generations_qdo_fields.sql`,
+        // `007_bridge_events.sql`, `008_contract_events.sql` and `010_dust_generation_epoch.sql` as
+        // that release shipped them. The refusal reads only the migrations table, so a database
+        // migrated today with those checksums recorded stands for one that release migrated.
+        const BASE_CHECKSUMS: [(i64, &str); 5] = [
+            (
+                1,
+                concat!(
+                    "7dedf22a5aa36028f68f016d995dc515ab1cfc48019570187cf78549ffe2eb2d",
+                    "76533b7e39d88724ed1b57a9bfaf90dc"
+                ),
+            ),
+            (
+                2,
+                concat!(
+                    "85fef9677a1cc4e4780e97dbada8be33c4fb8a916d558e839e210dc4cc159744",
+                    "86c1101c829272955ddd7eb5644d7190"
+                ),
+            ),
+            (
+                7,
+                concat!(
+                    "f56d2d3916c3a0bc9fc1a133a9979248d8ae9c5e99b35f4739e3d4d56503a9bb",
+                    "07be7be117ee0c43ef720f54d9009c1e"
+                ),
+            ),
+            (
+                8,
+                concat!(
+                    "0d89b9792f21a38ba111299adcf32dbad9a6852110443a293242293f12cc9ae0",
+                    "84d5f2e87be9cc1c06ef43bdc452aecb"
+                ),
+            ),
+            (
+                10,
+                concat!(
+                    "9ad8dd400605d0f85f39cba69edd4e28d99e913ea2d8b88950efcea982f9e037",
+                    "43975db7833bdbb5fe19916cfc0d289d"
+                ),
+            ),
+        ];
+
+        let temp_dir = tempfile::tempdir().context("create tempdir")?;
+        let pool = new_pool(&temp_dir).await?;
+        run(&pool).await.context("run migrations")?;
+        for (version, checksum) in BASE_CHECKSUMS {
+            let updated = sqlx::query("UPDATE _sqlx_migrations SET checksum = ? WHERE version = ?")
+                .bind(const_hex::decode(checksum)?)
+                .bind(version)
+                .execute(&*pool)
+                .await?
+                .rows_affected();
+            assert_eq!(updated, 1, "{version}");
+        }
+
+        let error = run(&pool).await.expect_err("migration is refused");
+        assert!(
+            matches!(&error, Error::ChangedMigrations(versions) if versions == &[1, 2, 7, 8, 10]),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("reindex"), "{error}");
+
+        Ok(())
+    }
+
+    /// A database migrated by a version whose migrations have changed since is refused with the
+    /// reindex instruction, before any migration runs, rather than with sqlx's version mismatch.
+    #[tokio::test]
+    async fn test_changed_migration_is_refused() -> Result<(), Box<dyn StdError>> {
+        let temp_dir = tempfile::tempdir().context("create tempdir")?;
+        let pool = new_pool(&temp_dir).await?;
+
+        run(&pool).await.context("run migrations")?;
+        let first = MIGRATOR.iter().next().expect("a migration").version;
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = ?")
+            .bind(first)
+            .execute(&*pool)
+            .await?;
+        let newest = MIGRATOR.iter().last().expect("a migration").version;
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version = ?")
+            .bind(newest)
+            .execute(&*pool)
+            .await?;
+
+        let error = run(&pool).await.expect_err("migration is refused");
+        assert!(
+            matches!(&error, Error::ChangedMigrations(versions) if versions == &[first]),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("reindex"), "{error}");
+
+        // Refused before migrating: the newest migration was not re-applied.
+        let newest_applied =
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM _sqlx_migrations WHERE version = ?")
+                .bind(newest)
+                .fetch_one(&*pool)
+                .await?;
+        assert_eq!(newest_applied, 0);
+
+        Ok(())
+    }
+
+    /// A database migrated by a newer indexer, with a migration this version does not know, is not
+    /// a reindex case: it is left to sqlx, which refuses it with the missing version.
+    #[tokio::test]
+    async fn test_database_of_a_newer_version_is_refused() -> Result<(), Box<dyn StdError>> {
+        let temp_dir = tempfile::tempdir().context("create tempdir")?;
+        let pool = new_pool(&temp_dir).await?;
+
+        run(&pool).await.context("run migrations")?;
+        sqlx::query(indoc::indoc! {"
+            INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+            VALUES (9999, 'newer', TRUE, x'00', 0)
+        "})
+        .execute(&*pool)
+        .await?;
+
+        let error = run(&pool).await.expect_err("migration is refused");
+        assert!(
+            matches!(&error, Error::Migrate(MigrateError::VersionMissing(9999))),
+            "{error:?}"
+        );
 
         Ok(())
     }

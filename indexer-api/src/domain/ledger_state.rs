@@ -13,7 +13,7 @@
 
 use derive_more::derive::Deref;
 use indexer_common::domain::{
-    ByteVec, LedgerVersion, ProtocolVersion, SerializedLedgerStateKey,
+    ByteVec, LedgerVersion, ProtocolVersion, SerializedLedgerStateKey, ZswapIndex,
     ledger::{self, ArenaHash, Lease, Leases},
 };
 use log::debug;
@@ -173,19 +173,19 @@ impl LedgerState {
     /// Create a zswap state Merkle tree collapsed update.
     pub fn make_zswap_collapsed_update(
         &self,
-        start_index: u64,
-        end_index: u64,
+        start_index: ZswapIndex,
+        end_index: ZswapIndex,
         protocol_version: ProtocolVersion,
     ) -> Result<MerkleTreeCollapsedUpdate, ledger::Error> {
-        debug!(start_index, end_index; "creating zswap collapsed update");
+        debug!(start_index:%, end_index:%; "creating zswap collapsed update");
 
         let update = self
             .ledger_state
             .make_zswap_collapsed_update(start_index, end_index)?;
 
         Ok(MerkleTreeCollapsedUpdate {
-            start_index,
-            end_index,
+            start_index: start_index.into(),
+            end_index: end_index.into(),
             update,
             protocol_version,
         })

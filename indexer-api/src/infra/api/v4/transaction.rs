@@ -21,20 +21,21 @@ use crate::{
             contract_action::ContractAction,
             directives::beta,
             ledger_events::{DustLedgerEvent, ZswapLedgerEvent},
+            legacy_id::{Legacy, LegacyId},
             unshielded::UnshieldedUtxo,
         },
     },
 };
 use async_graphql::{ComplexObject, Context, Enum, Interface, OneofObject, SimpleObject};
 use derive_more::Debug;
-use indexer_common::domain::{BlockHash, LedgerEventGrouping};
+use indexer_common::domain::{BlockHash, LedgerEventGrouping, id::Transaction as TransactionId};
 use std::marker::PhantomData;
 
 /// A Midnight transaction.
 #[derive(Debug, Clone, Interface)]
 #[allow(clippy::duplicated_attributes)]
 #[graphql(
-    field(name = "id", ty = "&u64"),
+    field(name = "id", ty = "&Legacy<TransactionId>"),
     field(name = "hash", ty = "&HexEncoded"),
     field(name = "protocol_version", ty = "&u32"),
     field(name = "raw", ty = "&HexEncoded"),
@@ -87,74 +88,55 @@ where
     S: Storage,
 {
     /// The transaction ID.
-    id: u64,
-
+    id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
-
     /// The protocol version.
     protocol_version: u32,
-
     /// The hex-encoded serialized transaction content.
     #[debug(skip)]
     raw: HexEncoded,
-
     #[graphql(skip)]
     block_hash: BlockHash,
-
     /// The result of applying this transaction to the ledger state.
     transaction_result: TransactionResult,
-
     /// The hex-encoded serialized transaction identifiers.
     #[debug(skip)]
     identifiers: Vec<HexEncoded>,
-
     /// The hex-encoded serialized zswap state Merkle tree root.
     #[debug(skip)]
     zswap_merkle_tree_root: HexEncoded,
-
     /// The hex-encoded serialized zswap state Merkle tree root.
     #[debug(skip)]
     #[graphql(deprecation = "Use zswapMerkleTreeRoot instead")]
     merkle_tree_root: HexEncoded,
-
     /// The start index into the zswap state.
     zswap_start_index: u64,
-
     /// The start index into the zswap state.
     #[graphql(deprecation = "Use zswapStartIndex instead")]
     start_index: u64,
-
     /// The end index into the zswap state; exclusive, i.e. the next free index.
     zswap_end_index: u64,
-
     /// The end index into the zswap state; exclusive, i.e. the next free index.
     #[graphql(deprecation = "Use zswapEndIndex instead")]
     end_index: u64,
-
     /// The dust commitment tree start index.
     #[graphql(directive = beta::apply())]
     dust_commitment_start_index: u64,
-
     /// The dust commitment tree end index.
     #[graphql(directive = beta::apply())]
     dust_commitment_end_index: u64,
-
     /// The dust generation tree start index.
     #[graphql(directive = beta::apply())]
     dust_generation_start_index: u64,
-
     /// The dust generation tree end index.
     #[graphql(directive = beta::apply())]
     dust_generation_end_index: u64,
-
     /// The fee for this transaction in SPECK (atomic unit of DUST).
     fee: String,
-
     /// Fee information for this transaction.
     #[graphql(deprecation = "Use fee instead")]
     fees: TransactionFees,
-
     #[graphql(skip)]
     #[debug(skip)]
     _s: PhantomData<S>,
@@ -172,7 +154,7 @@ where
 
     /// The contract actions for this transaction.
     async fn contract_actions(&self, cx: &Context<'_>) -> ApiResult<Vec<ContractAction<S>>> {
-        contract_actions(self.id, cx).await
+        contract_actions(self.id.0, cx).await
     }
 
     /// Unshielded UTXOs created by this transaction.
@@ -180,7 +162,7 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_created_outputs(self.id, cx).await
+        unshielded_created_outputs(self.id.0, cx).await
     }
 
     /// Unshielded UTXOs spent (consumed) by this transaction.
@@ -188,17 +170,17 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_spent_outputs(self.id, cx).await
+        unshielded_spent_outputs(self.id.0, cx).await
     }
 
     /// Zswap ledger events of this transaction.
     async fn zswap_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<ZswapLedgerEvent>> {
-        zswap_ledger_events::<S>(self.id, cx).await
+        zswap_ledger_events::<S>(self.id.0, cx).await
     }
 
     /// Dust ledger events of this transaction.
     async fn dust_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<DustLedgerEvent>> {
-        dust_ledger_events::<S>(self.id, cx).await
+        dust_ledger_events::<S>(self.id.0, cx).await
     }
 }
 
@@ -241,7 +223,7 @@ where
         };
 
         Self {
-            id,
+            id: Legacy(id),
             hash: hash.hex_encode(),
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),
@@ -255,10 +237,10 @@ where
                 .collect::<Vec<_>>(),
             merkle_tree_root: zswap_merkle_tree_root.clone(),
             zswap_merkle_tree_root,
-            zswap_start_index,
-            start_index: zswap_start_index,
-            zswap_end_index,
-            end_index: zswap_end_index,
+            zswap_start_index: zswap_start_index.into(),
+            start_index: zswap_start_index.into(),
+            zswap_end_index: zswap_end_index.into(),
+            end_index: zswap_end_index.into(),
             dust_commitment_start_index,
             dust_commitment_end_index,
             dust_generation_start_index,
@@ -276,21 +258,16 @@ where
     S: Storage,
 {
     /// The transaction ID.
-    id: u64,
-
+    id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
-
     /// The protocol version.
     protocol_version: u32,
-
     /// The hex-encoded serialized transaction content.
     #[debug(skip)]
     raw: HexEncoded,
-
     #[graphql(skip)]
     block_hash: BlockHash,
-
     #[graphql(skip)]
     #[debug(skip)]
     _s: PhantomData<S>,
@@ -311,7 +288,7 @@ where
 
     /// The contract actions for this transaction.
     async fn contract_actions(&self, cx: &Context<'_>) -> ApiResult<Vec<ContractAction<S>>> {
-        contract_actions(self.id, cx).await
+        contract_actions(self.id.0, cx).await
     }
 
     /// Unshielded UTXOs created by this transaction.
@@ -319,7 +296,7 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_created_outputs(self.id, cx).await
+        unshielded_created_outputs(self.id.0, cx).await
     }
 
     /// Unshielded UTXOs spent (consumed) by this transaction.
@@ -327,17 +304,17 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_spent_outputs(self.id, cx).await
+        unshielded_spent_outputs(self.id.0, cx).await
     }
 
     /// Zswap ledger events of this transaction.
     async fn zswap_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<ZswapLedgerEvent>> {
-        zswap_ledger_events::<S>(self.id, cx).await
+        zswap_ledger_events::<S>(self.id.0, cx).await
     }
 
     /// Dust ledger events of this transaction.
     async fn dust_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<DustLedgerEvent>> {
-        dust_ledger_events::<S>(self.id, cx).await
+        dust_ledger_events::<S>(self.id.0, cx).await
     }
 }
 
@@ -355,7 +332,7 @@ where
         } = transaction;
 
         Self {
-            id,
+            id: Legacy(id),
             hash: hash.hex_encode(),
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),
@@ -375,27 +352,20 @@ where
     S: Storage,
 {
     /// The transaction ID.
-    id: u64,
-
+    id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
-
     /// The protocol version.
     protocol_version: u32,
-
     /// The hex-encoded serialized transaction content.
     #[debug(skip)]
     raw: HexEncoded,
-
     #[graphql(skip)]
     block_hash: BlockHash,
-
     /// The Midnight address the bridged NIGHT is claimed to.
     recipient: HexEncoded,
-
     /// The claimed amount as 16-byte big-endian u128.
     amount: HexEncoded,
-
     #[graphql(skip)]
     #[debug(skip)]
     _s: PhantomData<S>,
@@ -415,7 +385,7 @@ where
 
     /// The contract actions for this transaction.
     async fn contract_actions(&self, cx: &Context<'_>) -> ApiResult<Vec<ContractAction<S>>> {
-        contract_actions(self.id, cx).await
+        contract_actions(self.id.0, cx).await
     }
 
     /// Unshielded UTXOs created by this transaction.
@@ -423,7 +393,7 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_created_outputs(self.id, cx).await
+        unshielded_created_outputs(self.id.0, cx).await
     }
 
     /// Unshielded UTXOs spent (consumed) by this transaction.
@@ -431,17 +401,17 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_spent_outputs(self.id, cx).await
+        unshielded_spent_outputs(self.id.0, cx).await
     }
 
     /// Zswap ledger events of this transaction.
     async fn zswap_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<ZswapLedgerEvent>> {
-        zswap_ledger_events::<S>(self.id, cx).await
+        zswap_ledger_events::<S>(self.id.0, cx).await
     }
 
     /// Dust ledger events of this transaction.
     async fn dust_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<DustLedgerEvent>> {
-        dust_ledger_events::<S>(self.id, cx).await
+        dust_ledger_events::<S>(self.id.0, cx).await
     }
 }
 
@@ -464,7 +434,7 @@ where
         let claim = *bridge_claim.expect("bridge claim transaction has a bridge claim");
 
         Self {
-            id,
+            id: Legacy(id),
             hash: hash.hex_encode(),
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),
@@ -575,7 +545,10 @@ where
     Ok(block.into())
 }
 
-async fn contract_actions<S>(id: u64, cx: &Context<'_>) -> ApiResult<Vec<ContractAction<S>>>
+async fn contract_actions<S>(
+    id: TransactionId,
+    cx: &Context<'_>,
+) -> ApiResult<Vec<ContractAction<S>>>
 where
     S: Storage,
 {
@@ -584,7 +557,10 @@ where
         .load_one(id)
         .await
         .map_err_into_server_error(|| {
-            format!("cannot get contract actions by transaction ID {id}")
+            format!(
+                "cannot get contract actions by transaction ID {}",
+                LegacyId::from(id)
+            )
         })?
         .unwrap_or_default();
 
@@ -592,7 +568,7 @@ where
 }
 
 async fn unshielded_created_outputs<S>(
-    id: u64,
+    id: TransactionId,
     cx: &Context<'_>,
 ) -> ApiResult<Vec<UnshieldedUtxo<S>>>
 where
@@ -604,7 +580,10 @@ where
         .get_unshielded_utxos_created_by_transaction(id)
         .await
         .map_err_into_server_error(|| {
-            format!("cannot get unshielded UTXOs created by transaction with ID {id}")
+            format!(
+                "cannot get unshielded UTXOs created by transaction with ID {}",
+                LegacyId::from(id)
+            )
         })?
         .into_iter()
         .map(|utxo| UnshieldedUtxo::<S>::from((utxo, cx.get_network_id())))
@@ -613,7 +592,10 @@ where
     Ok(utxos)
 }
 
-async fn unshielded_spent_outputs<S>(id: u64, cx: &Context<'_>) -> ApiResult<Vec<UnshieldedUtxo<S>>>
+async fn unshielded_spent_outputs<S>(
+    id: TransactionId,
+    cx: &Context<'_>,
+) -> ApiResult<Vec<UnshieldedUtxo<S>>>
 where
     S: Storage,
 {
@@ -623,7 +605,10 @@ where
         .get_unshielded_utxos_spent_by_transaction(id)
         .await
         .map_err_into_server_error(|| {
-            format!("cannot get unshielded UTXOs spent by transaction with ID {id}")
+            format!(
+                "cannot get unshielded UTXOs spent by transaction with ID {}",
+                LegacyId::from(id)
+            )
         })?
         .into_iter()
         .map(|utxo| UnshieldedUtxo::<S>::from((utxo, cx.get_network_id())))
@@ -632,7 +617,10 @@ where
     Ok(utxos)
 }
 
-async fn zswap_ledger_events<S>(id: u64, cx: &Context<'_>) -> ApiResult<Vec<ZswapLedgerEvent>>
+async fn zswap_ledger_events<S>(
+    id: TransactionId,
+    cx: &Context<'_>,
+) -> ApiResult<Vec<ZswapLedgerEvent>>
 where
     S: Storage,
 {
@@ -641,7 +629,10 @@ where
         .get_ledger_events_by_transaction_id(LedgerEventGrouping::Zswap, id)
         .await
         .map_err_into_server_error(|| {
-            format!("cannot get zswap ledger events for transaction with ID {id}")
+            format!(
+                "cannot get zswap ledger events for transaction with ID {}",
+                LegacyId::from(id)
+            )
         })?
         .into_iter()
         .map(|event| {
@@ -654,7 +645,10 @@ where
     Ok(zswap_ledger_events)
 }
 
-async fn dust_ledger_events<S>(id: u64, cx: &Context<'_>) -> ApiResult<Vec<DustLedgerEvent>>
+async fn dust_ledger_events<S>(
+    id: TransactionId,
+    cx: &Context<'_>,
+) -> ApiResult<Vec<DustLedgerEvent>>
 where
     S: Storage,
 {
@@ -663,7 +657,10 @@ where
         .get_ledger_events_by_transaction_id(LedgerEventGrouping::Dust, id)
         .await
         .map_err_into_server_error(|| {
-            format!("cannot get dust ledger events for transaction with ID {id}")
+            format!(
+                "cannot get dust ledger events for transaction with ID {}",
+                LegacyId::from(id)
+            )
         })?
         .into_iter()
         .map(|event| {

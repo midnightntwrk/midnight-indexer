@@ -393,7 +393,7 @@ impl<T: Transport> Source<T> {
         &self,
         start: Option<BlockRef>,
         end: Option<BlockNumber>,
-    ) -> (Chunks, watch::Receiver<Option<BlockRef<BlockNumber>>>) {
+    ) -> (Chunks, watch::Receiver<Option<BlockRef>>) {
         let (finalized_tx, finalized_rx) = watch::channel(None);
         let follow = AbortOnDrop(task::spawn({
             let rpc = self.rpc.clone();
@@ -457,7 +457,7 @@ struct Producer<T> {
     rpc: NodeRpc<T>,
     metadata: Arc<MetadataCache>,
     config: Config,
-    finalized: watch::Receiver<Option<BlockRef<BlockNumber>>>,
+    finalized: watch::Receiver<Option<BlockRef>>,
     chunks: mpsc::Sender<Result<Chunk, Error>>,
     start: Option<BlockRef>,
     end: Option<BlockNumber>,
@@ -467,7 +467,7 @@ struct Producer<T> {
 /// it is confirmed.
 #[derive(Default)]
 struct Progress {
-    emitted: Option<BlockRef<BlockNumber>>,
+    emitted: Option<BlockRef>,
     held: Option<Block>,
 }
 
@@ -506,18 +506,8 @@ impl<T: Transport> Producer<T> {
     /// Produce chunks until the end or a permanent error, which ends the chunks. Any other sourcing
     /// error is retried with the reconnect policy's backoff, resuming after the last block emitted.
     async fn produce(mut self) {
-        let start = self.start.map(|start| {
-            BlockRef::<BlockNumber>::try_from(start).map_err(|_| Error::BlockNumber(start.height))
-        });
-        let emitted = match start.transpose() {
-            Ok(emitted) => emitted,
-            Err(error) => {
-                let _ = self.chunks.send(Err(error)).await;
-                return;
-            }
-        };
         let mut progress = Progress {
-            emitted,
+            emitted: self.start,
             held: None,
         };
 
@@ -685,7 +675,7 @@ async fn header<T: Transport>(
 }
 
 /// The height of the block after `block`, or of genesis if none.
-fn next_height(block: Option<BlockRef<BlockNumber>>) -> BlockNumber {
+fn next_height(block: Option<BlockRef>) -> BlockNumber {
     block.map_or(0, |block| block.height + 1)
 }
 

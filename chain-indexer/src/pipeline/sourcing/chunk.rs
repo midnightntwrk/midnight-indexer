@@ -55,7 +55,7 @@ pub(super) fn next_chunk(
 pub(super) struct Planned {
     pub(super) heights: RangeInclusive<BlockNumber>,
     /// The finalized block, if the chunk ends at its height: the chunk's last block must be it.
-    pub(super) anchor: Option<BlockRef<BlockNumber>>,
+    pub(super) anchor: Option<BlockRef>,
     pub(super) first_of_run: bool,
     /// The parent of the chunk's first block, if known.
     pub(super) parent: Option<BlockHash>,
@@ -64,11 +64,7 @@ pub(super) struct Planned {
 impl<T: Transport> Producer<T> {
     /// The chunk from `height` once finalized. Returns nothing if the chain is not finalized up to
     /// `height` yet. Without `start`, the run begins at genesis.
-    pub(super) fn plan(
-        &self,
-        height: BlockNumber,
-        start: Option<BlockRef<BlockNumber>>,
-    ) -> Option<Planned> {
+    pub(super) fn plan(&self, height: BlockNumber, start: Option<BlockRef>) -> Option<Planned> {
         let finalized = (*self.finalized.borrow())?;
         let heights = next_chunk(
             height,

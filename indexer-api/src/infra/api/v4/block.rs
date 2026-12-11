@@ -281,7 +281,7 @@ where
             zswap_merkle_tree_root: zswap_merkle_tree_root.hex_encode(),
             ledger_parameters: ledger_parameters.hex_encode(),
             timestamp,
-            zswap_end_index,
+            zswap_end_index: zswap_end_index.into(),
             dust_commitment_end_index,
             dust_generation_end_index,
             dust_commitment_merkle_tree_root: dust_commitment_merkle_tree_root

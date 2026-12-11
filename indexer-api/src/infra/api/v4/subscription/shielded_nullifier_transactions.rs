@@ -15,13 +15,16 @@ use crate::{
     domain::storage::Storage,
     infra::api::{
         ApiResult, ContextExt, OptionExt, ResultExt,
-        v4::{HexEncodable, HexEncoded, directives::beta, transaction::Transaction},
+        v4::{
+            HexEncodable, HexEncoded, directives::beta, get_transaction_by_id, legacy_id::Legacy,
+            transaction::Transaction,
+        },
     },
 };
 use async_graphql::{ComplexObject, Context, SimpleObject, Subscription};
 use async_stream::try_stream;
 use futures::{Stream, TryStreamExt};
-use indexer_common::domain::{BlockIndexed, Subscriber};
+use indexer_common::domain::{BlockIndexed, Subscriber, id::Transaction as TransactionId};
 use log::{debug, warn};
 use std::{marker::PhantomData, pin::pin};
 
@@ -46,8 +49,8 @@ pub struct ShieldedNullifierTransaction<S>
 where
     S: Storage,
 {
-    /// The transaction ID (indexer-internal BIGSERIAL, use as resumption cursor).
-    pub transaction_id: u64,
+    /// The transaction ID, which follows the chain's transaction order.
+    pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,
     /// The hex-encoded block hash (use to query block with ledger parameters).
@@ -56,7 +59,6 @@ where
     pub block_height: u32,
     /// The hex-encoded matched nullifier.
     pub nullifier: HexEncoded,
-
     #[graphql(skip)]
     _s: PhantomData<S>,
 }
@@ -67,7 +69,7 @@ where
 {
     fn from(t: crate::domain::ShieldedNullifierTransaction) -> Self {
         Self {
-            transaction_id: t.transaction_id,
+            transaction_id: Legacy(t.transaction_id),
             transaction_hash: t.transaction_hash.hex_encode(),
             block_hash: t.block_hash.hex_encode(),
             block_height: t.block_height,
@@ -85,15 +87,7 @@ where
     /// The transaction containing this nullifier match.
     #[graphql(directive = beta::apply())]
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        let id = self.transaction_id;
-        let transaction = cx
-            .get_transaction_by_id_loader::<S>()
-            .load_one(id)
-            .await
-            .map_err_into_server_error(|| format!("get transaction by id {id}"))?
-            .some_or_server_error(|| format!("transaction with id {id} not found"))?;
-
-        Ok(transaction.into())
+        get_transaction_by_id(self.transaction_id.0, cx).await
     }
 }
 

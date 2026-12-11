@@ -47,7 +47,7 @@ const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 pub(super) async fn follow_finalized<T: Transport>(
     rpc: &NodeRpc<T>,
     recovery_timeout: Duration,
-    finalized: &watch::Sender<Option<BlockRef<BlockNumber>>>,
+    finalized: &watch::Sender<Option<BlockRef>>,
 ) {
     let mut failures = 0;
     while !finalized.is_closed() {
@@ -73,7 +73,7 @@ pub(super) async fn follow_finalized<T: Transport>(
 async fn follow_once<T: Transport>(
     rpc: &NodeRpc<T>,
     recovery_timeout: Duration,
-    finalized: &watch::Sender<Option<BlockRef<BlockNumber>>>,
+    finalized: &watch::Sender<Option<BlockRef>>,
 ) -> Result<bool, Error> {
     let Subscription {
         id,
@@ -153,10 +153,7 @@ async fn follow_once<T: Transport>(
 
 /// The tip of a finalized window: the last of `hashes`, at `height`. Fails if there are more hashes
 /// than heights up to `height`.
-fn finalized_window(
-    hashes: &[BlockHash],
-    height: BlockNumber,
-) -> Result<BlockRef<BlockNumber>, Error> {
+fn finalized_window(hashes: &[BlockHash], height: BlockNumber) -> Result<BlockRef, Error> {
     let hash = *hashes.last().expect("finalized hashes are not empty");
     if hashes.len() as u64 > u64::from(height) + 1 {
         return Err(Error::FinalizedHashes {
@@ -190,7 +187,7 @@ enum FollowEvent {
     Other,
 }
 
-fn publish(finalized: &watch::Sender<Option<BlockRef<BlockNumber>>>, block: BlockRef<BlockNumber>) {
+fn publish(finalized: &watch::Sender<Option<BlockRef>>, block: BlockRef) {
     debug!(hash:% = block.hash, height = block.height; "block finalized");
     gauge!(metric::FINALIZED_HEIGHT).set(block.height as f64);
     finalized.send_replace(Some(block));
@@ -492,9 +489,9 @@ mod tests {
     }
 
     async fn latest(
-        finalized: &mut watch::Receiver<Option<BlockRef<BlockNumber>>>,
+        finalized: &mut watch::Receiver<Option<BlockRef>>,
         height: BlockNumber,
-    ) -> BlockRef<BlockNumber> {
+    ) -> BlockRef {
         let finalized = tokio::time::timeout(
             Duration::from_secs(60),
             finalized.wait_for(|finalized| {

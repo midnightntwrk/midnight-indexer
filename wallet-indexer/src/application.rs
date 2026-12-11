@@ -32,7 +32,12 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{select, signal::unix::Signal, sync::Semaphore, time::sleep};
+use tokio::{
+    select,
+    signal::unix::Signal,
+    sync::{Semaphore, oneshot},
+    time::sleep,
+};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -63,29 +68,23 @@ pub async fn run(
         concurrency_limit,
     } = config;
 
-    // Shared counter for the maximum transaction ID observed in BlockIndexed events. This allows
-    // the Wallet Indexer to not unnecessarily query the database when it is already up-to-date. The
-    // initial value is set to the maximum in case initial events are missed during startup.
-    let max_transaction_id = Arc::new(AtomicU64::new(u64::MAX));
+    // The identifier after the last regular transaction, raised by BlockIndexed events and from
+    // storage: wallets scanned up to it are caught up, so the database is not queried for them.
+    let next_transaction = Arc::new(AtomicU64::default());
 
+    let (subscribed_sender, subscribed) = oneshot::channel();
     let mut block_indexed_task = task::spawn({
         let subscriber = subscriber.clone();
-        let max_transaction_id = max_transaction_id.clone();
+        let next_transaction = next_transaction.clone();
 
         async move {
             let block_indexed_stream = subscriber.subscribe::<BlockIndexed>().await;
+            let _ = subscribed_sender.send(());
 
             block_indexed_stream
                 .try_for_each(|block_indexed| {
                     if let Some(id) = block_indexed.max_transaction_id {
-                        let max_id = max_transaction_id.load(Ordering::Acquire);
-
-                        // Above we initially set max_transaction_id to u64::MAX so
-                        // index_wallets_task will always index on startup. This initial value needs
-                        // to be replaced unconditionally with the first received value.
-                        if max_id == u64::MAX || max_id < id {
-                            max_transaction_id.store(id, Ordering::Release);
-                        }
+                        next_transaction.fetch_max(id.after().into(), Ordering::AcqRel);
                     }
 
                     ok(())
@@ -99,6 +98,16 @@ pub async fn run(
         }
     });
 
+    // Read from storage only once subscribed, so that no BlockIndexed event is missed in between.
+    if subscribed.await.is_ok() {
+        let id = storage
+            .next_regular_transaction_id()
+            .await
+            .inspect_err(|_| block_indexed_task.abort())
+            .context("get next regular transaction ID")?;
+        next_transaction.fetch_max(id.into(), Ordering::AcqRel);
+    }
+
     let mut index_wallets_task = {
         task::spawn(async move {
             // As wallet IDs are cycled (see comment of `active_wallet_ids`), we prevent concurrent
@@ -111,7 +120,7 @@ pub async fn run(
                 .map(|result| result.context("get next active wallet ID"))
                 .try_for_each_concurrent(Some(concurrency_limit.get()), |wallet_id| {
                     let worker_by_wallet_id = worker_by_wallet_id.clone();
-                    let max_transaction_id = max_transaction_id.clone();
+                    let next_transaction = next_transaction.clone();
                     let mut publisher = publisher.clone();
                     let storage = storage.clone();
 
@@ -126,7 +135,7 @@ pub async fn run(
                             index_wallet(
                                 wallet_id,
                                 transaction_batch_size,
-                                max_transaction_id,
+                                next_transaction,
                                 &mut publisher,
                                 &storage,
                             )
@@ -213,7 +222,7 @@ fn active_wallet_ids(
 pub(crate) async fn index_wallet(
     wallet_id: Uuid,
     transaction_batch_size: NonZeroUsize,
-    max_transaction_id: Arc<AtomicU64>,
+    next_transaction: Arc<AtomicU64>,
     publisher: &mut impl Publisher,
     storage: &impl Storage,
 ) -> anyhow::Result<()> {
@@ -222,23 +231,20 @@ pub(crate) async fn index_wallet(
         .await
         .with_context(|| format!("get wallet for wallet ID {wallet_id}"))?;
 
-    if wallet.first_indexed_transaction_id > wallet.wanted_start_index {
-        // Scan the backward gap in descending order so that first_indexed_transaction_id
-        // can be moved down continuously without re-processing transactions.
+    let wanted_start = wallet.start();
+
+    if let Some(first_indexed) = wallet.first_indexed
+        && first_indexed > wanted_start
+    {
+        // Scan the backward gap in descending order so that first_indexed can be moved down
+        // continuously without re-processing transactions.
         let transactions = storage
-            .get_transactions_in_range(
-                wallet.wanted_start_index,
-                wallet.first_indexed_transaction_id,
-                transaction_batch_size,
-            )
+            .get_transactions_in_range(wanted_start, first_indexed, transaction_batch_size)
             .await
             .context("get backward transactions")?;
 
-        // The query returns results in descending order; .last() is the minimum ID.
-        let first_indexed_transaction_id = transactions
-            .last()
-            .map(|t| t.id)
-            .unwrap_or(wallet.wanted_start_index);
+        // The query returns results in descending order; .last() is the minimum.
+        let first_indexed = transactions.last().map_or(wanted_start, |t| t.id);
 
         let relevant_transactions = transactions
             .into_iter()
@@ -254,11 +260,7 @@ pub(crate) async fn index_wallet(
             .collect::<Result<Vec<_>, _>>()?;
 
         storage
-            .save_backward_relevant_transactions(
-                wallet_id,
-                &relevant_transactions,
-                first_indexed_transaction_id,
-            )
+            .save_backward_relevant_transactions(wallet_id, &relevant_transactions, first_indexed)
             .await
             .with_context(|| {
                 format!("save backward relevant transactions for wallet ID {wallet_id}")
@@ -275,7 +277,7 @@ pub(crate) async fn index_wallet(
 
         debug!(
             wallet_id:%,
-            first_indexed_transaction_id,
+            first_indexed:?,
             relevant_transactions_len = relevant_transactions.len();
             "wallet backward indexed"
         );
@@ -283,17 +285,15 @@ pub(crate) async fn index_wallet(
         return Ok(());
     }
 
-    // Forward scan: only continue if possibly needed.
-    if wallet.last_indexed_transaction_id < max_transaction_id.load(Ordering::Acquire) {
-        let from = wallet.last_indexed_transaction_id + 1;
+    // Forward scan, only if a regular transaction may exist from where it continues.
+    let from = wallet.scan_from();
+    if u64::from(from) < next_transaction.load(Ordering::Acquire) {
         let transactions = storage
             .get_transactions(from, transaction_batch_size)
             .await
             .context("get transactions")?;
 
-        let last_indexed_transaction_id = if let Some(transaction) = transactions.last() {
-            transaction.id
-        } else {
+        let Some(last_indexed) = transactions.last().map(|t| t.id) else {
             return Ok(());
         };
 
@@ -314,7 +314,8 @@ pub(crate) async fn index_wallet(
             .save_relevant_transactions(
                 &wallet.viewing_key,
                 &relevant_transactions,
-                last_indexed_transaction_id,
+                from,
+                last_indexed,
             )
             .await
             .with_context(|| format!("save relevant transactions for wallet ID {wallet_id}"))?;
@@ -330,7 +331,7 @@ pub(crate) async fn index_wallet(
 
         debug!(
             wallet_id:%,
-            last_indexed_transaction_id,
+            last_indexed:?,
             relevant_transactions_len = relevant_transactions.len();
             "wallet indexed"
         );

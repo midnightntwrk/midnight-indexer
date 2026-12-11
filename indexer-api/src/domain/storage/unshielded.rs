@@ -18,7 +18,7 @@ use crate::domain::{
         transaction::TransactionStorage,
     },
 };
-use indexer_common::domain::UnshieldedAddress;
+use indexer_common::domain::{UnshieldedAddress, id::Transaction as TransactionId};
 use sqlx::Error;
 
 #[trait_variant::make(Send)]
@@ -35,13 +35,13 @@ where
     /// Get unshielded UTXOs created by a specific transaction, ordered by output index.
     async fn get_unshielded_utxos_created_by_transaction(
         &self,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, sqlx::Error>;
 
     /// Get unshielded UTXOs spent by a specific transaction, ordered by output index.
     async fn get_unshielded_utxos_spent_by_transaction(
         &self,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, sqlx::Error>;
 
     /// Get unshielded UTXOs created in a specific transaction for a specific address, ordered by
@@ -49,7 +49,7 @@ where
     async fn get_unshielded_utxos_by_address_created_by_transaction(
         &self,
         address: UnshieldedAddress,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, sqlx::Error>;
 
     /// Get unshielded UTXOs spent in a specific transaction for a specific address, ordered by
@@ -57,7 +57,7 @@ where
     async fn get_unshielded_utxos_by_address_spent_by_transaction(
         &self,
         address: UnshieldedAddress,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, sqlx::Error>;
 }
 
@@ -72,14 +72,14 @@ impl UnshieldedUtxoStorage for NoopStorage {
 
     async fn get_unshielded_utxos_created_by_transaction(
         &self,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, Error> {
         unimplemented!()
     }
 
     async fn get_unshielded_utxos_spent_by_transaction(
         &self,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, Error> {
         unimplemented!()
     }
@@ -87,7 +87,7 @@ impl UnshieldedUtxoStorage for NoopStorage {
     async fn get_unshielded_utxos_by_address_created_by_transaction(
         &self,
         address: UnshieldedAddress,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, Error> {
         unimplemented!()
     }
@@ -95,7 +95,7 @@ impl UnshieldedUtxoStorage for NoopStorage {
     async fn get_unshielded_utxos_by_address_spent_by_transaction(
         &self,
         address: UnshieldedAddress,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, Error> {
         unimplemented!()
     }

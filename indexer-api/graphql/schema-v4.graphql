@@ -392,7 +392,9 @@ Options for the connect mutation.
 """
 input ConnectOptions {
 	"""
-	Transaction index to start searching for relevant transactions (inclusive).
+	Zswap index to start searching for relevant transactions from (inclusive): the search
+	starts at the transaction holding that commitment, or at the next transaction indexed if
+	that commitment is not indexed yet.
 	"""
 	startIndex: Int
 }
@@ -824,7 +826,7 @@ type DustGenerationDtimeUpdateItem @beta {
 	"""
 	newDtime: Int!
 	"""
-	The originating transaction ID (indexer-internal BIGSERIAL).
+	The originating transaction ID, which follows the chain's transaction order.
 	"""
 	transactionId: Int!
 	"""
@@ -933,7 +935,7 @@ type DustGenerationsItem @beta {
 	"""
 	ctime: Int!
 	"""
-	The originating transaction ID (indexer-internal BIGSERIAL).
+	The originating transaction ID, which follows the chain's transaction order.
 	"""
 	transactionId: Int!
 	"""
@@ -1012,7 +1014,7 @@ type DustNullifierTransaction {
 	"""
 	commitmentLeBytes: HexEncoded! @beta
 	"""
-	The transaction ID (indexer-internal BIGSERIAL, use as resumption cursor).
+	The transaction ID, which follows the chain's transaction order.
 	"""
 	transactionId: Int!
 	"""
@@ -1734,7 +1736,7 @@ A transaction containing a shielded (zswap) nullifier match with block context.
 """
 type ShieldedNullifierTransaction {
 	"""
-	The transaction ID (indexer-internal BIGSERIAL, use as resumption cursor).
+	The transaction ID, which follows the chain's transaction order.
 	"""
 	transactionId: Int!
 	"""
@@ -1869,31 +1871,33 @@ type ShieldedTransactionsProgress {
 	"""
 	highestEndIndex: Int! @deprecated(reason: "Use highestZswapEndIndex instead")
 	"""
-	The highest highest end index into the zswap state for all transactions checked for
-	relevance. Initially less than and eventually (when some wallet has been fully indexed)
-	equal to `highest_end_index`. A value of zero (very unlikely) means that no wallet
-	has subscribed before and indexing for the subscribing wallet has not yet started.
+	The end index into the zswap state of the last transaction before where the scan of the
+	subscribing wallet continues: after the last transaction checked for relevance, else from
+	where the wallet asked to start. Equal to `highestZswapEndIndex` once the scan has caught
+	up; after a reconnect with an earlier start, the transactions before the previous start may
+	still be checked. A value of zero means that no commitment precedes that point.
 	"""
 	highestCheckedZswapEndIndex: Int!
 	"""
-	The highest highest end index into the zswap state for all transactions checked for
-	relevance. Initially less than and eventually (when some wallet has been fully indexed)
-	equal to `highest_end_index`. A value of zero (very unlikely) means that no wallet
-	has subscribed before and indexing for the subscribing wallet has not yet started.
+	The end index into the zswap state of the last transaction before where the scan of the
+	subscribing wallet continues: after the last transaction checked for relevance, else from
+	where the wallet asked to start. Equal to `highestZswapEndIndex` once the scan has caught
+	up; after a reconnect with an earlier start, the transactions before the previous start may
+	still be checked. A value of zero means that no commitment precedes that point.
 	"""
 	highestCheckedEndIndex: Int! @deprecated(reason: "Use highestCheckedZswapEndIndex instead")
 	"""
-	The highest highest end index into the zswap state for all relevant transactions for the
-	subscribing wallet. Usually less than `highest_checked_end_index` unless the latest
-	checked transaction is relevant for the subscribing wallet. A value of zero means that
-	no relevant transactions have been indexed for the subscribing wallet.
+	The highest end index into the zswap state of the relevant transactions for the subscribing
+	wallet. Usually less than `highestCheckedZswapEndIndex` unless the latest checked
+	transaction is relevant for the subscribing wallet. A value of zero means that no relevant
+	transactions have been indexed for the subscribing wallet.
 	"""
 	highestRelevantZswapEndIndex: Int!
 	"""
-	The highest highest end index into the zswap state for all relevant transactions for the
-	subscribing wallet. Usually less than `highest_checked_end_index` unless the latest
-	checked transaction is relevant for the subscribing wallet. A value of zero means that
-	no relevant transactions have been indexed for the subscribing wallet.
+	The highest end index into the zswap state of the relevant transactions for the subscribing
+	wallet. Usually less than `highestCheckedZswapEndIndex` unless the latest checked
+	transaction is relevant for the subscribing wallet. A value of zero means that no relevant
+	transactions have been indexed for the subscribing wallet.
 	"""
 	highestRelevantEndIndex: Int! @deprecated(reason: "Use highestRelevantZswapEndIndex instead")
 	"""
@@ -2037,13 +2041,13 @@ type Subscription {
 	"""
 	contractEvents(filter: ContractEventFilter!, id: Int): ContractEvent! @beta
 	"""
-	Subscribe to a dust address's generations as a consistent snapshot at `block_hash`. The
+	Subscribe to a dust address's generations as a consistent snapshot at `blockHash`. The
 	wallet's owned generation entries, interleaved with collapsed Merkle tree updates for the
 	non-owned gaps, are served at that block's state (deterministic, independent of the tip).
-	The dtime updates for the wallet's own generations in `(dtime_cutoff_height, block_hash]`
+	The dtime updates for the wallet's own generations in `(dtimeCutoffHeight, blockHash]`
 	are issued first, as a clean delta for the generations set rather than the tree (pass `0`
 	to replay all). The subscription completes once emitted; re-subscribe at a newer
-	`block_hash` to advance.
+	`blockHash` to advance.
 	"""
 	dustGenerations(dustAddress: DustAddress!, blockHash: HexEncoded!, dtimeCutoffHeight: Int!): DustGenerationsEvent! @beta
 	"""

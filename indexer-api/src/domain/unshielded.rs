@@ -12,7 +12,7 @@
 // limitations under the License.
 
 use indexer_common::{
-    domain::{IntentHash, Nonce, TokenType, UnshieldedAddress},
+    domain::{IntentHash, Nonce, TokenType, UnshieldedAddress, id::Transaction as TransactionId},
     infra::sqlx::{SqlxOption, U128BeBytes},
 };
 use sqlx::FromRow;
@@ -21,12 +21,10 @@ use sqlx::FromRow;
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct UnshieldedUtxo {
     /// Database ID of the transaction that created this UTXO.
-    #[sqlx(try_from = "i64")]
-    pub creating_transaction_id: u64,
+    pub creating_transaction_id: TransactionId,
 
     /// Database ID of the transaction that spent this UTXO, if any.
-    #[sqlx(try_from = "SqlxOption<i64>")]
-    pub spending_transaction_id: Option<u64>,
+    pub spending_transaction_id: Option<TransactionId>,
 
     /// The unshielded address that owns this UTXO.
     pub owner: UnshieldedAddress,

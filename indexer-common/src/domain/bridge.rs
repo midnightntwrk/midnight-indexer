@@ -26,9 +26,8 @@ pub type MidnightTxHash = ByteArray<32>;
 pub const BRIDGE_RECIPIENT_MAX_BYTES: usize = 32;
 
 /// Recipient address parsed from Cardano bridge metadata, bounded to 32 bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[sqlx(transparent)]
-pub struct BridgeRecipient(ByteVec);
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeRecipient(pub(crate) ByteVec);
 
 impl BridgeRecipient {
     pub fn new(bytes: Vec<u8>) -> Result<Self, BridgeRecipientError> {
@@ -43,6 +42,20 @@ impl BridgeRecipient {
 
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_ref()
+    }
+}
+
+impl From<BridgeRecipient> for ByteVec {
+    fn from(recipient: BridgeRecipient) -> Self {
+        recipient.0
+    }
+}
+
+impl TryFrom<ByteVec> for BridgeRecipient {
+    type Error = BridgeRecipientError;
+
+    fn try_from(bytes: ByteVec) -> Result<Self, Self::Error> {
+        Self::new(bytes.0)
     }
 }
 

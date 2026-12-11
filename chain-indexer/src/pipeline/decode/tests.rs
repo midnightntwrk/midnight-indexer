@@ -36,7 +36,7 @@ use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use indexer_common::domain::{
     BlockHash, BlockNumber, ByteArray, ByteVec, ContractAttributes, LedgerVersion, ProtocolVersion,
 };
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::{Compact, Decode, Encode};
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::{
@@ -74,6 +74,22 @@ fn decode_round_trip() {
         for (field, expected) in made.as_object().expect("made fields") {
             assert_eq!(decoded[field], *expected, "{name}: {field}");
         }
+    }
+}
+
+/// The event count is the length of `System.Events`, a SCALE vector, at genesis too.
+#[test]
+fn event_count_is_the_length_of_system_events() {
+    for (name, fixture) in fixtures() {
+        let events = bytes(&fixture["sourced"]["events"]);
+        let expected = Compact::<u32>::decode(&mut events.as_ref())
+            .expect("events start with their length")
+            .0;
+
+        let decoded = node::Block::try_from(sourced_of(&fixture["sourced"]))
+            .unwrap_or_else(|error| panic!("{name}: cannot decode: {error:?}"));
+
+        assert_eq!(decoded.event_count, expected, "{name}");
     }
 }
 
