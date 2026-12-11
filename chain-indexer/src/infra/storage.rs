@@ -63,12 +63,20 @@ impl domain::storage::Storage for Storage {
         &mut self,
         block: Block,
         transactions: Vec<Transaction>,
+        new_protocol_version: bool,
         system_parameters_change: Option<&SystemParametersChange>,
         contract_state_translations: &[(ContractActionId, ContractStateTranslation)],
     ) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
 
-        save_block(block, transactions, contract_state_translations, &mut tx).await?;
+        save_block(
+            block,
+            transactions,
+            new_protocol_version,
+            contract_state_translations,
+            &mut tx,
+        )
+        .await?;
 
         if let Some(change) = system_parameters_change {
             save_system_parameters_change(change, &mut tx).await?;
@@ -483,6 +491,7 @@ async fn execute_chunked<'a, T: Send>(
 async fn save_block(
     block: Block,
     transactions: Vec<Transaction>,
+    new_protocol_version: bool,
     contract_state_translations: &[(ContractActionId, ContractStateTranslation)],
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
@@ -494,6 +503,7 @@ async fn save_block(
         ledger_state_key,
     } = block;
     let timestamp = block.timestamp;
+    let protocol_version = block.protocol_version;
     let dust_registration_events = mem::take(&mut block.dust_registration_events);
     let bridge_events = mem::take(&mut block.bridge_events);
 
@@ -567,6 +577,21 @@ async fn save_block(
         .build()
         .execute(&mut **tx)
         .await?;
+
+    // A row per run of a protocol version, at its first block.
+    if new_protocol_version {
+        let query = indoc! {"
+            INSERT INTO protocol_versions (block_height, protocol_version, ledger_version)
+            VALUES ($1, $2, $3)
+        "};
+
+        sqlx::query(query)
+            .bind(block_id)
+            .bind(protocol_version.into_i64())
+            .bind(protocol_version.ledger_version().number() as i64)
+            .execute(&mut **tx)
+            .await?;
+    }
 
     save_contract_state_translations(contract_state_translations, block_id, max_rows(3), tx)
         .await?;
@@ -2639,15 +2664,23 @@ mod save_block_tests {
         ]
     }
 
-    /// Save the given blocks, continuing from the next identifiers stored in the database.
+    /// Save the given blocks, continuing from the next identifiers and the protocol version stored in the
+    /// database, as the chain-indexer does.
     async fn save(storage: &mut super::Storage, blocks: &[(Block, Vec<Transaction>)]) {
         let mut next = storage.get_next_ids().await.expect("get next identifiers");
+        let mut parent_protocol_version = storage
+            .get_highest_block()
+            .await
+            .expect("get highest block")
+            .map(|(_, protocol_version, _)| protocol_version);
         for (block, transactions) in blocks {
+            let new_protocol_version = parent_protocol_version != Some(block.protocol_version);
+            parent_protocol_version = Some(block.protocol_version);
             let (block, transactions) =
                 id::assign(next, block.clone(), transactions.clone(), vec![0].into());
             next = block.next;
             storage
-                .save_block(block, transactions, None, &[])
+                .save_block(block, transactions, new_protocol_version, None, &[])
                 .await
                 .expect("save block");
         }
@@ -3089,5 +3122,64 @@ mod save_block_tests {
             .await
             .expect("get dtimes");
         assert_eq!(dtimes, [Some(20)]);
+    }
+
+    /// Save blocks of the given protocol versions from genesis, and return the stored history,
+    /// checking it is the same however the indexing is restarted on the way.
+    async fn protocol_versions(versions: &[ProtocolVersion]) -> Vec<(i64, i64, i64)> {
+        let chain = versions
+            .iter()
+            .enumerate()
+            .map(|(height, version)| {
+                let block = Block {
+                    protocol_version: *version,
+                    ..block(height as BlockNumber, 0, &[])
+                };
+                (block, vec![])
+            })
+            .collect::<Vec<_>>();
+        let mut histories = vec![];
+        for restart_at in 0..=chain.len() {
+            let (_dir, pool, mut storage) = storage().await;
+            save(&mut storage, &chain[..restart_at]).await;
+            let mut restarted = super::Storage::new(pool.clone());
+            save(&mut restarted, &chain[restart_at..]).await;
+            histories.push(
+                sqlx::query_as::<_, (i64, i64, i64)>(
+                    "SELECT block_height, protocol_version, ledger_version FROM protocol_versions",
+                )
+                .fetch_all(&*pool)
+                .await
+                .expect("get protocol versions"),
+            );
+        }
+        let history = histories.pop().expect("a history");
+        assert!(
+            histories.iter().all(|other| *other == history),
+            "restarts change the history: {histories:?}"
+        );
+        history
+    }
+
+    /// Genesis and every block whose protocol version differs from its parent's start a run.
+    #[tokio::test]
+    async fn protocol_versions_record_each_run() {
+        let v1 = ProtocolVersion::V1_0(1_000_000);
+        let v2 = ProtocolVersion::V2_0(2_000_000);
+        assert_eq!(
+            protocol_versions(&[v1, v1, v2, v2]).await,
+            [(0, 1_000_000, 8), (2, 2_000_000, 9)]
+        );
+    }
+
+    /// A return to an earlier protocol version starts a new run.
+    #[tokio::test]
+    async fn protocol_versions_record_a_return_to_an_earlier_version() {
+        let v2 = ProtocolVersion::V2_0(2_000_000);
+        let v3 = ProtocolVersion::V3_0(3_000_000);
+        assert_eq!(
+            protocol_versions(&[v2, v3, v3, v2]).await,
+            [(0, 2_000_000, 9), (1, 3_000_000, 10), (3, 2_000_000, 9)]
+        );
     }
 }

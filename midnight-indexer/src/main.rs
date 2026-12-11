@@ -191,6 +191,12 @@ fn run() -> anyhow::Result<()> {
                 .await
                 .context("run Sqlite migrations")?;
         }
+        // Before any component starts, so none indexes into or serves a database of another network.
+        chain_app::check_network(
+            &chain_storage::Storage::new(pool.clone()),
+            application_config.network_id.clone(),
+        )
+        .await?;
 
         // The API reads through a query_only pool of its own, so its queries can neither write
         // nor hold the connections the indexers' writes need.

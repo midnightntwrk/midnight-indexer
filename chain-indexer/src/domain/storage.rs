@@ -33,11 +33,13 @@ where
     Self: Clone + Send + Sync + Journal + 'static,
 {
     /// Save the given block and its transactions with their identifiers, and its parameters,
-    /// atomically.
+    /// atomically. `new_protocol_version` says whether the block starts a run of a protocol
+    /// version: whether it is genesis or its protocol version differs from its parent's.
     async fn save_block(
         &mut self,
         block: Block,
         transactions: Vec<Transaction>,
+        new_protocol_version: bool,
         system_parameters_change: Option<&SystemParametersChange>,
         contract_state_translations: &[(ContractActionId, ContractStateTranslation)],
     ) -> Result<(), sqlx::Error>;

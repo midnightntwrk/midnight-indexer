@@ -24,6 +24,7 @@ pub mod ledger_events;
 pub mod legacy_id;
 pub mod merkle_tree_collapsed_update;
 pub mod mutation;
+pub mod network;
 pub mod query;
 pub mod session_id;
 pub mod spo;
@@ -728,6 +729,73 @@ mod tests {
         captured.iter().for_each(|doc| {
             assert!(!doc.contains(MARKER), "secret in telemetry: {doc}");
         });
+    }
+
+    /// `network` serves the configured id and the stored protocol version history in height
+    /// order, across ledger versions and with a return to an earlier version.
+    #[tokio::test]
+    async fn network_serves_id_and_protocol_versions() {
+        use crate::infra::storage::Storage;
+        use indexer_common::infra::{
+            migrations,
+            pool::sqlite::{self, SqlitePool},
+        };
+        use indoc::indoc;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let url = dir.path().join("indexer.sqlite").display().to_string();
+        let pool = SqlitePool::new(sqlite::Config::with_url(url))
+            .await
+            .expect("create pool");
+        migrations::sqlite::run(&pool)
+            .await
+            .expect("run migrations");
+        sqlx::query(indoc! {"
+            WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 4)
+            INSERT INTO blocks (
+                id, hash, height, protocol_version, parent_hash, timestamp,
+                zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+                transaction_total, contract_action_total, block_event_total, ledger_event_total
+            )
+            SELECT i, randomblob(32), i, 0, zeroblob(32), 0, X'00', X'00', X'00', 0, 0, 0, 0
+            FROM n
+        "})
+        .execute(&*pool)
+        .await
+        .expect("insert blocks");
+        sqlx::query(indoc! {"
+            INSERT INTO protocol_versions (block_height, protocol_version, ledger_version)
+            VALUES (3, 2000000, 9), (0, 1000000, 8), (4, 3000000, 10), (1, 2000000, 9)
+        "})
+        .execute(&*pool)
+        .await
+        .expect("insert protocol versions");
+
+        let schema = schema_builder::<Storage, NoopStorage, NoopSubscriber>()
+            .data(Storage::new(pool))
+            .data(NetworkId::try_from("preview").expect("network ID is valid"))
+            .finish();
+        let response = schema
+            .execute(
+                "{ network { id protocolVersions { protocolVersion ledgerVersion blockHeight } } }",
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().expect("JSON data"),
+            json!({
+                "network": {
+                    "id": "preview",
+                    "protocolVersions": [
+                        { "protocolVersion": 1000000, "ledgerVersion": 8, "blockHeight": 0 },
+                        { "protocolVersion": 2000000, "ledgerVersion": 9, "blockHeight": 1 },
+                        { "protocolVersion": 2000000, "ledgerVersion": 9, "blockHeight": 3 },
+                        { "protocolVersion": 3000000, "ledgerVersion": 10, "blockHeight": 4 },
+                    ],
+                },
+            })
+        );
     }
 
     #[tokio::test]
