@@ -127,7 +127,7 @@ impl domain::storage::Storage for Storage {
     #[trace]
     async fn get_next_keys(&self) -> Result<Next, sqlx::Error> {
         let query = indoc! {"
-            SELECT transaction_end, contract_action_end, block_event_end, ledger_event_end
+            SELECT transaction_total, contract_action_total, block_event_total, ledger_event_total
             FROM blocks
             ORDER BY height DESC
             LIMIT 1
@@ -552,10 +552,10 @@ async fn save_block(
             dust_generation_end_index,
             dust_commitment_merkle_tree_root,
             dust_generation_merkle_tree_root,
-            transaction_end,
-            contract_action_end,
-            block_event_end,
-            ledger_event_end
+            transaction_total,
+            contract_action_total,
+            block_event_total,
+            ledger_event_total
         )
     "};
 
@@ -2115,10 +2115,10 @@ mod contract_state_translation_tests {
                 zswap_merkle_tree_root,
                 ledger_parameters,
                 ledger_state_key,
-                transaction_end,
-                contract_action_end,
-                block_event_end,
-                ledger_event_end
+                transaction_total,
+                contract_action_total,
+                block_event_total,
+                ledger_event_total
             )
             VALUES ($1, $2, 1000000, $3, 0, X'00', X'00', X'00', 0, 0, 0, 0)
             RETURNING id
@@ -2400,7 +2400,7 @@ mod spent_unshielded_utxos_tests {
             INSERT INTO blocks (
                 id, hash, height, protocol_version, parent_hash, timestamp,
                 zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
-                transaction_end, contract_action_end, block_event_end, ledger_event_end
+                transaction_total, contract_action_total, block_event_total, ledger_event_total
             )
             VALUES (0, zeroblob(32), 0, 1000000, zeroblob(32), 0, X'00', X'00', X'00', 2, 0, 0, 0);
 
@@ -2673,9 +2673,9 @@ mod key_tests {
     /// Every key, index and end, in key order.
     async fn dump(pool: &SqlitePool) -> Vec<Vec<(i64, i64, i64)>> {
         let queries = [
-            "SELECT id, height, transaction_end FROM blocks ORDER BY id",
-            "SELECT id, contract_action_end, block_event_end FROM blocks ORDER BY id",
-            "SELECT id, ledger_event_end, 0 FROM blocks ORDER BY id",
+            "SELECT id, height, transaction_total FROM blocks ORDER BY id",
+            "SELECT id, contract_action_total, block_event_total FROM blocks ORDER BY id",
+            "SELECT id, ledger_event_total, 0 FROM blocks ORDER BY id",
             "SELECT id, block_id, transaction_index FROM transactions ORDER BY id",
             "SELECT id, transaction_id, 0 FROM contract_actions ORDER BY id",
             "SELECT id, transaction_id, event_index FROM ledger_events ORDER BY id",

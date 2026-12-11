@@ -732,7 +732,7 @@ mod tests {
             INSERT INTO blocks (
                 id, hash, height, protocol_version, parent_hash, timestamp,
                 zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
-                transaction_end, contract_action_end, block_event_end, ledger_event_end
+                transaction_total, contract_action_total, block_event_total, ledger_event_total
             )
             VALUES
                 (1, X'0000000000000000000000000000000000000000000000000000000000000001', 1, 2001000, X'0000000000000000000000000000000000000000000000000000000000000000', 0, X'00', X'00', X'00', 3, 0, 0, 0),

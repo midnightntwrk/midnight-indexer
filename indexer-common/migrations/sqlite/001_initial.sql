@@ -12,11 +12,12 @@ CREATE TABLE blocks (
   zswap_merkle_tree_root BLOB NOT NULL,
   ledger_parameters BLOB NOT NULL,
   ledger_state_key BLOB NOT NULL,
-  -- Per kind, the number of items the chain emitted through this block: the next block's first key.
-  transaction_end INTEGER NOT NULL,
-  contract_action_end INTEGER NOT NULL,
-  block_event_end INTEGER NOT NULL,
-  ledger_event_end INTEGER NOT NULL,
+  -- Per kind, the running total of items the chain emitted through this block, stored or not: the
+  -- next block's first key. A period's count is the difference of two blocks' totals.
+  transaction_total INTEGER NOT NULL,
+  contract_action_total INTEGER NOT NULL,
+  block_event_total INTEGER NOT NULL,
+  ledger_event_total INTEGER NOT NULL,
   -- A block's key is its height.
   CHECK (id = height)
 );

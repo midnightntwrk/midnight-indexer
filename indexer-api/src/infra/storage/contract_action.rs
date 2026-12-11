@@ -692,10 +692,10 @@ mod tests {
                 zswap_merkle_tree_root,
                 ledger_parameters,
                 ledger_state_key,
-                transaction_end,
-                contract_action_end,
-                block_event_end,
-                ledger_event_end
+                transaction_total,
+                contract_action_total,
+                block_event_total,
+                ledger_event_total
             )
             VALUES ($2, $1, $2, $3, $4, 0, X'00', X'00', X'00', 0, 0, 0, 0)
             RETURNING id
