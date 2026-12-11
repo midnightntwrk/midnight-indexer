@@ -584,9 +584,13 @@ mod tests {
         let query = indoc! {"
             INSERT INTO blocks (
                 id, hash, height, protocol_version, parent_hash, author,
-                timestamp, zswap_merkle_tree_root, ledger_parameters, ledger_state_key
+                timestamp, zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+                transaction_end, contract_action_end, block_event_end, ledger_event_end
             )
-            VALUES (1, zeroblob(32), 0, 1000000, zeroblob(32), NULL, 0, X'00', X'00', X'00')
+            VALUES (
+                1, zeroblob(32), 0, 1000000, zeroblob(32), NULL, 0, X'00', X'00', X'00',
+                0, 0, 0, 0
+            )
         "};
         sqlx::query(query).execute(&**pool).await?;
 
@@ -616,8 +620,10 @@ mod tests {
         zswap_end_index: i64,
     ) -> Result<(), sqlx::Error> {
         let query = indoc! {"
-            INSERT INTO transactions (id, block_id, variant, hash, protocol_version, raw)
-            VALUES ($1, 1, 'Regular', zeroblob(32), 1000000, X'00')
+            INSERT INTO transactions (
+                id, block_id, transaction_index, variant, hash, protocol_version, raw
+            )
+            VALUES ($1, 1, $1, 'Regular', zeroblob(32), 1000000, X'00')
         "};
         sqlx::query(query).bind(id).execute(&**pool).await?;
 

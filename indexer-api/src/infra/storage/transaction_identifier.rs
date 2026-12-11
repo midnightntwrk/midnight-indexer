@@ -35,16 +35,19 @@ async fn storage() -> anyhow::Result<Storage> {
     sqlx::raw_sql(indoc! {"
         INSERT INTO blocks (
             id, hash, height, protocol_version, parent_hash, timestamp,
-            zswap_merkle_tree_root, ledger_parameters, ledger_state_key
-        ) VALUES (1, zeroblob(32), 1, 2001000, zeroblob(32), 0, X'', X'', X'');
+            zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+            transaction_end, contract_action_end, block_event_end, ledger_event_end
+        ) VALUES (1, zeroblob(32), 1, 2001000, zeroblob(32), 0, X'', X'', X'', 0, 0, 0, 0);
 
         WITH RECURSIVE ids(id) AS (
             SELECT 1
             UNION ALL
             SELECT id + 1 FROM ids WHERE id < 10000
         )
-        INSERT INTO transactions (id, block_id, variant, hash, protocol_version, raw)
-        SELECT id, 1, 'Regular', zeroblob(32), 2001000, X'' FROM ids;
+        INSERT INTO transactions (
+            id, block_id, transaction_index, variant, hash, protocol_version, raw
+        )
+        SELECT id, 1, id, 'Regular', zeroblob(32), 2001000, X'' FROM ids;
 
         INSERT INTO regular_transactions (
             id, transaction_result, zswap_merkle_tree_root,

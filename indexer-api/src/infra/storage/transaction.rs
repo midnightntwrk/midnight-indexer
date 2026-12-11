@@ -587,6 +587,8 @@ impl Storage {
     ) -> Result<Vec<(u64, Transaction)>, sqlx::Error> {
         use sqlx::{QueryBuilder, Sqlite};
 
+        // Ordered by the transaction's index in its block, which is the order of the keys: the
+        // unique index on `(block_id, transaction_index)` serves it without a sort.
         let mut qb = QueryBuilder::<Sqlite>::new("WITH block_ids(id) AS (VALUES (");
         let mut sep = qb.separated("), (");
         for id in ids {
@@ -597,6 +599,7 @@ impl Storage {
             SELECT
                 transactions.block_id AS block_id,
                 transactions.id AS id,
+                transactions.transaction_index AS transaction_index,
                 transactions.variant,
                 transactions.hash,
                 transactions.protocol_version,
@@ -620,6 +623,7 @@ impl Storage {
             SELECT
                 transactions.block_id,
                 transactions.id,
+                transactions.transaction_index,
                 transactions.variant,
                 transactions.hash,
                 transactions.protocol_version,
@@ -639,7 +643,7 @@ impl Storage {
             INNER JOIN blocks ON blocks.id = transactions.block_id
             WHERE transactions.block_id IN (SELECT id FROM block_ids)
             AND transactions.variant = 'System'
-            ORDER BY block_id, id
+            ORDER BY block_id, transaction_index
         "});
 
         let mut transactions = qb
@@ -697,4 +701,73 @@ async fn get_identifiers_for_transaction(
         .map_ok(|(identifier,)| identifier)
         .try_collect()
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{domain::storage::transaction::TransactionStorage, infra::storage::Storage};
+    use indexer_common::infra::{
+        migrations,
+        pool::sqlite::{self, SqlitePool},
+    };
+    use indoc::indoc;
+
+    /// The transactions of several blocks come in chain order, regular and system ones
+    /// interleaved, whichever blocks are asked for first.
+    #[tokio::test]
+    async fn transactions_by_block_ids_come_in_chain_order() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let url = dir.path().join("indexer.sqlite").display().to_string();
+        let pool = SqlitePool::new(sqlite::Config::with_url(url))
+            .await
+            .expect("create pool");
+        migrations::sqlite::run(&pool)
+            .await
+            .expect("run migrations");
+
+        // Blocks 1 and 2 with transactions keyed 0 to 2 and 3 to 4; transactions 1 and 3 are
+        // system transactions, so the regular and system ones alternate.
+        sqlx::raw_sql(indoc! {"
+            INSERT INTO blocks (
+                id, hash, height, protocol_version, parent_hash, timestamp,
+                zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+                transaction_end, contract_action_end, block_event_end, ledger_event_end
+            )
+            VALUES
+                (1, X'0000000000000000000000000000000000000000000000000000000000000001', 1, 2001000, X'0000000000000000000000000000000000000000000000000000000000000000', 0, X'00', X'00', X'00', 3, 0, 0, 0),
+                (2, X'0000000000000000000000000000000000000000000000000000000000000002', 2, 2001000, X'0000000000000000000000000000000000000000000000000000000000000001', 0, X'00', X'00', X'00', 5, 0, 0, 0);
+            INSERT INTO transactions (
+                id, block_id, transaction_index, variant, hash, protocol_version, raw
+            )
+            VALUES
+                (0, 1, 0, 'Regular', X'0000000000000000000000000000000000000000000000000000000000000010', 2001000, X'00'),
+                (1, 1, 1, 'System', X'0000000000000000000000000000000000000000000000000000000000000011', 2001000, X'00'),
+                (2, 1, 2, 'Regular', X'0000000000000000000000000000000000000000000000000000000000000012', 2001000, X'00'),
+                (3, 2, 0, 'System', X'0000000000000000000000000000000000000000000000000000000000000013', 2001000, X'00'),
+                (4, 2, 1, 'Regular', X'0000000000000000000000000000000000000000000000000000000000000014', 2001000, X'00');
+            INSERT INTO regular_transactions (
+                id, transaction_result, zswap_merkle_tree_root,
+                zswap_start_index, zswap_end_index,
+                dust_commitment_start_index, dust_commitment_end_index,
+                dust_generation_start_index, dust_generation_end_index
+            )
+            VALUES
+                (0, '\"Success\"', X'00', 0, 0, 0, 0, 0, 0),
+                (2, '\"Success\"', X'00', 0, 0, 0, 0, 0, 0),
+                (4, '\"Success\"', X'00', 0, 0, 0, 0, 0, 0);
+        "})
+        .execute(&*pool)
+        .await
+        .expect("seed blocks and transactions");
+
+        let transactions = Storage::new(pool)
+            .get_transactions_by_block_ids(&[2, 1])
+            .await
+            .expect("get transactions by block ids");
+        let keys = transactions
+            .iter()
+            .map(|(block_id, transaction)| (*block_id, transaction.id()))
+            .collect::<Vec<_>>();
+        assert_eq!(keys, [(1, 0), (1, 1), (1, 2), (2, 3), (2, 4)]);
+    }
 }

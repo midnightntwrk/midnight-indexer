@@ -21,7 +21,10 @@ use crate::{
     },
     domain::{
         Block, BlockRef, DParameter, LedgerState, SystemParametersChange, TermsAndConditions,
-        Transaction, node, should_bump_first_regular_tblock, storage::Storage,
+        Transaction,
+        keys::{self, Ends},
+        node, should_bump_first_regular_tblock,
+        storage::Storage,
     },
 };
 use anyhow::{Context, bail};
@@ -153,6 +156,9 @@ where
         .await
         .context("get highest block timestamp")?
         .unwrap_or(0);
+
+    // The ends through the highest stored block: where the next block's keys start.
+    let initial_ends = storage.get_ends().await.context("get ends")?;
 
     // From here on, SIGTERM cancels the startup tasks, then ends the indexing below.
     let cancel = CancellationToken::new();
@@ -297,6 +303,7 @@ where
             let mut blocks = pin!(blocks);
             let mut caught_up = false;
             let mut parent_block_timestamp = initial_parent_block_timestamp;
+            let mut ends = initial_ends;
             let mut blocks_since_gc = 0;
             let mut blocks_since_arena_metrics = 0;
 
@@ -310,6 +317,7 @@ where
                     &highest_block_on_node,
                     &mut caught_up,
                     &mut parent_block_timestamp,
+                    &mut ends,
                     &mut storage,
                     &mut stored_system_parameters,
                     &publisher,
@@ -460,6 +468,7 @@ async fn get_and_index_block<E>(
     highest_block_on_node: &Arc<RwLock<Option<BlockRef>>>,
     caught_up: &mut bool,
     parent_block_timestamp: &mut u64,
+    ends: &mut Ends,
     storage: &mut impl Storage,
     stored_system_parameters: &mut SystemParameters,
     publisher: &impl Publisher,
@@ -483,6 +492,7 @@ where
         highest_block_on_node,
         caught_up,
         parent_block_timestamp,
+        ends,
         storage,
         stored_system_parameters,
         publisher,
@@ -518,6 +528,7 @@ async fn index_block(
     highest_block_on_node: &Arc<RwLock<Option<BlockRef>>>,
     caught_up: &mut bool,
     parent_block_timestamp: &mut u64,
+    ends: &mut Ends,
     storage: &mut impl Storage,
     stored_system_parameters: &mut SystemParameters,
     publisher: &impl Publisher,
@@ -784,10 +795,19 @@ async fn index_block(
 
     // Save the block with its related data and system parameters atomically.
     let index_storage_started = Instant::now();
-    let max_transaction_id = storage
+    let (keys, next_ends) = keys::assign(*ends, &block, &transactions);
+    // The last regular transaction's key, as wallet indexing scans up to it.
+    let max_transaction_id = keys
+        .transactions
+        .iter()
+        .rev()
+        .find(|keys| matches!(keys.transaction, Transaction::Regular(_)))
+        .map(|keys| keys.key);
+    storage
         .save_block(
             &block,
-            &transactions,
+            &keys,
+            &next_ends,
             &block.dust_registration_events,
             &ledger_state_key,
             system_parameters_change.as_ref(),
@@ -795,6 +815,7 @@ async fn index_block(
         )
         .await
         .context("save block")?;
+    *ends = next_ends;
     if let Some(metrics) = metrics {
         metrics.record_index_storage(index_storage_started.elapsed());
     }
@@ -984,7 +1005,9 @@ mod tests {
         domain::{
             Block, BlockRef, ContractStateTranslation, DParameter, DustRegistrationEvent,
             LatestContractAction, LedgerState, SystemParametersChange, TermsAndConditions,
-            Transaction, node, storage::Storage,
+            keys::{self, BlockKeys, Ends},
+            node,
+            storage::Storage,
         },
     };
     use futures::stream;
@@ -1150,8 +1173,17 @@ mod tests {
                 d_parameter,
                 terms_and_conditions,
             };
+            let (keys, ends) = keys::assign(Ends::default(), &block, &[]);
             storage
-                .save_block(&block, &[], &[], &Default::default(), Some(&change), &[])
+                .save_block(
+                    &block,
+                    &keys,
+                    &ends,
+                    &[],
+                    &Default::default(),
+                    Some(&change),
+                    &[],
+                )
                 .await?;
         }
 
@@ -1228,8 +1260,17 @@ mod tests {
                 None,
                 &stored,
             );
+            let (keys, ends) = keys::assign(Ends::default(), &block, &[]);
             storage
-                .save_block(&block, &[], &[], &Default::default(), change.as_ref(), &[])
+                .save_block(
+                    &block,
+                    &keys,
+                    &ends,
+                    &[],
+                    &Default::default(),
+                    change.as_ref(),
+                    &[],
+                )
                 .await?;
             if let Some(change) = change {
                 stored.apply(change);
@@ -1427,6 +1468,7 @@ mod tests {
                 &Arc::new(RwLock::new(None)),
                 &mut false,
                 &mut 0,
+                &mut Ends::default(),
                 storage,
                 &mut SystemParameters {
                     d_parameter: None,
@@ -1545,6 +1587,7 @@ mod tests {
                 &Arc::new(RwLock::new(None)),
                 &mut false,
                 &mut 0,
+                &mut Ends::default(),
                 storage,
                 stored_system_parameters,
                 &NoopPublisher,
@@ -1591,19 +1634,24 @@ mod tests {
         async fn save_block(
             &mut self,
             _block: &Block,
-            _transactions: &[Transaction],
+            _keys: &BlockKeys<'_>,
+            _ends: &Ends,
             _dust_registration_events: &[DustRegistrationEvent],
             _ledger_state_key: &SerializedLedgerStateKey,
             system_parameters_change: Option<&SystemParametersChange>,
             _contract_state_translations: &[(u64, ContractStateTranslation)],
-        ) -> Result<Option<u64>, sqlx::Error> {
+        ) -> Result<(), sqlx::Error> {
             if self.fail_saves {
                 return Err(sqlx::Error::PoolClosed);
             }
             self.saved_blocks += 1;
             self.saved_system_parameters_changes
                 .extend(system_parameters_change.cloned());
-            Ok(None)
+            Ok(())
+        }
+
+        async fn get_ends(&self) -> Result<Ends, sqlx::Error> {
+            Ok(Ends::default())
         }
 
         async fn get_latest_contract_actions(

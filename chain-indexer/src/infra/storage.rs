@@ -14,14 +14,15 @@
 use crate::domain::{
     self, Block, BlockRef, ContractAction, ContractStateTranslation, DParameter,
     DustRegistrationEvent, LatestContractAction, RegularTransaction, SystemParametersChange,
-    SystemTransaction, TermsAndConditions, Transaction, extrinsic::EventIndex,
+    TermsAndConditions, Transaction,
+    extrinsic::EventIndex,
+    keys::{BlockKeys, Ends, TransactionKeys},
 };
 use fastrace::trace;
-use futures::TryFutureExt;
 use indexer_common::{
     domain::{
-        BlockHash, ByteVec, ContractAttributes, ContractBalance, LedgerEvent,
-        LedgerEventAttributes, LedgerEventGrouping, ProtocolVersion, SerializedContractAddress,
+        BlockHash, ByteVec, ContractAttributes, LedgerEvent, LedgerEventAttributes,
+        LedgerEventGrouping, ProtocolVersion, SerializedContractAddress,
         SerializedContractStateKey, SerializedLedgerStateKey, SerializedZswapStateKey,
         TermsAndConditionsHash, UnshieldedUtxo, bridge::BridgeEvent,
     },
@@ -33,7 +34,7 @@ use indoc::indoc;
 use log::debug;
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, Type, query_builder::Separated, types::Json};
-use std::{num::NonZeroUsize, time::SystemTime};
+use std::{collections::HashMap, num::NonZeroUsize, time::SystemTime};
 
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
@@ -55,17 +56,19 @@ impl domain::storage::Storage for Storage {
     async fn save_block(
         &mut self,
         block: &Block,
-        transactions: &[Transaction],
+        keys: &BlockKeys<'_>,
+        ends: &Ends,
         dust_registration_events: &[DustRegistrationEvent],
         ledger_state_key: &SerializedLedgerStateKey,
         system_parameters_change: Option<&SystemParametersChange>,
         contract_state_translations: &[(u64, ContractStateTranslation)],
-    ) -> Result<Option<u64>, sqlx::Error> {
+    ) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
 
-        let max_transaction_id = save_block(
+        save_block(
             block,
-            transactions,
+            keys,
+            ends,
             dust_registration_events,
             ledger_state_key,
             contract_state_translations,
@@ -79,7 +82,32 @@ impl domain::storage::Storage for Storage {
 
         tx.commit().await?;
 
-        Ok(max_transaction_id)
+        Ok(())
+    }
+
+    #[trace]
+    async fn get_ends(&self) -> Result<Ends, sqlx::Error> {
+        let query = indoc! {"
+            SELECT transaction_end, contract_action_end, block_event_end, ledger_event_end
+            FROM blocks
+            ORDER BY height DESC
+            LIMIT 1
+        "};
+
+        let ends = sqlx::query_as::<_, (i64, i64, i64, i64)>(query)
+            .fetch_optional(&*self.pool)
+            .await?
+            .map(
+                |(transaction, contract_action, block_event, ledger_event)| Ends {
+                    transaction: transaction as u64,
+                    contract_action: contract_action as u64,
+                    block_event: block_event as u64,
+                    ledger_event: ledger_event as u64,
+                },
+            )
+            .unwrap_or_default();
+
+        Ok(ends)
     }
 
     #[trace]
@@ -398,17 +426,32 @@ impl From<&LedgerEventAttributes> for LedgerEventVariant {
     }
 }
 
+/// SQLite's limit on the values bound in one statement.
+const MAX_BINDS: usize = 32_766;
+
+/// The most rows of `binds_per_row` values each that one statement can bind.
+const fn max_rows(binds_per_row: usize) -> usize {
+    MAX_BINDS / binds_per_row
+}
+
+/// Save the block and everything in it, with the keys computed beforehand: one statement per
+/// table, chunked to the bind limit, and nothing read back. Only updates of earlier rows go per
+/// row.
 #[trace]
 async fn save_block(
     block: &Block,
-    transactions: &[Transaction],
+    keys: &BlockKeys<'_>,
+    ends: &Ends,
     dust_registration_events: &[DustRegistrationEvent],
     ledger_state_key: &SerializedLedgerStateKey,
     contract_state_translations: &[(u64, ContractStateTranslation)],
     tx: &mut SqlxTransaction,
-) -> Result<Option<u64>, sqlx::Error> {
+) -> Result<(), sqlx::Error> {
+    let block_id = keys.block as i64;
+
     let query = indoc! {"
         INSERT INTO blocks (
+            id,
             hash,
             height,
             protocol_version,
@@ -422,11 +465,15 @@ async fn save_block(
             dust_commitment_end_index,
             dust_generation_end_index,
             dust_commitment_merkle_tree_root,
-            dust_generation_merkle_tree_root
+            dust_generation_merkle_tree_root,
+            transaction_end,
+            contract_action_end,
+            block_event_end,
+            ledger_event_end
         )
     "};
 
-    let block_id = QueryBuilder::new(query)
+    QueryBuilder::new(query)
         .push_values([()], |mut q, _| {
             let Block {
                 hash,
@@ -445,7 +492,8 @@ async fn save_block(
                 ..
             } = block;
 
-            q.push_bind(hash.as_ref())
+            q.push_bind(block_id)
+                .push_bind(hash.as_ref())
                 .push_bind(*height as i64)
                 .push_bind(protocol_version.into_i64())
                 .push_bind(parent_hash.as_ref())
@@ -458,12 +506,14 @@ async fn save_block(
                 .push_bind(*dust_commitment_end_index as i64)
                 .push_bind(*dust_generation_end_index as i64)
                 .push_bind(dust_commitment_merkle_tree_root.as_ref())
-                .push_bind(dust_generation_merkle_tree_root.as_ref());
+                .push_bind(dust_generation_merkle_tree_root.as_ref())
+                .push_bind(ends.transaction as i64)
+                .push_bind(ends.contract_action as i64)
+                .push_bind(ends.block_event as i64)
+                .push_bind(ends.ledger_event as i64);
         })
-        .push(" RETURNING id")
-        .build_query_as::<(i64,)>()
-        .fetch_one(&mut **tx)
-        .map_ok(|(id,)| id)
+        .build()
+        .execute(&mut **tx)
         .await?;
 
     save_contract_state_translations(
@@ -474,72 +524,80 @@ async fn save_block(
     )
     .await?;
 
-    let max_transaction_id = save_transactions(transactions, block_id, tx).await?;
+    save_transactions(&keys.transactions, block_id, tx).await?;
 
     save_dust_registration_events(dust_registration_events, block_id, block.timestamp, tx).await?;
 
-    save_bridge_events(&block.bridge_events, block_id, tx).await?;
+    save_bridge_events(&keys.bridge_events, &keys.transactions, block_id, tx).await?;
 
-    Ok(max_transaction_id)
+    Ok(())
 }
 
+/// The block's regular transactions with their keys.
+fn regular_transactions<'a>(
+    transactions: &'a [TransactionKeys<'a>],
+) -> impl Iterator<Item = (&'a TransactionKeys<'a>, &'a RegularTransaction)> {
+    transactions
+        .iter()
+        .filter_map(|keys| match keys.transaction {
+            Transaction::Regular(transaction) => Some((keys, transaction.as_ref())),
+            Transaction::System(_) => None,
+        })
+}
+
+/// A transaction's stored ledger events, as decoded, regular or system.
+fn ledger_events_of(transaction: &Transaction) -> &[LedgerEvent] {
+    match transaction {
+        Transaction::Regular(transaction) => &transaction.ledger_events,
+        Transaction::System(transaction) => &transaction.ledger_events,
+    }
+}
+
+/// Save the block's transactions and everything they carry, table by table.
 #[trace(properties = { "block_id": "{block_id}" })]
 async fn save_transactions(
-    transactions: &[Transaction],
+    transactions: &[TransactionKeys<'_>],
     block_id: i64,
     tx: &mut SqlxTransaction,
-) -> Result<Option<u64>, sqlx::Error> {
-    let mut highest_transaction_id = None;
-
-    for transaction in transactions {
-        let query = indoc! {"
-            INSERT INTO transactions (
-                block_id,
-                variant,
-                hash,
-                protocol_version,
-                raw
-            )
-        "};
-
-        let hash = transaction.hash();
-        let transaction_id = QueryBuilder::new(query)
-            .push_values([()], |mut q, _| {
-                q.push_bind(block_id)
-                    .push_bind(transaction.variant())
-                    .push_bind(hash.as_ref())
-                    .push_bind(transaction.protocol_version().into_i64())
-                    .push_bind(transaction.raw());
-            })
-            .push(" RETURNING id")
-            .build_query_as::<(i64,)>()
-            .fetch_one(&mut **tx)
-            .map_ok(|(id,)| id)
-            .await?;
-
-        match transaction {
-            Transaction::Regular(transaction) => {
-                highest_transaction_id = Some(
-                    save_regular_transaction(transaction, transaction_id, block_id, tx).await?,
-                );
-            }
-
-            Transaction::System(transaction) => {
-                save_system_transaction(transaction, transaction_id, tx).await?
-            }
-        }
+) -> Result<(), sqlx::Error> {
+    if transactions.is_empty() {
+        return Ok(());
     }
 
-    Ok(highest_transaction_id)
-}
+    let query = indoc! {"
+        INSERT INTO transactions (
+            id,
+            block_id,
+            transaction_index,
+            variant,
+            hash,
+            protocol_version,
+            raw
+        )
+    "};
+    insert_chunked(
+        query,
+        transactions,
+        max_rows(7),
+        |mut q, keys| {
+            let hash = match keys.transaction {
+                Transaction::Regular(transaction) => &transaction.hash,
+                Transaction::System(transaction) => &transaction.hash,
+            };
+            q.push_bind(keys.key as i64)
+                .push_bind(block_id)
+                .push_bind(keys.index as i64)
+                .push_bind(keys.transaction.variant())
+                .push_bind(hash.as_ref())
+                .push_bind(keys.transaction.protocol_version().into_i64())
+                .push_bind(keys.transaction.raw());
+        },
+        tx,
+    )
+    .await?;
 
-#[trace(properties = { "block_id": "{block_id}" })]
-async fn save_regular_transaction(
-    transaction: &RegularTransaction,
-    transaction_id: i64,
-    block_id: i64,
-    tx: &mut SqlxTransaction,
-) -> Result<u64, sqlx::Error> {
+    let regular = regular_transactions(transactions).collect::<Vec<_>>();
+
     let query = indoc! {"
         INSERT INTO regular_transactions (
             id,
@@ -555,10 +613,12 @@ async fn save_regular_transaction(
             estimated_fees
         )
     "};
-
-    let transaction_id = QueryBuilder::new(query)
-        .push_values([()], |mut q, _| {
-            q.push_bind(transaction_id)
+    insert_chunked(
+        query,
+        &regular,
+        max_rows(11),
+        |mut q, (keys, transaction)| {
+            q.push_bind(keys.key as i64)
                 .push_bind(Json(&transaction.transaction_result))
                 .push_bind(&transaction.zswap_merkle_tree_root)
                 .push_bind(transaction.zswap_start_index as i64)
@@ -569,70 +629,420 @@ async fn save_regular_transaction(
                 .push_bind(transaction.dust_generation_end_index as i64)
                 .push_bind(U128BeBytes::from(transaction.paid_fees))
                 .push_bind(U128BeBytes::from(transaction.estimated_fees));
+        },
+        tx,
+    )
+    .await?;
+
+    let identifiers = regular
+        .iter()
+        .flat_map(|(keys, transaction)| {
+            transaction
+                .identifiers
+                .iter()
+                .map(|identifier| (keys.key as i64, identifier))
         })
-        .push(" RETURNING id")
-        .build_query_as::<(i64,)>()
-        .fetch_one(&mut **tx)
-        .map_ok(|(id,)| id)
-        .await?;
-
-    save_identifiers(&transaction.identifiers, transaction_id, tx).await?;
-
-    let contract_action_ids =
-        save_contract_actions(&transaction.contract_actions, transaction_id, tx).await?;
-
-    save_created_unshielded_utxos(&transaction.created_unshielded_utxos, transaction_id, tx)
-        .await?;
-    save_spent_unshielded_utxos(&transaction.spent_unshielded_utxos, transaction_id, tx).await?;
-
-    save_ledger_events(
-        &transaction.ledger_events,
-        &transaction.contract_actions,
-        &contract_action_ids,
-        transaction_id,
+        .collect::<Vec<_>>();
+    let query = indoc! {"
+        INSERT INTO transaction_identifiers (
+            transaction_id,
+            identifier
+        )
+    "};
+    insert_chunked(
+        query,
+        &identifiers,
+        max_rows(2),
+        |mut q, (transaction_id, identifier)| {
+            q.push_bind(*transaction_id).push_bind(*identifier);
+        },
         tx,
     )
     .await?;
 
-    save_dust_generation_info(
-        &transaction.ledger_events,
-        transaction.protocol_version.ledger_version().dust_epoch(),
-        transaction_id,
-        tx,
-    )
-    .await?;
+    save_contract_actions(transactions, tx).await?;
 
-    save_dust_nullifiers(&transaction.ledger_events, transaction_id, block_id, tx).await?;
+    save_unshielded_utxos(transactions, tx).await?;
 
-    save_zswap_nullifiers(&transaction.ledger_events, transaction_id, block_id, tx).await?;
+    save_ledger_events(transactions, tx).await?;
 
-    // Persist a Cardano-bridge claim when the regular transaction is a `ClaimRewards` with
-    // `ClaimKind::CardanoBridge` (populated by indexer-common's apply path).
-    if let Some(claim) = &transaction.bridge_claim {
-        save_bridge_claim(transaction_id, claim.recipient.as_ref(), claim.amount, tx).await?;
+    // Per row and in chain order: a dtime update applies to a row inserted before it.
+    for keys in transactions {
+        save_dust_generation_info(
+            ledger_events_of(keys.transaction),
+            keys.transaction
+                .protocol_version()
+                .ledger_version()
+                .dust_epoch(),
+            keys.key as i64,
+            tx,
+        )
+        .await?;
     }
 
-    Ok(transaction_id as u64)
-}
+    save_nullifiers(&regular, block_id, tx).await?;
 
-#[trace]
-async fn save_system_transaction(
-    transaction: &SystemTransaction,
-    transaction_id: i64,
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    save_created_unshielded_utxos(&transaction.created_unshielded_utxos, transaction_id, tx)
-        .await?;
-
-    save_ledger_events(&transaction.ledger_events, &[], &[], transaction_id, tx).await?;
-
-    save_dust_generation_info(
-        &transaction.ledger_events,
-        transaction.protocol_version.ledger_version().dust_epoch(),
-        transaction_id,
+    let claims = regular
+        .iter()
+        .filter_map(|(keys, transaction)| {
+            transaction
+                .bridge_claim
+                .as_ref()
+                .map(|claim| (keys.key as i64, claim))
+        })
+        .collect::<Vec<_>>();
+    let query = indoc! {"
+        INSERT INTO bridge_claims (
+            transaction_id,
+            recipient,
+            amount
+        )
+    "};
+    insert_chunked(
+        query,
+        &claims,
+        max_rows(3),
+        |mut q, (transaction_id, claim)| {
+            q.push_bind(*transaction_id)
+                .push_bind(claim.recipient.as_ref())
+                .push_bind(U128BeBytes::from(claim.amount));
+        },
         tx,
     )
-    .await
+    .await?;
+
+    Ok(())
+}
+
+/// Save the contract actions of the block's regular transactions and their balances.
+#[trace]
+async fn save_contract_actions(
+    transactions: &[TransactionKeys<'_>],
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    let contract_actions = transactions
+        .iter()
+        .flat_map(|keys| {
+            keys.contract_actions
+                .iter()
+                .map(|(key, action)| (keys.key as i64, *key as i64, *action))
+        })
+        .collect::<Vec<_>>();
+    let query = indoc! {"
+        INSERT INTO contract_actions (
+            id,
+            transaction_id,
+            variant,
+            address,
+            state_key,
+            zswap_state_key,
+            attributes
+        )
+    "};
+    insert_chunked(
+        query,
+        &contract_actions,
+        max_rows(7),
+        |mut q, (transaction_id, id, action)| {
+            q.push_bind(*id)
+                .push_bind(*transaction_id)
+                .push_bind(ContractActionVariant::from(&action.attributes))
+                .push_bind(&action.address)
+                .push_bind(action.state_key.as_ref())
+                .push_bind(action.zswap_state_key.as_ref())
+                .push_bind(Json(&action.attributes));
+        },
+        tx,
+    )
+    .await?;
+
+    let balances = contract_actions
+        .iter()
+        .flat_map(|(_, id, action)| {
+            action
+                .extracted_balances
+                .iter()
+                .map(move |balance| (*id, balance))
+        })
+        .collect::<Vec<_>>();
+    let query = indoc! {"
+        INSERT INTO contract_balances (
+            contract_action_id,
+            token_type,
+            amount
+        )
+    "};
+    insert_chunked(
+        query,
+        &balances,
+        max_rows(3),
+        |mut q, (contract_action_id, balance)| {
+            q.push_bind(*contract_action_id)
+                .push_bind(balance.token_type.as_ref())
+                .push_bind(U128BeBytes::from(balance.amount));
+        },
+        tx,
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// Save the unshielded UTXOs the block's transactions create, then mark the ones its regular
+/// transactions spend: a UTXO may be created and spent in the same block.
+#[trace]
+async fn save_unshielded_utxos(
+    transactions: &[TransactionKeys<'_>],
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    let created = transactions
+        .iter()
+        .flat_map(|keys| {
+            let utxos = match keys.transaction {
+                Transaction::Regular(transaction) => &transaction.created_unshielded_utxos,
+                Transaction::System(transaction) => &transaction.created_unshielded_utxos,
+            };
+            utxos.iter().map(|utxo| (keys.key as i64, utxo))
+        })
+        .collect::<Vec<_>>();
+
+    if !created.is_empty() {
+        debug!(utxos:? = created; "saving created unshielded UTXOs");
+    }
+
+    let query = indoc! {"
+        INSERT INTO unshielded_utxos (
+            creating_transaction_id,
+            owner,
+            token_type,
+            value,
+            intent_hash,
+            output_index,
+            ctime,
+            initial_nonce,
+            registered_for_dust_generation
+        )
+    "};
+    insert_chunked(
+        query,
+        &created,
+        max_rows(9),
+        |mut q, (transaction_id, utxo)| {
+            let UnshieldedUtxo {
+                owner,
+                token_type,
+                value,
+                intent_hash,
+                output_index,
+                ctime,
+                initial_nonce,
+                registered_for_dust_generation,
+            } = utxo;
+
+            q.push_bind(*transaction_id)
+                .push_bind(owner.as_ref())
+                .push_bind(token_type.as_ref())
+                .push_bind(U128BeBytes::from(value))
+                .push_bind(intent_hash.as_ref())
+                .push_bind(*output_index as i64)
+                .push_bind(ctime.map(|n| n as i64))
+                .push_bind(initial_nonce.as_ref())
+                .push_bind(registered_for_dust_generation);
+        },
+        tx,
+    )
+    .await?;
+
+    for (keys, transaction) in regular_transactions(transactions) {
+        save_spent_unshielded_utxos(&transaction.spent_unshielded_utxos, keys.key as i64, tx)
+            .await?;
+    }
+
+    Ok(())
+}
+
+/// Save the ledger events of the block's transactions, correlating contract events with the
+/// emitting `ContractCall` via `correlate_contract_action_ids` (ticket #1162), and the indexed
+/// fields of the contract events.
+#[trace]
+async fn save_ledger_events(
+    transactions: &[TransactionKeys<'_>],
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    let ledger_events = transactions
+        .iter()
+        .flat_map(|keys| {
+            let contract_actions = match keys.transaction {
+                Transaction::Regular(transaction) => transaction.contract_actions.as_slice(),
+                Transaction::System(_) => &[],
+            };
+            let contract_action_ids = keys
+                .contract_actions
+                .iter()
+                .map(|(key, _)| *key as i64)
+                .collect::<Vec<_>>();
+            let correlated = correlate_contract_action_ids(
+                ledger_events_of(keys.transaction),
+                contract_actions,
+                &contract_action_ids,
+            );
+
+            keys.ledger_events
+                .iter()
+                .zip(correlated)
+                .map(move |((key, event), correlated)| {
+                    let contract_action_id =
+                        correlated.or_else(|| event.contract_action_id.map(|id| id as i64));
+                    (keys.key as i64, *key as i64, *event, contract_action_id)
+                })
+        })
+        .collect::<Vec<_>>();
+
+    let query = indoc! {"
+        INSERT INTO ledger_events (
+            id,
+            transaction_id,
+            event_index,
+            variant,
+            grouping,
+            raw,
+            attributes,
+            contract_address,
+            contract_action_id
+        )
+    "};
+    insert_chunked(
+        query,
+        &ledger_events,
+        max_rows(9),
+        |mut q, (transaction_id, id, event, contract_action_id)| {
+            q.push_bind(*id)
+                .push_bind(*transaction_id)
+                .push_bind(event.index as i64)
+                .push_bind(LedgerEventVariant::from(&event.attributes))
+                .push_bind(event.grouping)
+                .push_bind(event.raw.as_ref())
+                .push_bind(Json(&event.attributes))
+                .push_bind(
+                    event
+                        .contract_address
+                        .as_ref()
+                        .map(|address| address.as_ref()),
+                )
+                .push_bind(*contract_action_id);
+        },
+        tx,
+    )
+    .await?;
+
+    let indexed_fields = ledger_events
+        .iter()
+        .filter(|(_, _, event, _)| matches!(event.grouping, LedgerEventGrouping::Contract))
+        .flat_map(|(_, id, event, _)| {
+            event
+                .indexable_contract_fields()
+                .into_iter()
+                .map(|(name, value)| (*id, name, value))
+        })
+        .collect::<Vec<_>>();
+    let query = indoc! {"
+        INSERT INTO contract_event_indexed_fields (
+            ledger_event_id,
+            field_name,
+            field_value
+        )
+    "};
+    insert_chunked(
+        query,
+        &indexed_fields,
+        max_rows(3),
+        |mut q, (ledger_event_id, name, value)| {
+            q.push_bind(*ledger_event_id)
+                .push_bind(*name)
+                .push_bind(value.as_ref());
+        },
+        tx,
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// Save the DUST and zswap nullifiers the block's regular transactions reveal.
+#[trace(properties = { "block_id": "{block_id}" })]
+async fn save_nullifiers(
+    regular: &[(&TransactionKeys<'_>, &RegularTransaction)],
+    block_id: i64,
+    tx: &mut SqlxTransaction,
+) -> Result<(), sqlx::Error> {
+    let ledger_events = || {
+        regular.iter().flat_map(|(keys, transaction)| {
+            transaction
+                .ledger_events
+                .iter()
+                .map(|event| (keys.key as i64, event))
+        })
+    };
+
+    let dust_nullifiers = ledger_events()
+        .filter_map(|(transaction_id, event)| match &event.attributes {
+            LedgerEventAttributes::DustSpendProcessed {
+                nullifier,
+                commitment,
+            } => Some((transaction_id, nullifier, commitment)),
+
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let query = indoc! {"
+        INSERT INTO dust_nullifiers (
+            nullifier,
+            commitment,
+            transaction_id,
+            block_id
+        )
+    "};
+    insert_chunked(
+        query,
+        &dust_nullifiers,
+        max_rows(4),
+        |mut q, (transaction_id, nullifier, commitment)| {
+            q.push_bind(nullifier.as_ref())
+                .push_bind(commitment.as_ref())
+                .push_bind(*transaction_id)
+                .push_bind(block_id);
+        },
+        tx,
+    )
+    .await?;
+
+    let zswap_nullifiers = ledger_events()
+        .filter_map(|(transaction_id, event)| match &event.attributes {
+            LedgerEventAttributes::ZswapInput { nullifier } => Some((transaction_id, nullifier)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let query = indoc! {"
+        INSERT INTO zswap_nullifiers (
+            transaction_id,
+            block_id,
+            nullifier
+        )
+    "};
+    insert_chunked(
+        query,
+        &zswap_nullifiers,
+        max_rows(3),
+        |mut q, (transaction_id, nullifier)| {
+            q.push_bind(*transaction_id)
+                .push_bind(block_id)
+                .push_bind(nullifier.as_ref());
+        },
+        tx,
+    )
+    .await?;
+
+    Ok(())
 }
 
 /// Insert `rows` with the `INSERT INTO <table> (<columns>)` head `query`, at most
@@ -709,118 +1119,6 @@ async fn save_contract_state_translations(
     Ok(())
 }
 
-/// Save the contract actions and their balances, returning the freshly
-/// assigned `contract_actions.id`s in insertion order so the caller can
-/// correlate contract events with the emitting `ContractCall` (ticket #1162).
-#[trace(properties = { "transaction_id": "{transaction_id}" })]
-async fn save_contract_actions(
-    contract_actions: &[ContractAction],
-    transaction_id: i64,
-    tx: &mut SqlxTransaction,
-) -> Result<Vec<i64>, sqlx::Error> {
-    if contract_actions.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let query = indoc! {"
-        INSERT INTO contract_actions (
-            transaction_id,
-            variant,
-            address,
-            state_key,
-            zswap_state_key,
-            attributes
-        )
-    "};
-
-    let contract_action_ids = QueryBuilder::new(query)
-        .push_values(contract_actions.iter(), |mut q, action| {
-            q.push_bind(transaction_id)
-                .push_bind(ContractActionVariant::from(&action.attributes))
-                .push_bind(&action.address)
-                .push_bind(action.state_key.as_ref())
-                .push_bind(action.zswap_state_key.as_ref())
-                .push_bind(Json(&action.attributes));
-        })
-        .push(" RETURNING id")
-        .build_query_as::<(i64,)>()
-        .fetch_all(&mut **tx)
-        .await?
-        .into_iter()
-        .map(|(id,)| id)
-        .collect::<Vec<_>>();
-
-    let contract_balances = contract_actions
-        .iter()
-        .zip(&contract_action_ids)
-        .flat_map(|(action, &action_id)| {
-            action
-                .extracted_balances
-                .iter()
-                .map(move |&balance| (action_id, balance))
-        })
-        .collect::<Vec<_>>();
-    save_contract_balances(&contract_balances, tx).await?;
-
-    Ok(contract_action_ids)
-}
-
-#[trace(properties = { "transaction_id": "{transaction_id}" })]
-async fn save_created_unshielded_utxos(
-    utxos: &[UnshieldedUtxo],
-    transaction_id: i64,
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    if utxos.is_empty() {
-        return Ok(());
-    }
-
-    debug!(transaction_id, utxos:?; "saving created unshielded UTXOs");
-
-    let query_base = indoc! {"
-        INSERT INTO unshielded_utxos (
-            creating_transaction_id,
-            owner,
-            token_type,
-            value,
-            intent_hash,
-            output_index,
-            ctime,
-            initial_nonce,
-            registered_for_dust_generation
-        )
-    "};
-
-    QueryBuilder::new(query_base)
-        .push_values(utxos.iter(), |mut q, utxo| {
-            let UnshieldedUtxo {
-                owner,
-                token_type,
-                value,
-                intent_hash,
-                output_index,
-                ctime,
-                initial_nonce,
-                registered_for_dust_generation,
-            } = utxo;
-
-            q.push_bind(transaction_id)
-                .push_bind(owner.as_ref())
-                .push_bind(token_type.as_ref())
-                .push_bind(U128BeBytes::from(value))
-                .push_bind(intent_hash.as_ref())
-                .push_bind(*output_index as i64)
-                .push_bind(ctime.map(|n| n as i64))
-                .push_bind(initial_nonce.as_ref())
-                .push_bind(registered_for_dust_generation);
-        })
-        .build()
-        .execute(&mut **tx)
-        .await?;
-
-    Ok(())
-}
-
 #[trace(properties = { "transaction_id": "{transaction_id}" })]
 async fn save_spent_unshielded_utxos(
     utxos: &[UnshieldedUtxo],
@@ -867,126 +1165,6 @@ async fn save_spent_unshielded_utxos(
             utxos.len()
         )));
     }
-
-    Ok(())
-}
-
-/// Save the ledger events, correlating contract events with the emitting
-/// `ContractCall` via `correlate_contract_action_ids` (ticket #1162).
-/// `contract_actions` and `contract_action_ids` are the actions of the same
-/// transaction with their freshly assigned ids; pass empty slices for
-/// transactions without contract actions (e.g. system transactions).
-#[trace(properties = { "transaction_id": "{transaction_id}" })]
-async fn save_ledger_events(
-    ledger_events: &[LedgerEvent],
-    contract_actions: &[ContractAction],
-    contract_action_ids: &[i64],
-    transaction_id: i64,
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    if ledger_events.is_empty() {
-        return Ok(());
-    }
-
-    let correlated_action_ids =
-        correlate_contract_action_ids(ledger_events, contract_actions, contract_action_ids);
-
-    let query = indoc! {"
-        INSERT INTO ledger_events (
-            transaction_id,
-            variant,
-            grouping,
-            raw,
-            attributes,
-            contract_address,
-            contract_action_id
-        )
-    "};
-
-    let mut qb = QueryBuilder::new(query);
-    qb.push_values(
-        ledger_events.iter().zip(&correlated_action_ids),
-        |mut q, (ledger_event, &correlated_action_id)| {
-            q.push_bind(transaction_id)
-                .push_bind(LedgerEventVariant::from(&ledger_event.attributes))
-                .push_bind(ledger_event.grouping)
-                .push_bind(ledger_event.raw.as_ref())
-                .push_bind(Json(&ledger_event.attributes))
-                .push_bind(
-                    ledger_event
-                        .contract_address
-                        .as_ref()
-                        .map(|address| address.as_ref()),
-                )
-                .push_bind(
-                    correlated_action_id
-                        .or_else(|| ledger_event.contract_action_id.map(|id| id as i64)),
-                );
-        },
-    );
-    qb.push(" RETURNING id");
-
-    // SQLite returns RETURNING rows in the order the rows
-    // were inserted (the multi-row INSERT is one statement so row order is
-    // deterministic), so we can zip ids back onto ledger_events by index.
-    let inserted_ids = qb.build_query_as::<(i64,)>().fetch_all(&mut **tx).await?;
-
-    if inserted_ids.len() != ledger_events.len() {
-        return Err(sqlx::Error::Protocol(format!(
-            "save_ledger_events: expected {} RETURNING ids, was {}",
-            ledger_events.len(),
-            inserted_ids.len()
-        )));
-    }
-
-    save_contract_event_indexed_fields(ledger_events, inserted_ids.iter().map(|(id,)| *id), tx)
-        .await?;
-
-    Ok(())
-}
-
-/// Populate the `contract_event_indexed_fields` sidecar for any contract
-/// events in this batch. No-op for zswap/dust events. Called inside the same
-/// transaction as `save_ledger_events` with the freshly captured RETURNING ids.
-///
-/// `ids` must be in the same order as `ledger_events`; the function pairs them
-/// by index to associate each contract event with its persisted id.
-#[trace]
-async fn save_contract_event_indexed_fields<I: IntoIterator<Item = i64>>(
-    ledger_events: &[LedgerEvent],
-    ids: I,
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    let pairs = ledger_events
-        .iter()
-        .zip(ids)
-        .filter(|(ledger_event, _)| matches!(ledger_event.grouping, LedgerEventGrouping::Contract))
-        .map(|(ledger_event, id)| (id, ledger_event.indexable_contract_fields()))
-        .filter(|(_, fields)| !fields.is_empty())
-        .collect::<Vec<_>>();
-
-    if pairs.is_empty() {
-        return Ok(());
-    }
-
-    // Multi-row insert across all contract events in the batch, one row per
-    // (ledger_event_id, field_name, field_value).
-    let mut qb = QueryBuilder::new(indoc! {"
-        INSERT INTO contract_event_indexed_fields (
-            ledger_event_id,
-            field_name,
-            field_value
-        )
-    "});
-    qb.push_values(
-        pairs
-            .iter()
-            .flat_map(|(id, fields)| fields.iter().map(move |field| (*id, field))),
-        |mut q, (id, (name, value))| {
-            q.push_bind(id).push_bind(*name).push_bind(value.as_ref());
-        },
-    );
-    qb.build().execute(&mut **tx).await?;
 
     Ok(())
 }
@@ -1115,150 +1293,6 @@ async fn save_dust_generation_info(
             _ => {}
         }
     }
-
-    Ok(())
-}
-
-#[trace(properties = { "transaction_id": "{transaction_id}", "block_id": "{block_id}" })]
-async fn save_dust_nullifiers(
-    ledger_events: &[LedgerEvent],
-    transaction_id: i64,
-    block_id: i64,
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    let nullifier_events = ledger_events
-        .iter()
-        .filter_map(|event| match &event.attributes {
-            LedgerEventAttributes::DustSpendProcessed {
-                nullifier,
-                commitment,
-            } => Some((nullifier, commitment)),
-
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-
-    if nullifier_events.is_empty() {
-        return Ok(());
-    }
-
-    let query = indoc! {"
-        INSERT INTO dust_nullifiers (
-            nullifier,
-            commitment,
-            transaction_id,
-            block_id
-        )
-    "};
-
-    QueryBuilder::new(query)
-        .push_values(nullifier_events, |mut q, (nullifier, commitment)| {
-            q.push_bind(nullifier.as_ref())
-                .push_bind(commitment.as_ref())
-                .push_bind(transaction_id)
-                .push_bind(block_id);
-        })
-        .build()
-        .execute(&mut **tx)
-        .await?;
-
-    Ok(())
-}
-
-#[trace(properties = { "transaction_id": "{transaction_id}", "block_id": "{block_id}" })]
-async fn save_zswap_nullifiers(
-    ledger_events: &[LedgerEvent],
-    transaction_id: i64,
-    block_id: i64,
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    let nullifier_events = ledger_events
-        .iter()
-        .filter_map(|event| match &event.attributes {
-            LedgerEventAttributes::ZswapInput { nullifier } => Some(nullifier),
-
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-
-    if nullifier_events.is_empty() {
-        return Ok(());
-    }
-
-    let query = indoc! {"
-        INSERT INTO zswap_nullifiers (
-            transaction_id,
-            block_id,
-            nullifier
-        )
-    "};
-
-    QueryBuilder::new(query)
-        .push_values(nullifier_events, |mut q, nullifier| {
-            q.push_bind(transaction_id)
-                .push_bind(block_id)
-                .push_bind(nullifier.as_ref());
-        })
-        .build()
-        .execute(&mut **tx)
-        .await?;
-
-    Ok(())
-}
-
-#[trace]
-async fn save_contract_balances(
-    balances: &[(i64, ContractBalance)],
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    if balances.is_empty() {
-        return Ok(());
-    }
-
-    let query = indoc! {"
-        INSERT INTO contract_balances (
-            contract_action_id,
-            token_type,
-            amount
-        )
-    "};
-
-    QueryBuilder::new(query)
-        .push_values(balances.iter(), |mut q, (action_id, balance)| {
-            q.push_bind(*action_id)
-                .push_bind(balance.token_type.as_ref())
-                .push_bind(U128BeBytes::from(balance.amount));
-        })
-        .build()
-        .execute(&mut **tx)
-        .await?;
-
-    Ok(())
-}
-
-async fn save_identifiers(
-    identifiers: &[indexer_common::domain::SerializedTransactionIdentifier],
-    transaction_id: i64,
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    if identifiers.is_empty() {
-        return Ok(());
-    }
-
-    let query = indoc! {"
-        INSERT INTO transaction_identifiers (
-            transaction_id,
-            identifier
-        )
-    "};
-
-    QueryBuilder::new(query)
-        .push_values(identifiers.iter(), |mut q, identifier| {
-            q.push_bind(transaction_id).push_bind(identifier);
-        })
-        .build()
-        .execute(&mut **tx)
-        .await?;
 
     Ok(())
 }
@@ -1426,84 +1460,65 @@ async fn save_system_parameters_change(
     Ok(())
 }
 
-/// Save a bridge claim parsed from a regular `ClaimRewardsTransaction` with
-/// `ClaimKind::CardanoBridge`, as populated on the transaction by the indexer-common apply path
-/// and persisted from `save_regular_transaction`.
-#[trace(properties = { "transaction_id": "{transaction_id}" })]
-async fn save_bridge_claim(
-    transaction_id: i64,
-    recipient: &[u8],
-    amount: u128,
-    tx: &mut SqlxTransaction,
-) -> Result<(), sqlx::Error> {
-    let query = indoc! {"
-        INSERT INTO bridge_claims (transaction_id, recipient, amount)
-        VALUES ($1, $2, $3)
-    "};
-
-    sqlx::query(query)
-        .bind(transaction_id)
-        .bind(recipient)
-        .bind(U128BeBytes::from(amount))
-        .execute(&mut **tx)
-        .await?;
-
-    Ok(())
-}
-
+/// Save the block's bridge events, each linked to the system transaction its handler produced:
+/// the one in this block whose hash is the event's `midnight_tx_hash`.
 #[trace(properties = { "block_id": "{block_id}" })]
 async fn save_bridge_events(
-    events: &[(EventIndex, BridgeEvent)],
+    events: &[(u64, &(EventIndex, BridgeEvent))],
+    transactions: &[TransactionKeys<'_>],
     block_id: i64,
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
-    for (_, event) in events {
-        let query = indoc! {"
-            INSERT INTO protocol_bridge_events (
-                block_id,
-                transaction_id,
-                variant,
-                mc_tx_hash,
-                amount,
-                recipient,
-                midnight_tx_hash,
-                count
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        "};
-
-        let amount = event.amount().to_be_bytes().to_vec();
-        let count = match event {
-            BridgeEvent::SubminimalFlushTransfer { count, .. } => Some(*count as i32),
-            _ => None,
-        };
-
-        // Link to the system transaction the handler produced: its hash equals the event's
-        // `midnight_tx_hash`, saved in this same DB transaction by `save_transactions` above.
-        let link_query = indoc! {"
-            SELECT id
-            FROM transactions
-            WHERE block_id = $1 AND hash = $2
-        "};
-        let transaction_id = sqlx::query_as::<_, (i64,)>(link_query)
-            .bind(block_id)
-            .bind(event.midnight_tx_hash().as_ref())
-            .fetch_optional(&mut **tx)
-            .await?
-            .map(|(id,)| id);
-
-        sqlx::query(query)
-            .bind(block_id)
-            .bind(transaction_id)
-            .bind(event.variant())
-            .bind(event.mc_tx_hash().map(|h| h.as_ref()))
-            .bind(amount)
-            .bind(event.recipient().map(|r| r.as_bytes()))
-            .bind(event.midnight_tx_hash().as_ref())
-            .bind(count)
-            .execute(&mut **tx)
-            .await?;
+    if events.is_empty() {
+        return Ok(());
     }
+
+    // In reverse, so that the first of transactions sharing a hash wins.
+    let transaction_ids = transactions
+        .iter()
+        .rev()
+        .map(|keys| (keys.transaction.hash(), keys.key as i64))
+        .collect::<HashMap<_, _>>();
+    let query = indoc! {"
+        INSERT INTO protocol_bridge_events (
+            id,
+            block_id,
+            event_index,
+            transaction_id,
+            variant,
+            mc_tx_hash,
+            amount,
+            recipient,
+            midnight_tx_hash,
+            count
+        )
+    "};
+
+    insert_chunked(
+        query,
+        events,
+        max_rows(10),
+        |mut q, (id, (event_index, event))| {
+            let transaction_id = transaction_ids.get(event.midnight_tx_hash()).copied();
+            let count = match event {
+                BridgeEvent::SubminimalFlushTransfer { count, .. } => Some(*count as i32),
+                _ => None,
+            };
+
+            q.push_bind(*id as i64)
+                .push_bind(block_id)
+                .push_bind(*event_index as i64)
+                .push_bind(transaction_id)
+                .push_bind(event.variant())
+                .push_bind(event.mc_tx_hash().map(|h| h.as_ref()))
+                .push_bind(event.amount().to_be_bytes().to_vec())
+                .push_bind(event.recipient().map(|r| r.as_bytes()))
+                .push_bind(event.midnight_tx_hash().as_ref())
+                .push_bind(count);
+        },
+        tx,
+    )
+    .await?;
 
     Ok(())
 }
@@ -1864,9 +1879,13 @@ mod contract_state_translation_tests {
                 timestamp,
                 zswap_merkle_tree_root,
                 ledger_parameters,
-                ledger_state_key
+                ledger_state_key,
+                transaction_end,
+                contract_action_end,
+                block_event_end,
+                ledger_event_end
             )
-            VALUES ($1, $2, 1000000, $3, 0, X'00', X'00', X'00')
+            VALUES ($1, $2, 1000000, $3, 0, X'00', X'00', X'00', 0, 0, 0, 0)
             RETURNING id
         "})
         .bind(hash(height))
@@ -1879,11 +1898,14 @@ mod contract_state_translation_tests {
 
     async fn insert_transaction(pool: &SqlitePool, block_id: i64, seed: u32) -> i64 {
         sqlx::query_scalar(indoc! {"
-            INSERT INTO transactions (block_id, variant, hash, protocol_version, raw)
-            VALUES ($1, 'Regular', $2, 1000000, X'00')
+            INSERT INTO transactions (
+                block_id, transaction_index, variant, hash, protocol_version, raw
+            )
+            VALUES ($1, $2, 'Regular', $3, 1000000, X'00')
             RETURNING id
         "})
         .bind(block_id)
+        .bind(seed as i64)
         .bind(hash(1_000 + seed))
         .fetch_one(&**pool)
         .await

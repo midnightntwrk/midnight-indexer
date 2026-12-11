@@ -15,7 +15,11 @@
 //! API. Each scenario grows its own database, one block per iteration; only `save_block` is timed.
 
 use chain_indexer::{
-    domain::{Block, ContractAction, RegularTransaction, Transaction, storage::Storage as _},
+    domain::{
+        Block, ContractAction, RegularTransaction, Transaction,
+        keys::{self, Ends},
+        storage::Storage as _,
+    },
     infra::storage::Storage,
 };
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -78,6 +82,7 @@ fn bytes(tag: u8, n: u64) -> [u8; 32] {
 struct Chain {
     _dir: tempfile::TempDir,
     storage: Storage,
+    ends: Ends,
     height: u64,
     serial: u64,
     /// Created by the previous block, spent by the next.
@@ -98,6 +103,7 @@ impl Chain {
         Self {
             _dir: dir,
             storage: Storage::new(pool),
+            ends: Ends::default(),
             height: 0,
             serial: 0,
             unspent: vec![],
@@ -142,10 +148,10 @@ impl Chain {
         }
     }
 
-    fn contract_action(&mut self) -> ContractAction {
+    fn contract_action(&mut self, index: usize) -> ContractAction {
         let n = self.next_serial();
         ContractAction {
-            index: 0,
+            index: index as u32,
             address: ByteVec::from(bytes(5, n % 16).to_vec()),
             segment: 0,
             has_guaranteed_transcript: false,
@@ -170,7 +176,7 @@ impl Chain {
             .map(|i| self.ledger_event(i))
             .collect();
         let contract_actions = (0..shape.contract_actions_per_transaction)
-            .map(|_| self.contract_action())
+            .map(|index| self.contract_action(index))
             .collect();
         self.unspent
             .extend(created_unshielded_utxos.iter().cloned());
@@ -237,15 +243,16 @@ impl Chain {
         let (block, transactions) = self.next_block(shape);
         let ledger_state_key = ByteVec::from(vec![0; 32]);
 
+        // Keys are computed before saving, so the time to compute them is part of saving.
         let start = Instant::now();
-        let result = self
-            .storage
-            .save_block(&block, &transactions, &[], &ledger_state_key, None, &[])
+        let (keys, ends) = keys::assign(self.ends, &block, &transactions);
+        self.storage
+            .save_block(&block, &keys, &ends, &[], &ledger_state_key, None, &[])
             .await
             .expect("save block");
         let elapsed = start.elapsed();
 
-        black_box(result);
+        self.ends = black_box(ends);
         elapsed
     }
 }
