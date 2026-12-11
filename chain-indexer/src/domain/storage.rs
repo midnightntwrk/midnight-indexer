@@ -22,7 +22,8 @@ use std::num::NonZeroUsize;
 
 use crate::domain::{
     Block, BlockRef, ContractStateTranslation, DParameter, DustRegistrationEvent,
-    LatestContractAction, SystemParametersChange, TermsAndConditions, Transaction,
+    LatestContractAction, SystemParametersChange, TermsAndConditions,
+    keys::{BlockKeys, Ends},
 };
 
 /// Storage abstraction.
@@ -31,16 +32,22 @@ pub trait Storage
 where
     Self: Clone + Send + Sync + Journal + 'static,
 {
-    /// Save the given block with parameters and return the max regular transaction ID.
+    /// Save the given block with its items under the given keys, the ends through it, and its
+    /// parameters, atomically.
+    #[allow(clippy::too_many_arguments)]
     async fn save_block(
         &mut self,
         block: &Block,
-        transactions: &[Transaction],
+        keys: &BlockKeys<'_>,
+        ends: &Ends,
         dust_registration_events: &[DustRegistrationEvent],
         ledger_state_key: &SerializedLedgerStateKey,
         system_parameters_change: Option<&SystemParametersChange>,
         contract_state_translations: &[(u64, ContractStateTranslation)],
-    ) -> Result<Option<u64>, sqlx::Error>;
+    ) -> Result<(), sqlx::Error>;
+
+    /// The ends through the highest stored block; the default ends for an empty database.
+    async fn get_ends(&self) -> Result<Ends, sqlx::Error>;
 
     /// The latest contract action of every contract.
     async fn get_latest_contract_actions(

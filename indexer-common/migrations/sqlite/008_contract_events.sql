@@ -13,6 +13,8 @@
 CREATE TABLE ledger_events_new (
   id INTEGER PRIMARY KEY,
   transaction_id INTEGER NOT NULL REFERENCES transactions (id),
+  -- Index in the transaction's ledger event vector, counting the variants not stored.
+  event_index INTEGER NOT NULL,
   variant TEXT CHECK (
     variant IN (
       'ZswapInput',
@@ -38,11 +40,12 @@ CREATE TABLE ledger_events_new (
   raw BYTEA NOT NULL,
   attributes TEXT NOT NULL,
   contract_address BLOB,
-  contract_action_id INTEGER REFERENCES contract_actions (id)
+  contract_action_id INTEGER REFERENCES contract_actions (id),
+  UNIQUE (transaction_id, event_index)
 );
 
-INSERT INTO ledger_events_new (id, transaction_id, variant, grouping, raw, attributes)
-SELECT id, transaction_id, variant, grouping, raw, attributes
+INSERT INTO ledger_events_new (id, transaction_id, event_index, variant, grouping, raw, attributes)
+SELECT id, transaction_id, event_index, variant, grouping, raw, attributes
 FROM ledger_events;
 
 DROP INDEX IF EXISTS ledger_events_transaction_id_idx;
@@ -53,7 +56,6 @@ DROP INDEX IF EXISTS ledger_events_transaction_id_grouping_idx;
 DROP TABLE ledger_events;
 ALTER TABLE ledger_events_new RENAME TO ledger_events;
 
-CREATE INDEX ledger_events_transaction_id_idx ON ledger_events (transaction_id);
 CREATE INDEX ledger_events_variant_idx ON ledger_events (variant);
 CREATE INDEX ledger_events_grouping_idx ON ledger_events (grouping);
 CREATE INDEX ledger_events_id_grouping_idx ON ledger_events (id, grouping);

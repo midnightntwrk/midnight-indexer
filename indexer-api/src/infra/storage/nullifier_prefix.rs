@@ -72,8 +72,9 @@ async fn insert_spends(pool: &sqlx::Pool<Db>) {
         sqlx::query(indoc! {"
             INSERT INTO blocks (
                 id, hash, height, protocol_version, parent_hash, timestamp,
-                zswap_merkle_tree_root, ledger_parameters, ledger_state_key
-            ) VALUES ($1, $2, $1, 2001000, $2, 0, $2, $2, $2)
+                zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+                transaction_end, contract_action_end, block_event_end, ledger_event_end
+            ) VALUES ($1, $2, $1, 2001000, $2, 0, $2, $2, $2, 0, 0, 0, 0)
         "})
         .bind(height)
         .bind(vec![height as u8; 32])
@@ -85,8 +86,10 @@ async fn insert_spends(pool: &sqlx::Pool<Db>) {
     for (index, &(height, hex)) in SPENDS.iter().enumerate() {
         let id = index as i64 + 1;
         sqlx::query(indoc! {"
-            INSERT INTO transactions (id, block_id, variant, hash, protocol_version, raw)
-            VALUES ($1, $2, 'Regular', $3, 2001000, $3)
+            INSERT INTO transactions (
+                id, block_id, transaction_index, variant, hash, protocol_version, raw
+            )
+            VALUES ($1, $2, $1, 'Regular', $3, 2001000, $3)
         "})
         .bind(id)
         .bind(height as i64)

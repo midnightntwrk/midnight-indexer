@@ -19,7 +19,7 @@
 //! its chain index, so the same chain always gives the same keys, whatever is stored, and every key
 //! is known before anything is written.
 
-use crate::domain::{Block, ContractAction, Transaction};
+use crate::domain::{Block, ContractAction, Transaction, extrinsic::EventIndex};
 use indexer_common::domain::{LedgerEvent, bridge::BridgeEvent};
 
 /// Added to every key. Keys are one-based for now, matching the ids the database assigned.
@@ -35,17 +35,26 @@ pub struct Ends {
     pub ledger_event: u64,
 }
 
+/// A block's key: its height.
+pub fn block_key(height: u64) -> u64 {
+    height + KEY_OFFSET
+}
+
 /// A block's items with their keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockKeys<'a> {
+    pub block: u64,
     pub transactions: Vec<TransactionKeys<'a>>,
-    pub bridge_events: Vec<(u64, &'a BridgeEvent)>,
+    /// Bridge events with their Substrate event index.
+    pub bridge_events: Vec<(u64, &'a (EventIndex, BridgeEvent))>,
 }
 
 /// A transaction with its key and the keys of its stored contract actions and ledger events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionKeys<'a> {
     pub key: u64,
+    /// Index among the block's transactions, in execution order.
+    pub index: u32,
     pub transaction: &'a Transaction,
     pub contract_actions: Vec<(u64, &'a ContractAction)>,
     pub ledger_events: Vec<(u64, &'a LedgerEvent)>,
@@ -61,7 +70,7 @@ pub fn assign<'a>(
     let bridge_events = block
         .bridge_events
         .iter()
-        .map(|(index, event)| (ends.block_event + *index as u64 + KEY_OFFSET, event))
+        .map(|event| (ends.block_event + event.0 as u64 + KEY_OFFSET, event))
         .collect();
 
     let (transactions, ends) = transactions.iter().enumerate().fold(
@@ -85,6 +94,7 @@ pub fn assign<'a>(
 
             keyed.push(TransactionKeys {
                 key: ends.transaction + index as u64 + KEY_OFFSET,
+                index: index as u32,
                 transaction,
                 contract_actions: contract_actions
                     .iter()
@@ -118,6 +128,7 @@ pub fn assign<'a>(
 
     (
         BlockKeys {
+            block: block_key(block.height),
             transactions,
             bridge_events,
         },

@@ -11,7 +11,12 @@ CREATE TABLE blocks (
   timestamp INTEGER NOT NULL,
   zswap_merkle_tree_root BLOB NOT NULL,
   ledger_parameters BLOB NOT NULL,
-  ledger_state_key BLOB NOT NULL
+  ledger_state_key BLOB NOT NULL,
+  -- Per kind, the number of items the chain emitted through this block: the next block's first key.
+  transaction_end INTEGER NOT NULL,
+  contract_action_end INTEGER NOT NULL,
+  block_event_end INTEGER NOT NULL,
+  ledger_event_end INTEGER NOT NULL
 );
 --------------------------------------------------------------------------------
 -- transactions
@@ -19,12 +24,14 @@ CREATE TABLE blocks (
 CREATE TABLE transactions (
   id INTEGER PRIMARY KEY,
   block_id INTEGER NOT NULL REFERENCES blocks (id),
+  -- Index among the block's transactions, in execution order.
+  transaction_index INTEGER NOT NULL,
   variant TEXT CHECK (variant IN ('Regular', 'System')) NOT NULL,
   hash BLOB NOT NULL,
   protocol_version INTEGER NOT NULL,
-  raw BLOB NOT NULL
+  raw BLOB NOT NULL,
+  UNIQUE (block_id, transaction_index)
 );
-CREATE INDEX transactions_block_id_idx ON transactions (block_id);
 CREATE INDEX transactions_hash_idx ON transactions (hash);
 CREATE INDEX transactions_variant_id_idx ON transactions (variant, id);
 --------------------------------------------------------------------------------
@@ -98,6 +105,7 @@ CREATE INDEX unshielded_token_type_idx ON unshielded_utxos (token_type);
 CREATE TABLE ledger_events (
   id INTEGER PRIMARY KEY,
   transaction_id INTEGER NOT NULL REFERENCES transactions (id),
+  event_index INTEGER NOT NULL,
   variant TEXT CHECK (
     variant IN (
       'ZswapInput',
@@ -110,9 +118,9 @@ CREATE TABLE ledger_events (
   ) NOT NULL,
   grouping TEXT CHECK (grouping IN ('Zswap', 'Dust')) NOT NULL,
   raw BYTEA NOT NULL,
-  attributes TEXT NOT NULL
+  attributes TEXT NOT NULL,
+  UNIQUE (transaction_id, event_index)
 );
-CREATE INDEX ledger_events_transaction_id_idx ON ledger_events (transaction_id);
 CREATE INDEX ledger_events_variant_idx ON ledger_events (variant);
 CREATE INDEX ledger_events_grouping_idx ON ledger_events (grouping);
 CREATE INDEX ledger_events_id_grouping_idx ON ledger_events (id, grouping);

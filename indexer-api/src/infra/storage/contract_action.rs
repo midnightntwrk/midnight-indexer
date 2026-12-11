@@ -690,9 +690,13 @@ mod tests {
                 timestamp,
                 zswap_merkle_tree_root,
                 ledger_parameters,
-                ledger_state_key
+                ledger_state_key,
+                transaction_end,
+                contract_action_end,
+                block_event_end,
+                ledger_event_end
             )
-            VALUES ($1, $2, $3, $4, 0, X'00', X'00', X'00')
+            VALUES ($1, $2, $3, $4, 0, X'00', X'00', X'00', 0, 0, 0, 0)
             RETURNING id
         "})
         .bind(block_hash(height))
@@ -705,15 +709,17 @@ mod tests {
     }
 
     async fn insert_transaction(pool: &SqlitePool, block_id: i64) -> i64 {
+        let seed = TRANSACTION_SEED.fetch_add(1, Ordering::Relaxed) as u32;
         sqlx::query_scalar(indoc! {"
-            INSERT INTO transactions (block_id, variant, hash, protocol_version, raw)
-            VALUES ($1, 'Regular', $2, 0, X'00')
+            INSERT INTO transactions (
+                block_id, transaction_index, variant, hash, protocol_version, raw
+            )
+            VALUES ($1, $2, 'Regular', $3, 0, X'00')
             RETURNING id
         "})
         .bind(block_id)
-        .bind(block_hash(
-            TRANSACTION_SEED.fetch_add(1, Ordering::Relaxed) as u32
-        ))
+        .bind(seed as i64)
+        .bind(block_hash(seed))
         .fetch_one(&**pool)
         .await
         .expect("insert transaction")
