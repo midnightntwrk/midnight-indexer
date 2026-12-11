@@ -11,8 +11,79 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::infra::sqlx::U128BeBytes;
-use sqlx::{Database, Decode, Encode, Sqlite, Type, encode::IsNull, error::BoxDynError};
+use crate::{
+    domain::{
+        ByteArray, ByteVec, SerializedContractStateKey, SerializedZswapStateKey,
+        bridge::BridgeRecipient,
+    },
+    infra::sqlx::U128BeBytes,
+};
+use sqlx::{
+    Database, Decode, Encode, Sqlite, Type,
+    encode::IsNull,
+    error::BoxDynError,
+    sqlite::{SqliteTypeInfo, SqliteValueRef},
+};
+
+/// Implements `Type`, `Encode` and `Decode` for a newtype around `$inner`, as
+/// `#[sqlx(transparent)]` would, except that encoding an owned value moves `$inner` into the query
+/// arguments. The derived `Encode` has only `encode_by_ref`, so an owned value would be cloned;
+/// for bytes that is a copy of every bound blob.
+macro_rules! newtype {
+    ($($ty:ty => $inner:ty),* $(,)?) => {$(
+        impl Type<Sqlite> for $ty {
+            fn type_info() -> SqliteTypeInfo {
+                <$inner as Type<Sqlite>>::type_info()
+            }
+
+            fn compatible(ty: &SqliteTypeInfo) -> bool {
+                <$inner as Type<Sqlite>>::compatible(ty)
+            }
+        }
+
+        impl<'q> Encode<'q, Sqlite> for $ty {
+            fn encode(
+                self,
+                buf: &mut <Sqlite as Database>::ArgumentBuffer<'q>,
+            ) -> Result<IsNull, BoxDynError> {
+                <$inner as Encode<'q, Sqlite>>::encode(self.0, buf)
+            }
+
+            fn encode_by_ref(
+                &self,
+                buf: &mut <Sqlite as Database>::ArgumentBuffer<'q>,
+            ) -> Result<IsNull, BoxDynError> {
+                <$inner as Encode<'q, Sqlite>>::encode_by_ref(&self.0, buf)
+            }
+        }
+
+        impl<'r> Decode<'r, Sqlite> for $ty {
+            fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
+                <$inner as Decode<'r, Sqlite>>::decode(value).map(Self)
+            }
+        }
+    )*};
+}
+
+newtype! {
+    BridgeRecipient => ByteVec,
+    ByteVec => Vec<u8>,
+    SerializedContractStateKey => ByteVec,
+    SerializedZswapStateKey => ByteVec,
+}
+
+impl<const N: usize> Type<Sqlite> for ByteArray<N> {
+    fn type_info() -> SqliteTypeInfo {
+        <&[u8] as Type<Sqlite>>::type_info()
+    }
+}
+
+impl<'r, const N: usize> Decode<'r, Sqlite> for ByteArray<N> {
+    fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
+        <&[u8] as Decode<'r, Sqlite>>::decode(value)
+            .and_then(|bytes| ByteArray::try_from(bytes).map_err(|error| error.into()))
+    }
+}
 
 impl Type<Sqlite> for U128BeBytes {
     fn type_info() -> <Sqlite as Database>::TypeInfo {
@@ -42,9 +113,12 @@ impl<'q> Encode<'q, Sqlite> for U128BeBytes {
 
 #[cfg(test)]
 mod tests {
-    use crate::infra::{
-        pool::sqlite::{Config, SqlitePool},
-        sqlx::U128BeBytes,
+    use crate::{
+        domain::ByteVec,
+        infra::{
+            pool::sqlite::{Config, SqlitePool},
+            sqlx::U128BeBytes,
+        },
     };
     use anyhow::Context;
     use sqlx::FromRow;
@@ -80,5 +154,64 @@ mod tests {
     struct Test {
         #[sqlx(try_from = "U128BeBytes")]
         id: u128,
+    }
+
+    /// An owned `ByteVec` is moved into the query arguments, its buffer reused; a borrowed one is
+    /// copied, as it must stay intact.
+    #[test]
+    fn owned_byte_vec_encodes_without_a_copy() {
+        use sqlx::{Encode, Sqlite, encode::IsNull, sqlite::SqliteArgumentValue};
+        use std::borrow::Cow;
+
+        let bytes = ByteVec::from(vec![1, 2, 3]);
+        let pointer = bytes.0.as_ptr();
+        let mut buf = vec![];
+        assert!(matches!(
+            Encode::<Sqlite>::encode_by_ref(&bytes, &mut buf),
+            Ok(IsNull::No)
+        ));
+        assert!(matches!(
+            Encode::<Sqlite>::encode(bytes, &mut buf),
+            Ok(IsNull::No)
+        ));
+
+        let [
+            SqliteArgumentValue::Blob(Cow::Owned(borrowed)),
+            SqliteArgumentValue::Blob(Cow::Owned(moved)),
+        ] = buf.as_slice()
+        else {
+            panic!("expected two owned blobs: {buf:?}");
+        };
+        assert_eq!(borrowed, &[1, 2, 3]);
+        assert_ne!(borrowed.as_ptr(), pointer, "borrowed: copied");
+        assert_eq!(moved, &[1, 2, 3]);
+        assert_eq!(moved.as_ptr(), pointer, "owned: moved, not copied");
+    }
+
+    /// The problem `newtype!` solves: the `#[sqlx(transparent)]` derive implements only
+    /// `encode_by_ref`, so encoding an owned value clones its bytes. Should this fail, sqlx has fixed
+    /// the derive and `newtype!` can go.
+    #[test]
+    fn derived_transparent_encodes_owned_with_a_copy() {
+        use sqlx::{Encode, Sqlite, encode::IsNull, sqlite::SqliteArgumentValue};
+        use std::borrow::Cow;
+
+        #[derive(sqlx::Type)]
+        #[sqlx(transparent)]
+        struct Derived(Vec<u8>);
+
+        let bytes = Derived(vec![1, 2, 3]);
+        let pointer = bytes.0.as_ptr();
+        let mut buf = vec![];
+        assert!(matches!(
+            Encode::<Sqlite>::encode(bytes, &mut buf),
+            Ok(IsNull::No)
+        ));
+
+        let [SqliteArgumentValue::Blob(Cow::Owned(encoded))] = buf.as_slice() else {
+            panic!("expected one owned blob: {buf:?}");
+        };
+        assert_eq!(encoded, &[1, 2, 3]);
+        assert_ne!(encoded.as_ptr(), pointer, "owned: copied");
     }
 }
