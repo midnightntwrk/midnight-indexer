@@ -860,9 +860,10 @@ async fn index_block(
     }
 
     // Publish BridgeEventIndexed for each c2m-bridge event.
-    for (_, event) in &block.bridge_events {
+    for (key, (_, event)) in &keys.bridge_events {
         publisher
             .publish(&BridgeEventIndexed {
+                key: *key,
                 block_height: block.height,
                 event: event.clone(),
             })

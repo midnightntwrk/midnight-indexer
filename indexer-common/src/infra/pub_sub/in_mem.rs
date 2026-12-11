@@ -160,6 +160,7 @@ mod tests {
 
                 Topic::BridgeEventIndexed => {
                     let event = BridgeEventIndexed {
+                        key: 7,
                         block_height: 42,
                         event: BridgeEvent::ReserveTransfer {
                             mc_tx_hash: [1u8; 32].into(),

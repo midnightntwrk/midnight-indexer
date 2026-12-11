@@ -89,6 +89,8 @@ pub struct UnshieldedUtxoIndexed {
 /// Emitted when a c2m-bridge event (any of the 5 variants) is indexed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BridgeEventIndexed {
+    /// The key the event is stored under.
+    pub key: u64,
     pub block_height: u64,
     pub event: BridgeEvent,
 }
