@@ -14,7 +14,7 @@
 use crate::domain::{
     self, Block, BlockRef, ContractAction, ContractStateTranslation, DParameter,
     DustRegistrationEvent, LatestContractAction, RegularTransaction, SystemParametersChange,
-    SystemTransaction, TermsAndConditions, Transaction,
+    SystemTransaction, TermsAndConditions, Transaction, extrinsic::EventIndex,
 };
 use fastrace::trace;
 use futures::TryFutureExt;
@@ -1428,11 +1428,11 @@ async fn save_bridge_claim(
 
 #[trace(properties = { "block_id": "{block_id}" })]
 async fn save_bridge_events(
-    events: &[BridgeEvent],
+    events: &[(EventIndex, BridgeEvent)],
     block_id: i64,
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
-    for event in events {
+    for (_, event) in events {
         let query = indoc! {"
             INSERT INTO protocol_bridge_events (
                 block_id,
@@ -1639,6 +1639,7 @@ mod contract_event_correlation_tests {
 
     fn call_action(address: &[u8], entry_point: &str) -> ContractAction {
         ContractAction {
+            index: 0,
             address: bv(address),
             segment: 0,
             has_guaranteed_transcript: false,
@@ -1654,6 +1655,7 @@ mod contract_event_correlation_tests {
 
     fn deploy_action(address: &[u8]) -> ContractAction {
         ContractAction {
+            index: 0,
             address: bv(address),
             segment: 0,
             has_guaranteed_transcript: false,
@@ -1667,6 +1669,7 @@ mod contract_event_correlation_tests {
 
     fn contract_event(address: &[u8], entry_point: &[u8]) -> LedgerEvent {
         LedgerEvent::contract_event(
+            0,
             bv(b"raw"),
             bv(address),
             None,
@@ -1695,6 +1698,7 @@ mod contract_event_correlation_tests {
 
     fn raw_call_action(entry_point: &[u8], display_entry_point: &str) -> ContractAction {
         indexer_common::domain::ContractAction {
+            index: 0,
             address: bv(&[0x01; 32]),
             segment: 1,
             has_guaranteed_transcript: false,
@@ -1789,6 +1793,7 @@ mod contract_event_correlation_tests {
         let actions = vec![call_action(&[0x01; 32], "foo")];
         let events = vec![
             LedgerEvent {
+                index: 0,
                 grouping: LedgerEventGrouping::Zswap,
                 raw: bv(b"raw"),
                 attributes: LedgerEventAttributes::ZswapInput {
@@ -1798,6 +1803,7 @@ mod contract_event_correlation_tests {
                 contract_address: None,
             },
             LedgerEvent {
+                index: 0,
                 grouping: LedgerEventGrouping::Dust,
                 raw: bv(b"raw"),
                 attributes: LedgerEventAttributes::ParamChange,

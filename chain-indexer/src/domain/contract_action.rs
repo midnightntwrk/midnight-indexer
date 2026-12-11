@@ -27,6 +27,10 @@ use indexer_common::domain::{
 /// read back as absent rather than as some other contract's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractAction {
+    /// Ordinal among the transaction's contract actions, counted before any that did not apply
+    /// are dropped.
+    pub index: u32,
+
     pub address: SerializedContractAddress,
 
     /// Physical segment containing this action.
@@ -58,6 +62,7 @@ pub struct ContractStateTranslation(pub(crate) SerializedContractStateKey);
 impl From<indexer_common::domain::ContractAction> for ContractAction {
     fn from(contract_action: indexer_common::domain::ContractAction) -> Self {
         Self {
+            index: contract_action.index,
             address: contract_action.address,
             segment: contract_action.segment,
             has_guaranteed_transcript: contract_action.has_guaranteed_transcript,

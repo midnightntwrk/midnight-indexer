@@ -954,7 +954,7 @@ impl LedgerState<v1_1::LedgerDb> {
                         &ledger_state,
                     );
 
-                let ledger_events = make_ledger_events_v8(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v8(events)?;
 
                 *self = Self::V8 {
                     ledger_state,
@@ -966,6 +966,7 @@ impl LedgerState<v1_1::LedgerDb> {
                     created_unshielded_utxos,
                     spent_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                     fees,
                     failure_reason,
                     // The bridge relies on ledger 9 primitives, so a `CardanoBridge` claim cannot
@@ -1088,7 +1089,7 @@ impl LedgerState<v1_1::LedgerDb> {
                         &ledger_state,
                     );
 
-                let ledger_events = make_ledger_events_v9(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v9(events)?;
 
                 *self = Self::V9 {
                     ledger_state,
@@ -1100,6 +1101,7 @@ impl LedgerState<v1_1::LedgerDb> {
                     created_unshielded_utxos,
                     spent_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                     fees,
                     failure_reason,
                     bridge_claim,
@@ -1220,7 +1222,7 @@ impl LedgerState<v1_1::LedgerDb> {
                         &ledger_state,
                     );
 
-                let ledger_events = make_ledger_events_v10(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v10(events)?;
 
                 *self = Self::V10 {
                     ledger_state,
@@ -1232,6 +1234,7 @@ impl LedgerState<v1_1::LedgerDb> {
                     created_unshielded_utxos,
                     spent_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                     fees,
                     failure_reason,
                     bridge_claim,
@@ -1265,7 +1268,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 let created_unshielded_utxos =
                     make_unshielded_utxos_for_system_transaction_v8(transaction, &ledger_state);
 
-                let ledger_events = make_ledger_events_v8(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v8(events)?;
 
                 *self = Self::V8 {
                     ledger_state,
@@ -1275,6 +1278,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 Ok(ApplySystemTransactionOutcome {
                     created_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                 })
             }
 
@@ -1295,7 +1299,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 let created_unshielded_utxos =
                     make_unshielded_utxos_for_system_transaction_v9(transaction, &ledger_state);
 
-                let ledger_events = make_ledger_events_v9(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v9(events)?;
 
                 *self = Self::V9 {
                     ledger_state,
@@ -1305,6 +1309,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 Ok(ApplySystemTransactionOutcome {
                     created_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                 })
             }
 
@@ -1325,7 +1330,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 let created_unshielded_utxos =
                     make_unshielded_utxos_for_system_transaction_v10(transaction, &ledger_state);
 
-                let ledger_events = make_ledger_events_v10(events)?;
+                let (ledger_events, ledger_event_count) = make_ledger_events_v10(events)?;
 
                 *self = Self::V10 {
                     ledger_state,
@@ -1335,6 +1340,7 @@ impl LedgerState<v1_1::LedgerDb> {
                 Ok(ApplySystemTransactionOutcome {
                     created_unshielded_utxos,
                     ledger_events,
+                    ledger_event_count,
                 })
             }
         }
@@ -2080,31 +2086,36 @@ fn timestamp(block_timestamp: u64) -> Timestamp {
     Timestamp::from_secs(block_timestamp / 1000)
 }
 
-fn make_ledger_events_v8<D>(events: Vec<EventV8<D>>) -> Result<Vec<LedgerEvent>, Error>
+/// The ledger events the indexer stores, each with its index in `events`, and the number of
+/// `events`, which counts the variants not stored too.
+fn make_ledger_events_v8<D>(events: Vec<EventV8<D>>) -> Result<(Vec<LedgerEvent>, u32), Error>
 where
     D: DB,
 {
-    events
+    let count = events.len() as u32;
+    let ledger_events = events
         .into_iter()
-        .map(|event| {
+        .enumerate()
+        .map(|(index, event)| {
             let raw = event
                 .tagged_serialize()
                 .map_err(|error| Error::Serialize("EventV8", error))?;
-            Ok::<_, Error>((event, raw))
+            Ok::<_, Error>((index as u32, event, raw))
         })
-        .filter_map_ok(|(event, raw)| match event.content {
+        .filter_map_ok(|(index, event, raw)| match event.content {
             EventDetailsV8::ZswapInput { nullifier, .. } => Some(Ok(LedgerEvent::zswap_input(
+                index,
                 raw,
                 nullifier.0.0.to_vec().into(),
             ))),
 
-            EventDetailsV8::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(raw))),
+            EventDetailsV8::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(index, raw))),
 
             EventDetailsV8::ContractDeploy { .. } => None,
 
             EventDetailsV8::ContractLog { .. } => None,
 
-            EventDetailsV8::ParamChange(..) => Some(Ok(LedgerEvent::param_change(raw))),
+            EventDetailsV8::ParamChange(..) => Some(Ok(LedgerEvent::param_change(index, raw))),
 
             EventDetailsV8::DustInitialUtxo {
                 output,
@@ -2112,6 +2123,7 @@ where
                 generation_index,
                 ..
             } => Some(make_dust_initial_utxo_v8(
+                index,
                 output,
                 generation,
                 generation_index,
@@ -2119,7 +2131,7 @@ where
             )),
 
             EventDetailsV8::DustGenerationDtimeUpdate { update, .. } => {
-                Some(make_dust_generation_dtime_update_v8(update, raw))
+                Some(make_dust_generation_dtime_update_v8(index, update, raw))
             }
 
             EventDetailsV8::DustSpendProcessed {
@@ -2127,6 +2139,7 @@ where
                 commitment,
                 ..
             } => Some(Ok(LedgerEvent::dust_spend_processed(
+                index,
                 raw,
                 nullifier.0.0.to_bytes_le().to_vec().into(),
                 commitment.0.0.to_bytes_le().to_vec().into(),
@@ -2135,10 +2148,13 @@ where
             other => Some(Err(Error::UnsupportedEventVariant(format!("{other:?}")))),
         })
         .flatten()
-        .collect::<Result<_, _>>()
+        .collect::<Result<_, _>>()?;
+
+    Ok((ledger_events, count))
 }
 
 fn make_dust_initial_utxo_v8(
+    index: u32,
     output: QualifiedDustOutputV8,
     generation: DustGenerationInfoV8,
     generation_index: u64,
@@ -2174,6 +2190,7 @@ fn make_dust_initial_utxo_v8(
     };
 
     Ok(LedgerEvent::dust_initial_utxo(
+        index,
         raw,
         qualified_output,
         generation_info,
@@ -2182,6 +2199,7 @@ fn make_dust_initial_utxo_v8(
 }
 
 fn make_dust_generation_dtime_update_v8(
+    index: u32,
     update: TreeInsertionPath<DustGenerationInfoV8>,
     raw: ByteVec,
 ) -> Result<LedgerEvent, Error> {
@@ -2219,6 +2237,7 @@ fn make_dust_generation_dtime_update_v8(
         .map_err(|error| Error::Serialize("TreeInsertionPath<DustGenerationInfoV8>", error))?;
 
     Ok(LedgerEvent::dust_generation_dtime_update(
+        index,
         raw,
         generation_info,
         mt_index,
@@ -2501,25 +2520,30 @@ where
 // v9, so the shared domain / cost / merkle types are reused; only the ledger
 // (events, dust, structure) types are v9-specific.
 
-fn make_ledger_events_v9<D>(events: Vec<EventV9<D>>) -> Result<Vec<LedgerEvent>, Error>
+/// The ledger events the indexer stores, each with its index in `events`, and the number of
+/// `events`, which counts the variants not stored too.
+fn make_ledger_events_v9<D>(events: Vec<EventV9<D>>) -> Result<(Vec<LedgerEvent>, u32), Error>
 where
     D: DB,
 {
-    events
+    let count = events.len() as u32;
+    let ledger_events = events
         .into_iter()
-        .map(|event| {
+        .enumerate()
+        .map(|(index, event)| {
             let raw = event
                 .tagged_serialize()
                 .map_err(|error| Error::Serialize("EventV9", error))?;
-            Ok::<_, Error>((event, raw))
+            Ok::<_, Error>((index as u32, event, raw))
         })
-        .filter_map_ok(|(event, raw)| match event.content {
+        .filter_map_ok(|(index, event, raw)| match event.content {
             EventDetailsV9::ZswapInput { nullifier, .. } => Some(Ok(LedgerEvent::zswap_input(
+                index,
                 raw,
                 nullifier.0.0.to_vec().into(),
             ))),
 
-            EventDetailsV9::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(raw))),
+            EventDetailsV9::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(index, raw))),
 
             EventDetailsV9::ContractDeploy { .. } => None,
 
@@ -2530,6 +2554,7 @@ where
             } => {
                 let attributes = make_contract_event_attributes(&logged_item, entry_point);
                 Some(Ok(LedgerEvent::contract_event(
+                    index,
                     raw,
                     address.0.0.to_vec().into(),
                     None,
@@ -2537,7 +2562,7 @@ where
                 )))
             }
 
-            EventDetailsV9::ParamChange(..) => Some(Ok(LedgerEvent::param_change(raw))),
+            EventDetailsV9::ParamChange(..) => Some(Ok(LedgerEvent::param_change(index, raw))),
 
             EventDetailsV9::DustInitialUtxo {
                 output,
@@ -2545,6 +2570,7 @@ where
                 generation_index,
                 ..
             } => Some(make_dust_initial_utxo_v9(
+                index,
                 output,
                 generation,
                 generation_index,
@@ -2552,7 +2578,7 @@ where
             )),
 
             EventDetailsV9::DustGenerationDtimeUpdate { update, .. } => {
-                Some(make_dust_generation_dtime_update_v9(update, raw))
+                Some(make_dust_generation_dtime_update_v9(index, update, raw))
             }
 
             EventDetailsV9::DustSpendProcessed {
@@ -2560,6 +2586,7 @@ where
                 commitment,
                 ..
             } => Some(Ok(LedgerEvent::dust_spend_processed(
+                index,
                 raw,
                 nullifier.0.0.to_bytes_le().to_vec().into(),
                 commitment.0.0.to_bytes_le().to_vec().into(),
@@ -2568,28 +2595,33 @@ where
             other => Some(Err(Error::UnsupportedEventVariant(format!("{other:?}")))),
         })
         .flatten()
-        .collect::<Result<_, _>>()
+        .collect::<Result<_, _>>()?;
+
+    Ok((ledger_events, count))
 }
 
-fn make_ledger_events_v10<D>(events: Vec<EventV10<D>>) -> Result<Vec<LedgerEvent>, Error>
+fn make_ledger_events_v10<D>(events: Vec<EventV10<D>>) -> Result<(Vec<LedgerEvent>, u32), Error>
 where
     D: DB,
 {
-    events
+    let count = events.len() as u32;
+    let ledger_events = events
         .into_iter()
-        .map(|event| {
+        .enumerate()
+        .map(|(index, event)| {
             let raw = event
                 .tagged_serialize()
                 .map_err(|error| Error::Serialize("EventV10", error))?;
-            Ok::<_, Error>((event, raw))
+            Ok::<_, Error>((index as u32, event, raw))
         })
-        .filter_map_ok(|(event, raw)| match event.content {
+        .filter_map_ok(|(index, event, raw)| match event.content {
             EventDetailsV10::ZswapInput { nullifier, .. } => Some(Ok(LedgerEvent::zswap_input(
+                index,
                 raw,
                 nullifier.0.0.to_vec().into(),
             ))),
 
-            EventDetailsV10::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(raw))),
+            EventDetailsV10::ZswapOutput { .. } => Some(Ok(LedgerEvent::zswap_output(index, raw))),
 
             EventDetailsV10::ContractDeploy { .. } => None,
 
@@ -2600,6 +2632,7 @@ where
             } => {
                 let attributes = make_contract_event_attributes_v10(&logged_item, entry_point);
                 Some(Ok(LedgerEvent::contract_event(
+                    index,
                     raw,
                     address.0.0.to_vec().into(),
                     None,
@@ -2607,7 +2640,7 @@ where
                 )))
             }
 
-            EventDetailsV10::ParamChange(..) => Some(Ok(LedgerEvent::param_change(raw))),
+            EventDetailsV10::ParamChange(..) => Some(Ok(LedgerEvent::param_change(index, raw))),
 
             EventDetailsV10::DustInitialUtxo {
                 output,
@@ -2615,6 +2648,7 @@ where
                 generation_index,
                 ..
             } => Some(make_dust_initial_utxo_v10(
+                index,
                 output,
                 generation,
                 generation_index,
@@ -2622,7 +2656,7 @@ where
             )),
 
             EventDetailsV10::DustGenerationDtimeUpdate { update, .. } => {
-                Some(make_dust_generation_dtime_update_v10(update, raw))
+                Some(make_dust_generation_dtime_update_v10(index, update, raw))
             }
 
             EventDetailsV10::DustSpendProcessed {
@@ -2630,6 +2664,7 @@ where
                 commitment,
                 ..
             } => Some(Ok(LedgerEvent::dust_spend_processed(
+                index,
                 raw,
                 nullifier.0.0.to_bytes_le().to_vec().into(),
                 commitment.0.0.to_bytes_le().to_vec().into(),
@@ -2638,7 +2673,9 @@ where
             other => Some(Err(Error::UnsupportedEventVariant(format!("{other:?}")))),
         })
         .flatten()
-        .collect::<Result<_, _>>()
+        .collect::<Result<_, _>>()?;
+
+    Ok((ledger_events, count))
 }
 
 /// Map a v9 `VersionedLogItem` to the corresponding `LedgerEventAttributes`
@@ -3327,6 +3364,7 @@ fn take_either_address(bytes: &[u8], offset: usize) -> Option<AddressOrContract>
 }
 
 fn make_dust_initial_utxo_v9(
+    index: u32,
     output: QualifiedDustOutputV9,
     generation: DustGenerationInfoV9,
     generation_index: u64,
@@ -3362,6 +3400,7 @@ fn make_dust_initial_utxo_v9(
     };
 
     Ok(LedgerEvent::dust_initial_utxo(
+        index,
         raw,
         qualified_output,
         generation_info,
@@ -3370,6 +3409,7 @@ fn make_dust_initial_utxo_v9(
 }
 
 fn make_dust_initial_utxo_v10(
+    index: u32,
     output: QualifiedDustOutputV10,
     generation: DustGenerationInfoV10,
     generation_index: u64,
@@ -3405,6 +3445,7 @@ fn make_dust_initial_utxo_v10(
     };
 
     Ok(LedgerEvent::dust_initial_utxo(
+        index,
         raw,
         qualified_output,
         generation_info,
@@ -3413,6 +3454,7 @@ fn make_dust_initial_utxo_v10(
 }
 
 fn make_dust_generation_dtime_update_v9(
+    index: u32,
     update: TreeInsertionPathV9<DustGenerationInfoV9>,
     raw: ByteVec,
 ) -> Result<LedgerEvent, Error> {
@@ -3450,6 +3492,7 @@ fn make_dust_generation_dtime_update_v9(
         .map_err(|error| Error::Serialize("TreeInsertionPath<DustGenerationInfoV9>", error))?;
 
     Ok(LedgerEvent::dust_generation_dtime_update(
+        index,
         raw,
         generation_info,
         mt_index,
@@ -3458,6 +3501,7 @@ fn make_dust_generation_dtime_update_v9(
 }
 
 fn make_dust_generation_dtime_update_v10(
+    index: u32,
     update: TreeInsertionPathV10<DustGenerationInfoV10>,
     raw: ByteVec,
 ) -> Result<LedgerEvent, Error> {
@@ -3495,6 +3539,7 @@ fn make_dust_generation_dtime_update_v10(
         .map_err(|error| Error::Serialize("TreeInsertionPath<DustGenerationInfoV10>", error))?;
 
     Ok(LedgerEvent::dust_generation_dtime_update(
+        index,
         raw,
         generation_info,
         mt_index,
@@ -4260,6 +4305,53 @@ pub(super) mod tests {
         state::{EntryPointBuf, StateValue},
     };
     use midnight_storage_core_v1::{arena::Sp, db::InMemoryDB};
+
+    /// A ledger event's index is its position in the ledger's event vector, and the count is that
+    /// vector's length, so a variant the indexer drops leaves a gap rather than shifting the events
+    /// after it, including when it is the last.
+    #[test]
+    fn ledger_event_indices_count_dropped_variants() -> Result<(), BoxError> {
+        use midnight_base_crypto_v1::hash::HashOutput;
+        use midnight_coin_structure_v3::{coin::Nullifier, contract::ContractAddress};
+        use midnight_ledger_v9::{
+            events::{Event, EventDetails, EventSource},
+            structure::TransactionHash,
+        };
+
+        let event = |content| Event::<InMemoryDB> {
+            source: EventSource {
+                transaction_hash: TransactionHash(HashOutput([0; 32])),
+                logical_segment: 0,
+                physical_segment: 0,
+            },
+            content,
+        };
+        let zswap_input = |byte| {
+            event(EventDetails::ZswapInput {
+                nullifier: Nullifier(HashOutput([byte; 32])),
+                contract: None,
+            })
+        };
+        let deploy = |byte| {
+            event(EventDetails::ContractDeploy {
+                address: ContractAddress(HashOutput([byte; 32])),
+                initial_state: Default::default(),
+            })
+        };
+        let events = vec![zswap_input(1), deploy(2), zswap_input(3), deploy(4)];
+
+        let (ledger_events, count) = super::make_ledger_events_v9(events)?;
+
+        assert_eq!(
+            ledger_events
+                .iter()
+                .map(|event| event.index)
+                .collect::<Vec<_>>(),
+            [0, 2]
+        );
+        assert_eq!(count, 4);
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_translate() -> Result<(), BoxError> {

@@ -553,6 +553,7 @@ impl LedgerState {
             created_unshielded_utxos,
             spent_unshielded_utxos,
             ledger_events,
+            ledger_event_count,
             fees,
             failure_reason,
             bridge_claim,
@@ -581,6 +582,7 @@ impl LedgerState {
         transaction.created_unshielded_utxos = created_unshielded_utxos;
         transaction.spent_unshielded_utxos = spent_unshielded_utxos;
         transaction.ledger_events = ledger_events;
+        transaction.ledger_event_count = ledger_event_count;
         transaction.paid_fees = fees;
         transaction.estimated_fees = fees;
         transaction.bridge_claim = bridge_claim;
@@ -615,6 +617,7 @@ impl LedgerState {
         let ApplySystemTransactionOutcome {
             created_unshielded_utxos,
             ledger_events,
+            ledger_event_count,
         } = self
             .0
             .apply_system_transaction(&transaction.raw, block_timestamp)
@@ -623,6 +626,7 @@ impl LedgerState {
         // Update transaction.
         transaction.created_unshielded_utxos = created_unshielded_utxos;
         transaction.ledger_events = ledger_events;
+        transaction.ledger_event_count = ledger_event_count;
 
         Ok(Transaction::System(transaction))
     }
@@ -778,8 +782,8 @@ fn retain_applied_contract_actions(
 #[cfg(test)]
 mod contract_action_tests {
     use super::retain_applied_contract_actions;
-    use crate::domain::ContractAction;
-    use indexer_common::domain::{ContractAttributes, TransactionResult};
+    use crate::domain::{ContractAction, RegularTransaction, node};
+    use indexer_common::domain::{ContractAttributes, ProtocolVersion, TransactionResult};
 
     #[test]
     fn retains_only_contract_actions_with_an_applied_execution_phase() {
@@ -829,6 +833,62 @@ mod contract_action_tests {
         assert_eq!(inconsistent, original);
     }
 
+    /// Ordinals and the action count are taken before actions that did not apply are dropped, so
+    /// the retained actions keep their ordinals, gaps included, and the count is unchanged.
+    #[test]
+    fn retained_contract_actions_keep_their_ordinals_and_the_count() {
+        let actions = [
+            action(7, ContractAttributes::Deploy, false),
+            action(8, call(), false),
+            action(9, call(), true),
+            action(u16::MAX, ContractAttributes::Update, false),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, action)| ContractAction {
+            index: index as u32,
+            ..action
+        })
+        .collect();
+        let mut transaction = RegularTransaction::from(node::RegularTransaction {
+            hash: Default::default(),
+            protocol_version: ProtocolVersion::V2_0(2_000_000),
+            raw: Default::default(),
+            identifiers: vec![],
+            contract_actions: actions,
+        });
+        assert_eq!(transaction.contract_action_count, 4);
+
+        retain_applied_contract_actions(
+            &mut transaction.contract_actions,
+            &TransactionResult::PartialSuccess(vec![
+                (0, true),
+                (7, false),
+                (8, false),
+                (9, false),
+                (u16::MAX, true),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            transaction
+                .contract_actions
+                .iter()
+                .map(|action| action.index)
+                .collect::<Vec<_>>(),
+            [2, 3]
+        );
+        assert_eq!(transaction.contract_action_count, 4);
+
+        retain_applied_contract_actions(
+            &mut transaction.contract_actions,
+            &TransactionResult::Failure,
+        )
+        .unwrap();
+        assert!(transaction.contract_actions.is_empty());
+        assert_eq!(transaction.contract_action_count, 4);
+    }
+
     fn call() -> ContractAttributes {
         ContractAttributes::Call {
             entry_point: "entry-point".to_owned(),
@@ -841,6 +901,7 @@ mod contract_action_tests {
         has_guaranteed_transcript: bool,
     ) -> ContractAction {
         ContractAction {
+            index: 0,
             address: Default::default(),
             segment,
             has_guaranteed_transcript,

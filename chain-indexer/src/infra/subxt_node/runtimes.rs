@@ -49,6 +49,9 @@ pub type AtBlock<C> = subxt::client::ClientAtBlock<SubstrateConfig, C>;
 /// Runtime specific block details.
 pub struct BlockDetails {
     pub timestamp: Option<u64>,
+    /// The number of events in `System.Events`: the block's Substrate event indices are
+    /// `0..event_count`.
+    pub event_count: u32,
     /// Transactions in execution order, each with its phase and how it was applied or why it
     /// failed.
     pub transactions: Vec<(Phase, Transaction, Result<Applied, String>)>,
