@@ -2299,3 +2299,334 @@ mod spent_unshielded_utxos_tests {
         assert!(error.is_err(), "spent twice");
     }
 }
+
+#[cfg(test)]
+mod key_tests {
+    use super::testing::storage;
+    use crate::domain::{
+        Block, ContractAction, RegularTransaction, SystemTransaction, Transaction,
+        keys::{self, Ends},
+        node,
+        storage::Storage as _,
+    };
+    use indexer_common::{
+        domain::{
+            ByteArray, ByteVec, ContractAttributes, LedgerEvent, LedgerEventAttributes,
+            LedgerEventGrouping, ProtocolVersion, bridge::BridgeEvent,
+        },
+        infra::pool::sqlite::SqlitePool,
+    };
+
+    const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V2_0(2_000_000);
+
+    fn block(height: u64, event_count: u32, bridge_event_indices: &[u32]) -> Block {
+        Block {
+            hash: ByteArray([height as u8 + 1; 32]),
+            height,
+            protocol_version: PROTOCOL_VERSION,
+            parent_hash: ByteArray([height as u8; 32]),
+            author: None,
+            timestamp: height * 6_000,
+            event_count,
+            dust_registration_events: vec![],
+            bridge_events: bridge_event_indices
+                .iter()
+                .map(|index| {
+                    let event = BridgeEvent::ReserveTransfer {
+                        mc_tx_hash: ByteArray([*index as u8; 32]),
+                        amount: 1,
+                        midnight_tx_hash: ByteArray([*index as u8; 32]),
+                    };
+                    (*index, event)
+                })
+                .collect(),
+            zswap_merkle_tree_root: vec![0].into(),
+            ledger_parameters: vec![0].into(),
+            zswap_end_index: 0,
+            dust_commitment_end_index: 0,
+            dust_generation_end_index: 0,
+            dust_commitment_merkle_tree_root: vec![0].into(),
+            dust_generation_merkle_tree_root: vec![0].into(),
+        }
+    }
+
+    fn ledger_event(index: u32) -> LedgerEvent {
+        LedgerEvent {
+            index,
+            grouping: LedgerEventGrouping::Zswap,
+            raw: vec![0].into(),
+            attributes: LedgerEventAttributes::ZswapOutput,
+            contract_action_id: None,
+            contract_address: None,
+        }
+    }
+
+    fn contract_action(index: u32) -> ContractAction {
+        ContractAction {
+            index,
+            address: ByteVec::from(vec![index as u8; 32]),
+            segment: 0,
+            has_guaranteed_transcript: false,
+            raw_entry_point: None,
+            state_key: None,
+            zswap_state_key: None,
+            extracted_balances: vec![],
+            attributes: ContractAttributes::Deploy,
+        }
+    }
+
+    /// A regular transaction with the stored contract actions and ledger events of the given
+    /// indices, out of the given counts.
+    fn regular(
+        seed: u8,
+        contract_actions: (&[u32], u32),
+        ledger_events: (&[u32], u32),
+    ) -> Transaction {
+        let mut transaction = RegularTransaction::from(node::RegularTransaction {
+            hash: ByteArray([seed; 32]),
+            protocol_version: PROTOCOL_VERSION,
+            raw: vec![seed].into(),
+            identifiers: vec![],
+            contract_actions: vec![],
+        });
+        transaction.zswap_merkle_tree_root = vec![0].into();
+        transaction.contract_actions = contract_actions
+            .0
+            .iter()
+            .copied()
+            .map(contract_action)
+            .collect();
+        transaction.contract_action_count = contract_actions.1;
+        transaction.ledger_events = ledger_events.0.iter().copied().map(ledger_event).collect();
+        transaction.ledger_event_count = ledger_events.1;
+        Transaction::Regular(Box::new(transaction))
+    }
+
+    /// A system transaction with the stored ledger events of the given indices, out of the given
+    /// count.
+    fn system(seed: u8, ledger_events: (&[u32], u32)) -> Transaction {
+        let mut transaction = SystemTransaction::from(node::SystemTransaction {
+            hash: ByteArray([seed; 32]),
+            protocol_version: PROTOCOL_VERSION,
+            raw: vec![seed].into(),
+        });
+        transaction.ledger_events = ledger_events.0.iter().copied().map(ledger_event).collect();
+        transaction.ledger_event_count = ledger_events.1;
+        Transaction::System(transaction)
+    }
+
+    /// Blocks with gaps of every kind: actions that did not apply, ledger events of variants not
+    /// stored (block 1's last one included), Substrate events that are not bridge events, and a
+    /// block without transactions.
+    fn chain() -> Vec<(Block, Vec<Transaction>)> {
+        vec![
+            (block(0, 0, &[]), vec![regular(1, (&[], 0), (&[0, 1], 2))]),
+            (
+                block(1, 6, &[2, 5]),
+                vec![
+                    regular(2, (&[0, 2], 3), (&[0, 2], 4)),
+                    system(3, (&[0], 1)),
+                    regular(4, (&[], 1), (&[0], 2)),
+                ],
+            ),
+            (block(2, 2, &[]), vec![]),
+            (
+                block(3, 4, &[0]),
+                vec![regular(5, (&[1], 2), (&[1, 2], 3)), system(6, (&[], 0))],
+            ),
+        ]
+    }
+
+    /// Save the given blocks, continuing from the ends stored in the database.
+    async fn save(storage: &mut super::Storage, blocks: &[(Block, Vec<Transaction>)]) {
+        let mut ends = storage.get_ends().await.expect("get ends");
+        for (block, transactions) in blocks {
+            let (keys, next) = keys::assign(ends, block, transactions);
+            storage
+                .save_block(block, &keys, &next, &[], &vec![0].into(), None, &[])
+                .await
+                .expect("save block");
+            ends = next;
+        }
+    }
+
+    /// Every key, index and end, in key order.
+    async fn dump(pool: &SqlitePool) -> Vec<Vec<(i64, i64, i64)>> {
+        let queries = [
+            "SELECT id, height, transaction_end FROM blocks ORDER BY id",
+            "SELECT id, contract_action_end, block_event_end FROM blocks ORDER BY id",
+            "SELECT id, ledger_event_end, 0 FROM blocks ORDER BY id",
+            "SELECT id, block_id, transaction_index FROM transactions ORDER BY id",
+            "SELECT id, transaction_id, 0 FROM contract_actions ORDER BY id",
+            "SELECT id, transaction_id, event_index FROM ledger_events ORDER BY id",
+            "SELECT id, block_id, event_index FROM protocol_bridge_events ORDER BY id",
+        ];
+        let mut tables = vec![];
+        for query in queries {
+            tables.push(
+                sqlx::query_as::<_, (i64, i64, i64)>(query)
+                    .fetch_all(&**pool)
+                    .await
+                    .expect("dump"),
+            );
+        }
+        tables
+    }
+
+    /// The same chain gives the same keys, indices and ends in two fresh databases, and in one
+    /// restarted after a block whose last ledger event was not stored, and keys count what the
+    /// chain emitted.
+    #[tokio::test]
+    async fn keys_are_deterministic_across_databases_and_restarts() {
+        let chain = chain();
+
+        let (_a, pool_a, mut storage_a) = storage().await;
+        save(&mut storage_a, &chain).await;
+        let (_b, pool_b, mut storage_b) = storage().await;
+        save(&mut storage_b, &chain).await;
+        let (_c, pool_c, mut storage_c) = storage().await;
+        save(&mut storage_c, &chain[..2]).await;
+        let mut restarted = super::Storage::new(pool_c.clone());
+        save(&mut restarted, &chain[2..]).await;
+
+        let expected = dump(&pool_a).await;
+        assert_eq!(dump(&pool_b).await, expected);
+        assert_eq!(dump(&pool_c).await, expected);
+
+        let [
+            _,
+            _,
+            _,
+            transactions,
+            contract_actions,
+            ledger_events,
+            bridge_events,
+        ] = expected.try_into().expect("seven tables");
+        assert_eq!(
+            transactions,
+            [
+                (0, 0, 0),
+                (1, 1, 0),
+                (2, 1, 1),
+                (3, 1, 2),
+                (4, 3, 0),
+                (5, 3, 1)
+            ]
+        );
+        // Block 1's actions start after block 0's none; transaction 3 applied none of its one.
+        assert_eq!(contract_actions, [(0, 1, 0), (2, 1, 0), (5, 4, 0)]);
+        // Transaction 3's second event is not stored and still counts: transaction 4 starts at 9.
+        assert_eq!(
+            ledger_events,
+            [
+                (0, 0, 0),
+                (1, 0, 1),
+                (2, 1, 0),
+                (4, 1, 2),
+                (6, 2, 0),
+                (7, 3, 0),
+                (10, 4, 1),
+                (11, 4, 2)
+            ]
+        );
+        // Block 1's Substrate events start at 0, as genesis has none; block 3's after block 2's.
+        assert_eq!(bridge_events, [(2, 1, 2), (5, 1, 5), (8, 3, 0)]);
+        assert_eq!(
+            storage_a.get_ends().await.expect("get ends"),
+            Ends {
+                transaction: 6,
+                contract_action: 6,
+                block_event: 12,
+                ledger_event: 12,
+            }
+        );
+    }
+
+    /// A table's rows for one block are split into statements within SQLite's bind limit.
+    #[tokio::test]
+    async fn a_block_beyond_the_bind_limit_is_saved_in_chunks() {
+        // Nine values per ledger event row: 4,000 rows bind 36,000 values, over the 32,766 limit.
+        let events = (0..4_000).collect::<Vec<_>>();
+        let chain = vec![(
+            block(0, 0, &[]),
+            vec![regular(1, (&[], 0), (&events, 4_000))],
+        )];
+
+        let (_dir, pool, mut storage) = storage().await;
+        save(&mut storage, &chain).await;
+
+        let (count, min, max) = sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT count(*), min(id), max(id) FROM ledger_events",
+        )
+        .fetch_one(&*pool)
+        .await
+        .expect("count ledger events");
+        assert_eq!((count, min, max), (4_000, 0, 3_999));
+    }
+
+    /// A DUST generation started and then updated twice in one block keeps the later dtime.
+    #[tokio::test]
+    async fn the_later_dtime_update_in_a_block_wins() {
+        use indexer_common::domain::dust::{DustGenerationInfo, QualifiedDustOutput};
+
+        let generation_info = |dtime| DustGenerationInfo {
+            night_utxo_hash: ByteArray([7; 32]),
+            value: 1,
+            owner: vec![1].into(),
+            nonce: ByteArray([2; 32]),
+            ctime: 0,
+            dtime,
+        };
+        let dust_event = |attributes| LedgerEvent {
+            index: 0,
+            grouping: LedgerEventGrouping::Dust,
+            raw: vec![0].into(),
+            attributes,
+            contract_action_id: None,
+            contract_address: None,
+        };
+        let with_event = |seed, attributes| {
+            let mut transaction = regular(seed, (&[], 0), (&[], 1));
+            let Transaction::Regular(regular) = &mut transaction else {
+                unreachable!("a regular transaction")
+            };
+            regular.ledger_events = vec![dust_event(attributes)];
+            transaction
+        };
+        let update = |dtime| LedgerEventAttributes::DustGenerationDtimeUpdate {
+            generation_info: generation_info(dtime),
+            generation_index: 0,
+            tree_insertion_path: vec![0].into(),
+        };
+        let start = LedgerEventAttributes::DustInitialUtxo {
+            output: QualifiedDustOutput {
+                initial_value: 1,
+                owner: vec![1].into(),
+                nonce: ByteArray([3; 32]),
+                seq: 0,
+                ctime: 0,
+                backing_night: ByteArray([4; 32]),
+                mt_index: 0,
+            },
+            generation_info: generation_info(u64::MAX),
+            generation_index: 0,
+        };
+        let chain = vec![(
+            block(0, 0, &[]),
+            vec![
+                with_event(1, start),
+                with_event(2, update(10)),
+                with_event(3, update(20)),
+            ],
+        )];
+
+        let (_dir, pool, mut storage) = storage().await;
+        save(&mut storage, &chain).await;
+
+        let dtimes = sqlx::query_scalar::<_, Option<i64>>("SELECT dtime FROM dust_generation_info")
+            .fetch_all(&*pool)
+            .await
+            .expect("get dtimes");
+        assert_eq!(dtimes, [Some(20)]);
+    }
+}
