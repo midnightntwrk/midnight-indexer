@@ -19,133 +19,296 @@
 //! its chain index, so the same chain always gives the same keys, whatever is stored, and every key
 //! is known before anything is written.
 
-use crate::domain::{Block, ContractAction, Transaction, extrinsic::EventIndex};
-use indexer_common::domain::{LedgerEvent, bridge::BridgeEvent};
+use crate::domain;
+use derive_more::derive::Deref;
+use indexer_common::domain::{Index, SerializedLedgerStateKey};
 
-/// Per kind, the number of items the chain emitted through a block: the next block's first key.
+/// Defines key types, convertible to the integers they are stored as.
+macro_rules! keys {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(pub(crate) u64);
+
+        impl From<$name> for u64 {
+            fn from(key: $name) -> Self {
+                key.0
+            }
+        }
+
+        impl From<$name> for i64 {
+            fn from(key: $name) -> Self {
+                key.0 as i64
+            }
+        }
+    )*};
+}
+
+/// Gives key types counting items within a block or transaction their offsets.
+macro_rules! counted {
+    ($($name:ident),*) => {$(
+        impl $name {
+            /// The key of the item `index` items after the one of this key.
+            pub(crate) fn at(self, index: Index) -> Self {
+                Self(self.0 + index as u64)
+            }
+        }
+    )*};
+}
+
+keys! {
+    /// A block's key: its height.
+    BlockId,
+    /// A transaction's key: the transactions the chain emitted before it.
+    TransactionId,
+    /// A contract action's key: the contract actions the chain emitted before it, applied or not.
+    ContractActionId,
+    /// A block event's key, under which a bridge event is stored: the Substrate events the
+    /// chain emitted before it.
+    BlockEventId,
+    /// A ledger event's key: the ledger events the chain emitted before it, of every variant.
+    LedgerEventId,
+}
+
+counted!(TransactionId, ContractActionId, BlockEventId, LedgerEventId);
+
+impl TransactionId {
+    /// The key of the transaction after the one of this key.
+    pub(crate) fn next(self) -> Self {
+        // Every Midnight transaction the chain emits is stored, so keys are consecutive: the next
+        // is one on.
+        self.at(1)
+    }
+}
+
+/// Per kind, the key of the next item the chain emits, which is the number it has emitted so far.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Ends {
-    pub transaction: u64,
-    pub contract_action: u64,
-    pub block_event: u64,
-    pub ledger_event: u64,
+pub struct Next {
+    /// The key of the next transaction.
+    pub(crate) transaction: TransactionId,
+    /// The key of the next contract action, counting those not applied.
+    pub(crate) contract_action: ContractActionId,
+    /// The key of the next Substrate event, counting those not stored.
+    pub(crate) block_event: BlockEventId,
+    /// The key of the next ledger event, counting variants not stored.
+    pub(crate) ledger_event: LedgerEventId,
 }
 
-/// A block's key: its height.
-pub fn block_key(height: u64) -> u64 {
-    height
+/// A block with its key.
+#[derive(Debug, Deref)]
+pub struct Block {
+    /// The block's key: its height.
+    pub(crate) id: BlockId,
+    /// The block keyed.
+    #[deref]
+    pub(crate) block: domain::Block,
+    /// The key of the block's Substrate event 0: its bridge events are keyed `at` their index.
+    pub(crate) event_start: BlockEventId,
+    /// The keys the next block starts from.
+    pub(crate) keys: Next,
+    /// The key of the ledger state after the block, as persisted.
+    pub(crate) ledger_state_key: SerializedLedgerStateKey,
 }
 
-/// A block's items with their keys.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockKeys<'a> {
-    pub block: u64,
-    pub transactions: Vec<TransactionKeys<'a>>,
-    /// Bridge events with their Substrate event index.
-    pub bridge_events: Vec<(u64, &'a (EventIndex, BridgeEvent))>,
-}
-
-/// A transaction with its key and the keys of its stored contract actions and ledger events.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TransactionKeys<'a> {
-    pub key: u64,
+/// A transaction with its key.
+#[derive(Debug, Deref)]
+pub struct Transaction {
+    /// The transaction's key.
+    pub(crate) id: TransactionId,
     /// Index among the block's transactions, in execution order.
-    pub index: u32,
-    pub transaction: &'a Transaction,
-    pub contract_actions: Vec<(u64, &'a ContractAction)>,
-    pub ledger_events: Vec<(u64, &'a LedgerEvent)>,
+    pub(crate) index: Index,
+    /// The transaction keyed.
+    #[deref]
+    pub(crate) transaction: domain::Transaction,
+    /// The key of the transaction's contract action 0, emitted or not: its contract actions are
+    /// keyed `at` their index.
+    pub(crate) contract_action_start: ContractActionId,
+    /// The key of the transaction's ledger event 0, emitted or not: its ledger events are keyed
+    /// `at` their index.
+    pub(crate) ledger_event_start: LedgerEventId,
 }
 
-/// Key the given block's items, starting from the ends through the block before, and return the
-/// keys with the ends through this block.
-pub fn assign<'a>(
-    ends: Ends,
-    block: &'a Block,
-    transactions: &'a [Transaction],
-) -> (BlockKeys<'a>, Ends) {
-    let bridge_events = block
-        .bridge_events
-        .iter()
-        .map(|event| (ends.block_event + event.0 as u64, event))
-        .collect();
-
-    let (transactions, ends) = transactions.iter().enumerate().fold(
-        (Vec::with_capacity(transactions.len()), ends),
-        |(mut keyed, ends), (index, transaction)| {
-            let (contract_actions, contract_action_count) = match transaction {
-                Transaction::Regular(transaction) => (
-                    transaction.contract_actions.as_slice(),
+/// Key the given block and its transactions, starting from the keys the block before left next; the
+/// block carries the key of the ledger state persisted after it.
+pub fn assign(
+    keys: Next,
+    block: domain::Block,
+    transactions: Vec<domain::Transaction>,
+    ledger_state_key: SerializedLedgerStateKey,
+) -> (Block, Vec<Transaction>) {
+    let capacity = transactions.len();
+    let (transactions, keys) = transactions.into_iter().enumerate().fold(
+        (Vec::with_capacity(capacity), keys),
+        |(mut transactions, keys), (index, transaction)| {
+            use domain::Transaction::*;
+            let (contract_action_count, ledger_event_count) = match &transaction {
+                Regular(transaction) => (
                     transaction.contract_action_count,
+                    transaction.ledger_event_count,
                 ),
-                Transaction::System(_) => (&[][..], 0),
+                System(transaction) => (0, transaction.ledger_event_count),
             };
-            let (ledger_events, ledger_event_count) = match transaction {
-                Transaction::Regular(transaction) => {
-                    (&transaction.ledger_events, transaction.ledger_event_count)
-                }
-                Transaction::System(transaction) => {
-                    (&transaction.ledger_events, transaction.ledger_event_count)
-                }
-            };
-
-            keyed.push(TransactionKeys {
-                key: ends.transaction + index as u64,
-                index: index as u32,
+            transactions.push(Transaction {
+                id: keys.transaction,
+                index: index as Index,
                 transaction,
-                contract_actions: contract_actions
-                    .iter()
-                    .map(|action| (ends.contract_action + action.index as u64, action))
-                    .collect(),
-                ledger_events: ledger_events
-                    .iter()
-                    .map(|event| (ends.ledger_event + event.index as u64, event))
-                    .collect(),
+                contract_action_start: keys.contract_action,
+                ledger_event_start: keys.ledger_event,
             });
-
-            let ends = Ends {
-                contract_action: ends.contract_action + contract_action_count as u64,
-                ledger_event: ends.ledger_event + ledger_event_count as u64,
-                ..ends
+            let keys = Next {
+                transaction: keys.transaction.next(),
+                contract_action: keys.contract_action.at(contract_action_count),
+                ledger_event: keys.ledger_event.at(ledger_event_count),
+                ..keys
             };
-            (keyed, ends)
+            (transactions, keys)
         },
     );
 
-    let ends = Ends {
-        transaction: ends.transaction + transactions.len() as u64,
-        block_event: ends.block_event + block.event_count as u64,
-        ..ends
+    let event_start = keys.block_event;
+    let keys = Next {
+        block_event: keys.block_event.at(block.event_count),
+        ..keys
+    };
+    let block = Block {
+        id: BlockId(block.height),
+        block,
+        event_start,
+        keys,
+        ledger_state_key,
     };
 
-    (
-        BlockKeys {
-            block: block_key(block.height),
-            transactions,
-            bridge_events,
-        },
-        ends,
-    )
+    (block, transactions)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Ends, assign};
+    use super::{BlockEventId, ContractActionId, LedgerEventId, Next, TransactionId, assign};
     use crate::domain::{
-        Block, ContractAction, RegularTransaction, SystemTransaction, Transaction, node,
+        Block, ContractAction, RegularTransaction, SystemTransaction, Transaction, keys, node,
     };
     use indexer_common::domain::{
-        ByteArray, ContractAttributes, LedgerEvent, LedgerEventAttributes, LedgerEventGrouping,
-        ProtocolVersion, bridge::BridgeEvent,
+        ByteArray, ContractAttributes, Index, LedgerEvent, LedgerEventAttributes,
+        LedgerEventGrouping, ProtocolVersion, bridge::BridgeEvent,
     };
 
+    const KEYS: Next = Next {
+        transaction: TransactionId(10),
+        contract_action: ContractActionId(20),
+        block_event: BlockEventId(30),
+        ledger_event: LedgerEventId(40),
+    };
     const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V2_0(2_000_000);
 
-    fn block(event_count: u32, bridge_event_indices: &[u32]) -> Block {
+    /// Keys count what the chain emitted: the next transaction's starts move past every item its
+    /// transaction emitted, stored or not, so an item the indexer does not store leaves a gap
+    /// instead of shifting the keys after it.
+    #[test]
+    #[allow(
+        clippy::identity_op,
+        reason = "each transaction's count is spelled out, including those that are 0"
+    )]
+    fn keys_count_emitted_items() {
+        let transactions = vec![
+            // Actions 0 and 2 of 4 applied; ledger events 1 and 3 of 5 stored.
+            regular((&[0, 2], 4), (&[1, 3], 5)),
+            system((&[0], 2)),
+            // Failed: no actions applied out of 1, and no ledger events.
+            regular((&[], 1), (&[], 0)),
+            regular((&[0], 1), (&[0, 1], 2)),
+        ];
+
+        let (block, transactions) =
+            assign(KEYS, block(5, 9, &[3, 7]), transactions, Default::default());
+
+        assert_eq!(block.id.0, 5, "a block's key is its height");
+        assert_eq!(block.event_start, BlockEventId(30));
+        assert_eq!(
+            block.keys,
+            Next {
+                transaction: TransactionId(10 + 4),
+                contract_action: ContractActionId(20 + 4 + 0 + 1 + 1),
+                block_event: BlockEventId(30 + 9),
+                ledger_event: LedgerEventId(40 + 5 + 2 + 0 + 2),
+            }
+        );
+        assert_eq!(
+            starts(&transactions),
+            vec![
+                (10, 20, 40),
+                (10 + 1, 20 + 4, 40 + 5),
+                (10 + 2, 20 + 4 + 0, 40 + 5 + 2),
+                (10 + 3, 20 + 4 + 0 + 1, 40 + 5 + 2 + 0),
+            ]
+        );
+    }
+
+    /// The same blocks, assigned again from the same next keys, get the same keys.
+    #[test]
+    fn keys_are_deterministic() {
+        let blocks = || {
+            [
+                (block(0, 4, &[1]), vec![regular((&[0], 2), (&[0, 2], 3))]),
+                (
+                    block(1, 2, &[]),
+                    vec![system((&[1], 2)), regular((&[], 0), (&[], 0))],
+                ),
+            ]
+        };
+        let run = || {
+            blocks()
+                .into_iter()
+                .scan(Next::default(), |keys, (block, transactions)| {
+                    let (block, transactions) =
+                        assign(*keys, block, transactions, Default::default());
+                    *keys = block.keys;
+                    Some((starts(&transactions), block.event_start, block.keys))
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(run(), run());
+    }
+
+    /// A kind the block emits nothing of keeps its next key: an empty block keeps them all, and a
+    /// block whose only transaction emits no contract actions or ledger events moves only the
+    /// transaction and block event keys.
+    #[test]
+    fn kinds_without_items_keep_their_next_keys() {
+        let (empty, transactions) = assign(KEYS, block(5, 0, &[]), vec![], Default::default());
+        assert!(transactions.is_empty());
+        assert_eq!(empty.keys, KEYS);
+
+        let (without_items, _) = assign(
+            empty.keys,
+            block(6, 3, &[]),
+            vec![system((&[], 0))],
+            Default::default(),
+        );
+        assert_eq!(
+            without_items.keys,
+            Next {
+                transaction: TransactionId(10 + 1),
+                block_event: BlockEventId(30 + 3),
+                ..KEYS
+            }
+        );
+    }
+
+    /// A block at the given height, its hash and its parent's derived from it, with the given
+    /// number of Substrate events, bridge events at the given indices among them.
+    fn block(height: u64, event_count: u32, bridge_event_indices: &[u32]) -> Block {
+        // The parent of block 0 has the zero hash.
+        let hash = |height: u64| {
+            let mut hash = [0; 32];
+            hash[24..].copy_from_slice(&height.to_be_bytes());
+            ByteArray(hash)
+        };
         Block {
-            hash: ByteArray([1; 32]),
-            height: 1,
+            hash: hash(height + 1),
+            height,
             protocol_version: PROTOCOL_VERSION,
-            parent_hash: ByteArray([0; 32]),
+            parent_hash: hash(height),
             author: None,
             timestamp: 0,
             event_count,
@@ -171,18 +334,7 @@ mod tests {
         }
     }
 
-    fn ledger_event(index: u32) -> LedgerEvent {
-        LedgerEvent {
-            index,
-            grouping: LedgerEventGrouping::Zswap,
-            raw: Default::default(),
-            attributes: LedgerEventAttributes::ZswapOutput,
-            contract_action_id: None,
-            contract_address: None,
-        }
-    }
-
-    fn contract_action(index: u32) -> ContractAction {
+    fn contract_action(index: Index) -> ContractAction {
         ContractAction {
             index,
             address: Default::default(),
@@ -193,6 +345,17 @@ mod tests {
             zswap_state_key: None,
             extracted_balances: vec![],
             attributes: ContractAttributes::Deploy,
+        }
+    }
+
+    fn ledger_event(index: Index) -> LedgerEvent {
+        LedgerEvent {
+            index,
+            grouping: LedgerEventGrouping::Zswap,
+            raw: Default::default(),
+            attributes: LedgerEventAttributes::ZswapOutput,
+            contract_action_id: None,
+            contract_address: None,
         }
     }
 
@@ -231,113 +394,17 @@ mod tests {
         Transaction::System(transaction)
     }
 
-    const ENDS: Ends = Ends {
-        transaction: 10,
-        contract_action: 20,
-        block_event: 30,
-        ledger_event: 40,
-    };
-
-    /// Keys count what the chain emitted: an item the indexer does not store, in the middle or at
-    /// the end of its transaction, leaves a gap instead of shifting the keys after it.
-    #[test]
-    fn keys_count_emitted_items() {
-        let block = block(9, &[3, 7]);
-        let transactions = [
-            // Actions 0 and 2 of 4 applied; ledger events 1 and 3 of 5 stored.
-            regular((&[0, 2], 4), (&[1, 3], 5)),
-            system((&[0], 2)),
-            // Failed: no actions applied out of 1, and no ledger events.
-            regular((&[], 1), (&[], 0)),
-            regular((&[0], 1), (&[0, 1], 2)),
-        ];
-
-        let (keys, ends) = assign(ENDS, &block, &transactions);
-
-        let transaction_keys = keys.transactions.iter().map(|t| t.key).collect::<Vec<_>>();
-        assert_eq!(transaction_keys, [10, 11, 12, 13]);
-        let action_keys = keys
-            .transactions
+    /// Each transaction's key and the keys its contract actions and ledger events start from.
+    fn starts(transactions: &[keys::Transaction]) -> Vec<(u64, u64, u64)> {
+        transactions
             .iter()
-            .map(|t| {
-                t.contract_actions
-                    .iter()
-                    .map(|(key, _)| *key)
-                    .collect::<Vec<_>>()
+            .map(|transaction| {
+                (
+                    transaction.id.0,
+                    transaction.contract_action_start.0,
+                    transaction.ledger_event_start.0,
+                )
             })
-            .collect::<Vec<_>>();
-        assert_eq!(action_keys, [vec![20, 22], vec![], vec![], vec![25]]);
-        let event_keys = keys
-            .transactions
-            .iter()
-            .map(|t| {
-                t.ledger_events
-                    .iter()
-                    .map(|(key, _)| *key)
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(event_keys, [vec![41, 43], vec![45], vec![], vec![47, 48]]);
-        let bridge_keys = keys
-            .bridge_events
-            .iter()
-            .map(|(key, _)| *key)
-            .collect::<Vec<_>>();
-        assert_eq!(bridge_keys, [33, 37]);
-
-        assert_eq!(
-            ends,
-            Ends {
-                transaction: 14,
-                contract_action: 26,
-                block_event: 39,
-                ledger_event: 49,
-            }
-        );
-    }
-
-    /// The same blocks, assigned again from the same ends, get the same keys and ends.
-    #[test]
-    fn keys_are_deterministic() {
-        let blocks = [
-            (block(4, &[1]), vec![regular((&[0], 2), (&[0, 2], 3))]),
-            (
-                block(2, &[]),
-                vec![system((&[1], 2)), regular((&[], 0), (&[], 0))],
-            ),
-        ];
-        let run = || {
-            blocks
-                .iter()
-                .scan(Ends::default(), |ends, (block, transactions)| {
-                    let (keys, next) = assign(*ends, block, transactions);
-                    *ends = next;
-                    Some((keys, next))
-                })
-                .collect::<Vec<_>>()
-        };
-
-        assert_eq!(run(), run());
-    }
-
-    /// A block without items of a kind leaves that kind's end where it was.
-    #[test]
-    fn empty_kinds_keep_their_ends() {
-        let empty = block(0, &[]);
-        let (keys, ends) = assign(ENDS, &empty, &[]);
-        assert!(keys.transactions.is_empty());
-        assert!(keys.bridge_events.is_empty());
-        assert_eq!(ends, ENDS);
-
-        let (block, transactions) = (block(3, &[]), [system((&[], 0))]);
-        let (_, ends) = assign(ENDS, &block, &transactions);
-        assert_eq!(
-            ends,
-            Ends {
-                transaction: 11,
-                block_event: 33,
-                ..ENDS
-            }
-        );
+            .collect()
     }
 }

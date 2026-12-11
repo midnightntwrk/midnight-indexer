@@ -55,9 +55,9 @@ where
     /// Get dust generation dtime update events for a dust address whose
     /// transaction's block_id is in `(cutoff_block_id, upper_block_id]`, or at most
     /// `upper_block_id` without a cutoff, and whose ledger event key is at least
-    /// `from_event_key`. The stream is ordered by ledger event key. Scoped to `ledger_version`'s dust epoch so the join
-    /// on `night_utxo_hash` cannot also match the same UTXO's row from an epoch
-    /// the fork wiped.
+    /// `from_event_key`. The stream is ordered by ledger event key. An update is matched to the
+    /// generation whose leaf in the generation tree it names, in `ledger_version`'s dust epoch, so
+    /// it cannot match a row from an epoch the fork wiped.
     async fn get_dust_generation_dtime_updates(
         &self,
         dust_address: &[u8],

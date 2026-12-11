@@ -303,13 +303,14 @@ mod tests {
     /// refused with the reindex instruction, naming exactly the migrations edited in place since.
     #[tokio::test]
     async fn test_database_before_chain_derived_keys_is_refused() -> Result<(), Box<dyn StdError>> {
-        // `001_initial.sql`, `007_bridge_events.sql` and `008_contract_events.sql` as that release
-        // shipped them, and their SHA-384 checksums, so the fixtures cannot drift.
+        // `001_initial.sql`, `007_bridge_events.sql`, `008_contract_events.sql` and
+        // `010_dust_generation_epoch.sql` as that release shipped them, and their SHA-384
+        // checksums, so the fixtures cannot drift.
         const BEFORE: &str = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/migrations-before-chain-derived-keys"
         );
-        const BASE_CHECKSUMS: [(i64, &str); 3] = [
+        const BASE_CHECKSUMS: [(i64, &str); 4] = [
             (
                 1,
                 concat!(
@@ -329,6 +330,13 @@ mod tests {
                 concat!(
                     "0d89b9792f21a38ba111299adcf32dbad9a6852110443a293242293f12cc9ae0",
                     "84d5f2e87be9cc1c06ef43bdc452aecb"
+                ),
+            ),
+            (
+                10,
+                concat!(
+                    "9ad8dd400605d0f85f39cba69edd4e28d99e913ea2d8b88950efcea982f9e037",
+                    "43975db7833bdbb5fe19916cfc0d289d"
                 ),
             ),
         ];
@@ -365,7 +373,7 @@ mod tests {
 
         let error = run(&pool).await.expect_err("migration is refused");
         assert!(
-            matches!(&error, Error::ChangedMigrations(versions) if versions == &[1, 7, 8]),
+            matches!(&error, Error::ChangedMigrations(versions) if versions == &[1, 7, 8, 10]),
             "{error:?}"
         );
         assert!(error.to_string().contains("reindex"), "{error}");
