@@ -18,7 +18,6 @@ use thiserror::Error;
 
 /// Version of `011_contract_state_keys.sql`, which drops the contract-state blob columns.
 const CONTRACT_STATE_KEYS_VERSION: i64 = 11;
-
 /// The indexer DB's migrations.
 static MIGRATOR: Migrator = sqlx::migrate!("migrations/sqlite");
 
@@ -158,10 +157,8 @@ async fn refuse_unconvertible_contract_states(pool: &SqlitePool) -> Result<(), E
 pub enum Error {
     #[error("cannot run migrations for sqlite")]
     Migrate(#[from] MigrateError),
-
     #[error("cannot inspect the database before running migrations for sqlite")]
     Inspect(#[from] sqlx::Error),
-
     #[error(
         "refusing to migrate: this database stores contract states as blobs, which \
          011_contract_state_keys.sql drops without converting them; the blobs cannot be \
@@ -170,7 +167,6 @@ pub enum Error {
          docs/reindexing.md"
     )]
     UnconvertibleContractStates,
-
     #[error(
         "refusing to start: this database was created by an indexer version whose schema has \
          since changed (migrations {0:?}), so it must be rebuilt. Wipe both the indexer database \

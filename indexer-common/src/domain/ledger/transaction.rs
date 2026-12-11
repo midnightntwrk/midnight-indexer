@@ -175,7 +175,6 @@ impl<D: DB> Transaction<D> {
                                 raw_entry_point: None,
                                 attributes: ContractAttributes::Deploy,
                             }),
-
                             ContractActionV8::Call(call) => {
                                 let address = serialize_contract_address(call.address)?;
                                 let entry_point = decode_entry_point(call.entry_point.as_ref());
@@ -191,7 +190,6 @@ impl<D: DB> Transaction<D> {
                                     attributes: ContractAttributes::Call { entry_point },
                                 })
                             }
-
                             ContractActionV8::Maintain(update) => Ok(ContractAction {
                                 address: serialize_contract_address(update.address)?,
                                 index: index as u32,
@@ -223,7 +221,6 @@ impl<D: DB> Transaction<D> {
                                 raw_entry_point: None,
                                 attributes: ContractAttributes::Deploy,
                             }),
-
                             ContractActionV9::Call(call) => {
                                 let address = serialize_contract_address_v9(call.address)?;
                                 let entry_point = decode_entry_point(call.entry_point.as_ref());
@@ -239,7 +236,6 @@ impl<D: DB> Transaction<D> {
                                     attributes: ContractAttributes::Call { entry_point },
                                 })
                             }
-
                             ContractActionV9::Maintain(update) => Ok(ContractAction {
                                 address: serialize_contract_address_v9(update.address)?,
                                 index: index as u32,

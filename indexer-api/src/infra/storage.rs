@@ -28,10 +28,8 @@ mod wallet;
 
 #[cfg(test)]
 mod key_zero;
-
 #[cfg(test)]
 mod nullifier_prefix;
-
 #[cfg(test)]
 mod transaction_identifier;
 

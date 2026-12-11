@@ -24,13 +24,10 @@ use thiserror::Error;
 pub struct ZswapLedgerEvent {
     /// The ID of this zswap ledger event.
     id: LegacyId,
-
     /// The hex-encoded serialized event.
     raw: HexEncoded,
-
     /// The maximum ID of all zswap ledger events.
     max_id: LegacyId,
-
     /// The protocol version.
     protocol_version: u32,
 }
@@ -135,13 +132,10 @@ pub struct UnexpectedLedgerEvent(LedgerEventAttributes);
 pub struct ParamChange {
     /// The ID of this dust ledger event.
     id: LegacyId,
-
     /// The hex-encoded serialized event.
     raw: HexEncoded,
-
     /// The maximum ID of all dust ledger events.
     max_id: LegacyId,
-
     /// The protocol version.
     protocol_version: u32,
 }
@@ -151,16 +145,12 @@ pub struct ParamChange {
 pub struct DustInitialUtxo {
     /// The ID of this dust ledger event.
     id: LegacyId,
-
     /// The hex-encoded serialized event.
     raw: HexEncoded,
-
     /// The maximum ID of all dust ledger events.
     max_id: LegacyId,
-
     /// The protocol version.
     protocol_version: u32,
-
     /// The dust output.
     output: DustOutput,
 }
@@ -170,13 +160,10 @@ pub struct DustInitialUtxo {
 pub struct DustGenerationDtimeUpdate {
     /// The ID of this dust ledger event.
     id: LegacyId,
-
     /// The hex-encoded serialized event.
     raw: HexEncoded,
-
     /// The maximum ID of all dust ledger events.
     max_id: LegacyId,
-
     /// The protocol version.
     protocol_version: u32,
 }
@@ -186,13 +173,10 @@ pub struct DustGenerationDtimeUpdate {
 pub struct DustSpendProcessed {
     /// The ID of this dust ledger event.
     id: LegacyId,
-
     /// The hex-encoded serialized event.
     raw: HexEncoded,
-
     /// The maximum ID of all dust ledger events.
     max_id: LegacyId,
-
     /// The protocol version.
     protocol_version: u32,
 }

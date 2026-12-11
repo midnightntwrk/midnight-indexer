@@ -37,7 +37,6 @@ pub struct Block {
     /// (`infra/subxt_node/runtimes/v2_0_0.rs`); always empty for earlier runtimes, where the
     /// pallet does not exist.
     pub bridge_events: Vec<(EventIndex, BridgeEvent)>,
-
     // These fields are set after applying all transactions of this block to the ledger state.
     pub zswap_merkle_tree_root: SerializedZswapMerkleTreeRoot,
     pub ledger_parameters: SerializedLedgerParameters,
