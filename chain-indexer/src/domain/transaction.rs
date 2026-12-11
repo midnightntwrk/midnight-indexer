@@ -80,6 +80,9 @@ pub struct RegularTransaction {
     pub identifiers: Vec<SerializedTransactionIdentifier>,
     #[debug(skip)]
     pub contract_actions: Vec<ContractAction>,
+    /// The number of contract actions the transaction carries, counted before any that did not
+    /// apply are dropped from `contract_actions`.
+    pub contract_action_count: u32,
     pub paid_fees: u128,
     pub estimated_fees: u128,
 
@@ -99,6 +102,8 @@ pub struct RegularTransaction {
     pub spent_unshielded_utxos: Vec<UnshieldedUtxo>,
     #[debug(skip)]
     pub ledger_events: Vec<LedgerEvent>,
+    /// The number of events the ledger emitted, including variants not in `ledger_events`.
+    pub ledger_event_count: u32,
     /// Populated when the underlying transaction is a `ClaimRewards` with
     /// `ClaimKind::CardanoBridge` (a user claiming bridged NIGHT). Set from the indexer-common
     /// apply outcome; `None` for every other transaction.
@@ -113,6 +118,7 @@ impl From<node::RegularTransaction> for RegularTransaction {
             protocol_version: transaction.protocol_version,
             identifiers: transaction.identifiers,
             raw: transaction.raw,
+            contract_action_count: transaction.contract_actions.len() as u32,
             contract_actions: transaction.contract_actions,
             paid_fees: Default::default(),
             estimated_fees: Default::default(),
@@ -127,6 +133,7 @@ impl From<node::RegularTransaction> for RegularTransaction {
             created_unshielded_utxos: Default::default(),
             spent_unshielded_utxos: Default::default(),
             ledger_events: Default::default(),
+            ledger_event_count: 0,
             // Set after applying the transaction; see `apply_regular_transaction`.
             bridge_claim: None,
         }
@@ -146,6 +153,8 @@ pub struct SystemTransaction {
     pub created_unshielded_utxos: Vec<UnshieldedUtxo>,
     #[debug(skip)]
     pub ledger_events: Vec<LedgerEvent>,
+    /// The number of events the ledger emitted, including variants not in `ledger_events`.
+    pub ledger_event_count: u32,
 }
 
 impl From<node::SystemTransaction> for SystemTransaction {
@@ -156,6 +165,7 @@ impl From<node::SystemTransaction> for SystemTransaction {
             raw: transaction.raw,
             created_unshielded_utxos: Default::default(),
             ledger_events: Default::default(),
+            ledger_event_count: 0,
         }
     }
 }

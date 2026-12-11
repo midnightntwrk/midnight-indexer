@@ -839,7 +839,7 @@ async fn index_block(
     }
 
     // Publish BridgeEventIndexed for each c2m-bridge event.
-    for event in &block.bridge_events {
+    for (_, event) in &block.bridge_events {
         publisher
             .publish(&BridgeEventIndexed {
                 block_height: block.height,
@@ -1714,6 +1714,7 @@ mod tests {
         author: Default::default(),
         timestamp: Default::default(),
         state_key: Default::default(),
+        event_count: 0,
         transactions: Default::default(),
         dust_registration_events: Default::default(),
         bridge_events: Default::default(),
@@ -1730,6 +1731,7 @@ mod tests {
         author: Default::default(),
         timestamp: Default::default(),
         state_key: Default::default(),
+        event_count: 0,
         transactions: Default::default(),
         dust_registration_events: Default::default(),
         bridge_events: Default::default(),
@@ -1746,6 +1748,7 @@ mod tests {
         author: Default::default(),
         timestamp: Default::default(),
         state_key: Default::default(),
+        event_count: 0,
         transactions: Default::default(),
         dust_registration_events: Default::default(),
         bridge_events: Default::default(),

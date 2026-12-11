@@ -133,6 +133,7 @@ impl Chain {
         };
 
         LedgerEvent {
+            index: i as u32,
             grouping: LedgerEventGrouping::Zswap,
             raw: ByteVec::from(vec![0; 64]),
             attributes,
@@ -144,6 +145,7 @@ impl Chain {
     fn contract_action(&mut self) -> ContractAction {
         let n = self.next_serial();
         ContractAction {
+            index: 0,
             address: ByteVec::from(bytes(5, n % 16).to_vec()),
             segment: 0,
             has_guaranteed_transcript: false,
@@ -179,6 +181,7 @@ impl Chain {
             raw: ByteVec::from(vec![0; 1_024]),
             identifiers: vec![ByteVec::from(bytes(8, n).to_vec())],
             contract_actions,
+            contract_action_count: shape.contract_actions_per_transaction as u32,
             paid_fees: 1,
             estimated_fees: 1,
             transaction_result: TransactionResult::Success,
@@ -192,6 +195,7 @@ impl Chain {
             created_unshielded_utxos,
             spent_unshielded_utxos: spent,
             ledger_events,
+            ledger_event_count: shape.ledger_events_per_transaction as u32,
             bridge_claim: None,
         }))
     }
@@ -214,6 +218,7 @@ impl Chain {
             parent_hash: ByteArray(bytes(9, self.height - 1)),
             author: None,
             timestamp: self.height * 6_000,
+            event_count: 0,
             dust_registration_events: vec![],
             bridge_events: vec![],
             zswap_merkle_tree_root: ByteVec::from(vec![0; 32]),

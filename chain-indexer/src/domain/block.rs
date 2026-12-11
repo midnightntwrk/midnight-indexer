@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::domain::DustRegistrationEvent;
+use crate::domain::{DustRegistrationEvent, extrinsic::EventIndex};
 use indexer_common::domain::{
     BlockAuthor, BlockHash, BlockNumber, ProtocolVersion, SerializedDustCommitmentMerkleTreeRoot,
     SerializedDustGenerationMerkleTreeRoot, SerializedLedgerParameters,
@@ -28,11 +28,15 @@ pub struct Block {
     pub parent_hash: BlockHash,
     pub author: Option<BlockAuthor>,
     pub timestamp: u64,
+    /// The number of events in `System.Events`: the block's Substrate event indices are
+    /// `0..event_count`.
+    pub event_count: u32,
     pub dust_registration_events: Vec<DustRegistrationEvent>,
-    /// c2m-bridge events (5 variants, see indexer-common::domain::bridge), decoded from
-    /// the node 2.0+ runtime (`infra/subxt_node/runtimes/v2_0_0.rs`); always empty for earlier
-    /// runtimes, where the pallet does not exist.
-    pub bridge_events: Vec<BridgeEvent>,
+    /// c2m-bridge events (5 variants, see indexer-common::domain::bridge), each with its
+    /// Substrate event index, decoded from the node 2.0+ runtime
+    /// (`infra/subxt_node/runtimes/v2_0_0.rs`); always empty for earlier runtimes, where the
+    /// pallet does not exist.
+    pub bridge_events: Vec<(EventIndex, BridgeEvent)>,
 
     // These fields are set after applying all transactions of this block to the ledger state.
     pub zswap_merkle_tree_root: SerializedZswapMerkleTreeRoot,

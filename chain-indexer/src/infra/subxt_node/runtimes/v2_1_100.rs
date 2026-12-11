@@ -86,6 +86,7 @@ pub async fn make_block_details(
         })
         .collect::<Result<Vec<_>, SubxtNodeError>>()?;
 
+    let event_count = events.len() as u32;
     let timestamp = calls.iter().find_map(CallExt::timestamp);
     let transactions = transactions(block, ledger_version, calls, &events);
 
@@ -215,6 +216,7 @@ pub async fn make_block_details(
 
     Ok(BlockDetails {
         timestamp,
+        event_count,
         transactions,
         dust_registration_events,
         bridge_events,
