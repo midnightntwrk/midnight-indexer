@@ -79,6 +79,10 @@ harness           = false
 name              = "preprod_genesis"
 harness           = false
 
+[[bench]]
+name              = "save_block"
+harness           = false
+
 [build-dependencies]
 anyhow             = { workspace = true }
 itertools          = { workspace = true }
