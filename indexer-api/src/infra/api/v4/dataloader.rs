@@ -14,7 +14,10 @@
 use crate::domain::{self, storage::Storage};
 use async_graphql::dataloader::Loader;
 use derive_more::Deref;
-use indexer_common::domain::BlockHash;
+use indexer_common::domain::{
+    BlockHash,
+    id::{ContractAction as ContractActionId, Transaction as TransactionId},
+};
 use itertools::Itertools;
 use std::{collections::HashMap, sync::Arc};
 
@@ -56,14 +59,14 @@ impl<S: Storage> TransactionByIdLoader<S> {
     }
 }
 
-impl<S: Storage> Loader<u64> for TransactionByIdLoader<S> {
+impl<S: Storage> Loader<TransactionId> for TransactionByIdLoader<S> {
     type Value = domain::Transaction;
     type Error = Arc<sqlx::Error>;
 
     async fn load(
         &self,
-        keys: &[u64],
-    ) -> Result<HashMap<u64, domain::Transaction>, Arc<sqlx::Error>> {
+        keys: &[TransactionId],
+    ) -> Result<HashMap<TransactionId, domain::Transaction>, Arc<sqlx::Error>> {
         let transactions = self
             .get_transactions_by_ids(keys)
             .await
@@ -85,14 +88,14 @@ impl<S: Storage> BlockReferenceByTransactionIdLoader<S> {
     }
 }
 
-impl<S: Storage> Loader<u64> for BlockReferenceByTransactionIdLoader<S> {
+impl<S: Storage> Loader<TransactionId> for BlockReferenceByTransactionIdLoader<S> {
     type Value = domain::BlockReference;
     type Error = Arc<sqlx::Error>;
 
     async fn load(
         &self,
-        keys: &[u64],
-    ) -> Result<HashMap<u64, domain::BlockReference>, Arc<sqlx::Error>> {
+        keys: &[TransactionId],
+    ) -> Result<HashMap<TransactionId, domain::BlockReference>, Arc<sqlx::Error>> {
         let block_references = self
             .get_block_references_by_transaction_ids(keys)
             .await
@@ -141,14 +144,14 @@ impl<S: Storage> ContractActionsByTransactionIdLoader<S> {
     }
 }
 
-impl<S: Storage> Loader<u64> for ContractActionsByTransactionIdLoader<S> {
+impl<S: Storage> Loader<TransactionId> for ContractActionsByTransactionIdLoader<S> {
     type Value = Vec<domain::ContractAction>;
     type Error = Arc<sqlx::Error>;
 
     async fn load(
         &self,
-        keys: &[u64],
-    ) -> Result<HashMap<u64, Vec<domain::ContractAction>>, Arc<sqlx::Error>> {
+        keys: &[TransactionId],
+    ) -> Result<HashMap<TransactionId, Vec<domain::ContractAction>>, Arc<sqlx::Error>> {
         let actions = self
             .get_contract_actions_by_transaction_ids(keys)
             .await
@@ -169,14 +172,14 @@ impl<S: Storage> ContractEventsByContractActionIdLoader<S> {
     }
 }
 
-impl<S: Storage> Loader<u64> for ContractEventsByContractActionIdLoader<S> {
+impl<S: Storage> Loader<ContractActionId> for ContractEventsByContractActionIdLoader<S> {
     type Value = Vec<domain::ContractEventRow>;
     type Error = Arc<sqlx::Error>;
 
     async fn load(
         &self,
-        keys: &[u64],
-    ) -> Result<HashMap<u64, Vec<domain::ContractEventRow>>, Arc<sqlx::Error>> {
+        keys: &[ContractActionId],
+    ) -> Result<HashMap<ContractActionId, Vec<domain::ContractEventRow>>, Arc<sqlx::Error>> {
         let events = self
             .get_contract_events_by_contract_action_ids(keys)
             .await

@@ -11,54 +11,94 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use async_graphql::NewType;
+use async_graphql::{
+    ContextSelectionSet, NewType, OutputType, Positioned, ServerResult, Value,
+    parser::types::Field, registry::Registry,
+};
+use derive_more::Display;
+use indexer_common::domain::id::{
+    BlockEvent as BlockEventId, ContractAction as ContractActionId, LedgerEvent as LedgerEventId,
+    Transaction as TransactionId,
+};
+use std::borrow::Cow;
 
-/// An id as the API has always exposed it: a key plus one.
+/// An id as the API has always exposed it: the wire form of an optional identifier, `0` for none
+/// and identifier + 1 for an identifier.
 ///
-/// Keys count from zero, while the ids the database used to assign counted from one, and clients
-/// pass `0` to mean "from the start". Exposing key + 1 keeps both: every id keeps its value and `0`
-/// names no item. Transparent in the schema, where it stays an `Int`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, NewType)]
-pub struct LegacyId(pub u64);
+/// Identifiers count from zero, while the ids the database used to assign counted from one, and
+/// clients pass `0` to mean "from the start". Exposing identifier + 1 keeps both: every id keeps
+/// its value and `0` names no item. Transparent in the schema, where it stays an `Int`. An id is
+/// made only from an identifier, and read back only as an optional identifier.
+#[derive(Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, NewType)]
+pub struct LegacyId(u64);
 
-impl LegacyId {
-    /// The id of the item with the given key.
-    pub fn from_key(key: u64) -> Self {
-        Self(key + 1)
+/// A domain identifier, output as its legacy id: identifier + 1. It is the legacy id in the
+/// schema, so a field holds the identifier its resolvers need and outputs the id clients have
+/// always seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Legacy<I>(pub I);
+
+impl<I: Copy + Send + Sync + Into<LegacyId>> OutputType for Legacy<I> {
+    fn type_name() -> Cow<'static, str> {
+        LegacyId::type_name()
     }
 
-    /// The key of the item this id was made for with [LegacyId::from_key]. An id from a client
-    /// goes through [LegacyId::to_key] instead.
-    pub fn key(self) -> u64 {
-        self.0 - 1
+    fn create_type_info(registry: &mut Registry) -> String {
+        LegacyId::create_type_info(registry)
     }
 
-    /// The key right after the item with this id, where a stream resuming after it starts; `0`
-    /// for the id `0`, which names no item.
-    pub fn after_key(self) -> u64 {
-        self.0
-    }
-
-    /// The key of the item with this id; `None` for `0`, which means "from the start".
-    pub fn to_key(self) -> Option<u64> {
-        self.0.checked_sub(1)
+    async fn resolve(
+        &self,
+        cx: &ContextSelectionSet<'_>,
+        field: &Positioned<Field>,
+    ) -> ServerResult<Value> {
+        Into::<LegacyId>::into(self.0).resolve(cx, field).await
     }
 }
+
+/// Converts between ids and the identifiers of a kind.
+macro_rules! legacy_ids {
+    ($($identifier:ident),*) => {$(
+        impl From<Option<$identifier>> for LegacyId {
+            fn from(identifier: Option<$identifier>) -> Self {
+                Self(identifier.map_or(0, |identifier| u64::from(identifier) + 1))
+            }
+        }
+
+        impl From<$identifier> for LegacyId {
+            fn from(identifier: $identifier) -> Self {
+                Some(identifier).into()
+            }
+        }
+
+        impl From<LegacyId> for Option<$identifier> {
+            fn from(id: LegacyId) -> Self {
+                id.0.checked_sub(1).map($identifier::nth)
+            }
+        }
+    )*};
+}
+
+legacy_ids!(TransactionId, ContractActionId, BlockEventId, LedgerEventId);
 
 #[cfg(test)]
 mod tests {
     use super::LegacyId;
+    use indexer_common::domain::id::Transaction as TransactionId;
 
     #[test]
-    fn ids_are_keys_plus_one_and_zero_is_the_start() {
-        assert_eq!(LegacyId::from_key(0), LegacyId(1));
-        assert_eq!(LegacyId::from_key(41), LegacyId(42));
-        assert_eq!(LegacyId(1).to_key(), Some(0));
-        assert_eq!(LegacyId(42).to_key(), Some(41));
-        assert_eq!(LegacyId(0).to_key(), None);
-        assert_eq!(LegacyId::from_key(7).to_key(), Some(7));
-        assert_eq!(LegacyId::from_key(7).key(), 7);
-        assert_eq!(LegacyId::from_key(7).after_key(), 8);
-        assert_eq!(LegacyId(0).after_key(), 0);
+    fn ids_are_identifiers_plus_one_and_zero_is_none() {
+        assert_eq!(LegacyId::from(TransactionId::nth(0)), LegacyId(1));
+        assert_eq!(LegacyId::from(TransactionId::nth(41)), LegacyId(42));
+        assert_eq!(LegacyId::from(None::<TransactionId>), LegacyId(0));
+        assert_eq!(
+            Option::<TransactionId>::from(LegacyId(1)),
+            Some(TransactionId::nth(0))
+        );
+        assert_eq!(
+            Option::<TransactionId>::from(LegacyId(42)),
+            Some(TransactionId::nth(41))
+        );
+        assert_eq!(Option::<TransactionId>::from(LegacyId(0)), None);
     }
 }

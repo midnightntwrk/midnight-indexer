@@ -18,7 +18,13 @@ use crate::{
 use async_stream::try_stream;
 use fastrace::trace;
 use futures::Stream;
-use indexer_common::{domain::LedgerEventGrouping, stream::flatten_chunks};
+use indexer_common::{
+    domain::{
+        LedgerEventGrouping,
+        id::{LedgerEvent as LedgerEventId, Transaction as TransactionId},
+    },
+    stream::flatten_chunks,
+};
 use indoc::indoc;
 use std::num::NonZeroU32;
 
@@ -26,7 +32,7 @@ impl LedgerEventStorage for Storage {
     async fn get_ledger_events(
         &self,
         grouping: LedgerEventGrouping,
-        mut id: u64,
+        mut id: LedgerEventId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<LedgerEvent, sqlx::Error>> + Send {
         let chunks = try_stream! {
@@ -34,7 +40,7 @@ impl LedgerEventStorage for Storage {
                 let ledger_events = self.get_ledger_events(grouping, id, batch_size).await?;
 
                 match ledger_events.last() {
-                    Some(ledger_event) => id = ledger_event.id + 1,
+                    Some(ledger_event) => id = ledger_event.id.after(),
                     None => break,
                 }
 
@@ -48,7 +54,7 @@ impl LedgerEventStorage for Storage {
     async fn get_ledger_events_by_transaction_id(
         &self,
         grouping: LedgerEventGrouping,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<LedgerEvent>, sqlx::Error> {
         let query = indoc! {"
             SELECT
@@ -66,7 +72,7 @@ impl LedgerEventStorage for Storage {
 
         sqlx::query_as(query)
             .bind(grouping)
-            .bind(transaction_id as i64)
+            .bind(transaction_id)
             .fetch_all(&*self.pool)
             .await
     }
@@ -81,7 +87,7 @@ impl Storage {
     async fn get_ledger_events(
         &self,
         grouping: LedgerEventGrouping,
-        id: u64,
+        id: LedgerEventId,
         batch_size: NonZeroU32,
     ) -> Result<Vec<LedgerEvent>, sqlx::Error> {
         let query = indoc! {"
@@ -101,7 +107,7 @@ impl Storage {
 
         sqlx::query_as(query)
             .bind(grouping)
-            .bind(id as i64)
+            .bind(id)
             .bind(batch_size.get() as i64)
             .fetch_all(&*self.pool)
             .await

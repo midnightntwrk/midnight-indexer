@@ -183,7 +183,7 @@ async fn source_throughput() {
                 .expect("one block at the height before SOURCE_FROM")[0];
             Some(BlockRef {
                 hash,
-                height: (from - 1).into(),
+                height: from - 1,
             })
         }
     };

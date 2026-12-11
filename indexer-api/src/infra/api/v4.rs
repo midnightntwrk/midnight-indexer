@@ -52,9 +52,11 @@ use crate::{
                 ContractActionsByTransactionIdLoader, ContractEventsByContractActionIdLoader,
                 TransactionByIdLoader, TransactionsByBlockIdLoader,
             },
+            legacy_id::LegacyId,
             mutation::Mutation,
             query::Query,
             subscription::Subscription,
+            transaction::Transaction,
         },
     },
 };
@@ -74,7 +76,7 @@ use const_hex::FromHexError;
 use derive_more::{AsRef, Debug, Display};
 use indexer_common::domain::{
     ByteVec, CardanoRewardAddress as DomainCardanoRewardAddress, NetworkId, NoopSubscriber,
-    Subscriber, UnshieldedAddress, ledger::Leases,
+    Subscriber, UnshieldedAddress, id::Transaction as TransactionId, ledger::Leases,
 };
 use indexer_common::telemetry::component;
 use serde::{Deserialize, Serialize};
@@ -540,6 +542,21 @@ where
         Subscription::<S, W, B>::default(),
     )
     .extension(async_graphql::extensions::Tracing)
+}
+
+/// The transaction with the given identifier, loaded via the DataLoader.
+async fn get_transaction_by_id<S: Storage>(
+    id: TransactionId,
+    cx: &Context<'_>,
+) -> ApiResult<Transaction<S>> {
+    let transaction = cx
+        .get_transaction_by_id_loader::<S>()
+        .load_one(id)
+        .await
+        .map_err_into_server_error(|| format!("get transaction by id {}", LegacyId::from(id)))?
+        .some_or_server_error(|| format!("transaction with id {} not found", LegacyId::from(id)))?;
+
+    Ok(transaction.into())
 }
 
 /// Resolve the block height for the given optional block offset. If it is a block height, it is

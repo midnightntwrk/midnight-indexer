@@ -11,8 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Keys count from zero, so the first item of every kind has key `0`, which no stream may take for
-//! "none" and skip. Each test starts a stream where its subscription starts without a cursor.
+//! Identifiers count from zero, so the first item of every kind has identifier `0`, which no stream
+//! may take for "none" and skip. Each test opens a stream from where its subscription starts when
+//! given no cursor, and expects that first item.
 
 use crate::{
     domain::storage::{
@@ -28,6 +29,9 @@ use indexer_common::{
     domain::{
         ByteArray, LedgerEventAttributes, LedgerEventGrouping, ProtocolVersion,
         dust::DustGenerationInfo,
+        id::{
+            BlockEvent as BridgeEventId, LedgerEvent as LedgerEventId, Transaction as TransactionId,
+        },
     },
     infra::{
         migrations,
@@ -37,9 +41,9 @@ use indexer_common::{
 use indoc::indoc;
 use std::num::NonZeroU32;
 
-const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V2_1(2_001_000);
-const OWNER: [u8; 32] = [7; 32];
 const NIGHT_UTXO_HASH: [u8; 32] = [8; 32];
+const OWNER: [u8; 32] = [7; 32];
+const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V2_1(2_001_000);
 
 fn batch_size() -> NonZeroU32 {
     NonZeroU32::new(10).unwrap()
@@ -47,7 +51,7 @@ fn batch_size() -> NonZeroU32 {
 
 /// A genesis block with the first transaction, the first ledger event (a DUST generation dtime
 /// update with its generation), an unshielded UTXO the transaction creates, and the first bridge
-/// event: every one of them with key `0`.
+/// event: every one of them with identifier `0`.
 async fn storage() -> (impl Sized, Storage) {
     let dir = tempfile::tempdir().expect("create tempdir");
     let url = dir.path().join("indexer.sqlite").display().to_string();
@@ -165,12 +169,19 @@ async fn first_transaction_is_streamed_by_unshielded_address() {
     let (_dir, storage) = storage().await;
 
     let transactions = storage
-        .get_transactions_by_unshielded_address(ByteArray(OWNER), 0, batch_size())
+        .get_transactions_by_unshielded_address(
+            ByteArray(OWNER),
+            TransactionId::default(),
+            batch_size(),
+        )
         .try_collect::<Vec<_>>()
         .await
         .expect("get transactions");
 
-    assert_eq!(transactions.iter().map(|t| t.id()).collect::<Vec<_>>(), [0]);
+    assert_eq!(
+        transactions.iter().map(|t| t.id()).collect::<Vec<_>>(),
+        [TransactionId::nth(0)]
+    );
 }
 
 #[tokio::test]
@@ -178,13 +189,20 @@ async fn first_ledger_event_is_streamed() {
     let (_dir, storage) = storage().await;
 
     let ledger_events = storage
-        .get_ledger_events(LedgerEventGrouping::Dust, 0, batch_size())
+        .get_ledger_events(
+            LedgerEventGrouping::Dust,
+            LedgerEventId::default(),
+            batch_size(),
+        )
         .await
         .try_collect::<Vec<_>>()
         .await
         .expect("get ledger events");
 
-    assert_eq!(ledger_events.iter().map(|e| e.id).collect::<Vec<_>>(), [0]);
+    assert_eq!(
+        ledger_events.iter().map(|e| e.id).collect::<Vec<_>>(),
+        [LedgerEventId::nth(0)]
+    );
 }
 
 #[tokio::test]
@@ -196,7 +214,7 @@ async fn first_ledger_event_is_a_dust_generation_dtime_update() {
             &OWNER,
             None,
             0,
-            0,
+            LedgerEventId::default(),
             batch_size(),
             PROTOCOL_VERSION.ledger_version(),
         )
@@ -210,7 +228,7 @@ async fn first_ledger_event_is_a_dust_generation_dtime_update() {
             .iter()
             .map(|u| u.ledger_event_id)
             .collect::<Vec<_>>(),
-        [0]
+        [LedgerEventId::nth(0)]
     );
 }
 
@@ -219,7 +237,7 @@ async fn first_bridge_event_is_streamed() {
     let (_dir, storage) = storage().await;
 
     let filter = BridgeEventFilter {
-        key_from: Some(0),
+        id_from: Some(BridgeEventId::default()),
         ..Default::default()
     };
     let events = storage
@@ -227,5 +245,8 @@ async fn first_bridge_event_is_streamed() {
         .await
         .expect("get bridge events");
 
-    assert_eq!(events.iter().map(|e| e.id).collect::<Vec<_>>(), [0]);
+    assert_eq!(
+        events.iter().map(|e| e.id).collect::<Vec<_>>(),
+        [BridgeEventId::nth(0)]
+    );
 }

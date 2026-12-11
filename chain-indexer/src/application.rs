@@ -22,7 +22,7 @@ use crate::{
     domain::{
         Block, BlockRef, DParameter, LedgerState, SystemParametersChange, TermsAndConditions,
         Transaction,
-        keys::{self, Next},
+        id::{self, Next},
         node, should_bump_first_regular_tblock,
         storage::Storage,
     },
@@ -114,7 +114,7 @@ fn gc_catch_up_interval_default() -> NonZeroU32 {
 pub async fn run<S, E>(
     config: Config,
     metrics: bool,
-    blocks: impl FnOnce(Option<BlockRef>) -> (S, watch::Receiver<Option<BlockRef<BlockNumber>>>),
+    blocks: impl FnOnce(Option<BlockRef>) -> (S, watch::Receiver<Option<BlockRef>>),
     mut storage: impl Storage,
     publisher: impl Publisher,
     leases: Leases,
@@ -157,8 +157,11 @@ where
         .context("get highest block timestamp")?
         .unwrap_or(0);
 
-    // The keys the next block starts from.
-    let initial_keys = storage.get_next_keys().await.context("get next keys")?;
+    // The identifiers the next block starts from.
+    let initial = storage
+        .get_next_ids()
+        .await
+        .context("get next identifiers")?;
 
     // From here on, SIGTERM cancels the startup tasks, then ends the indexing below.
     let cancel = CancellationToken::new();
@@ -282,7 +285,7 @@ where
 
         async move {
             while finalized.changed().await.is_ok() {
-                let tip = (*finalized.borrow_and_update()).map(BlockRef::from);
+                let tip = *finalized.borrow_and_update();
                 if let Some(tip) = tip {
                     info!(hash:% = tip.hash, height = tip.height; "highest finalized block on node");
                     *highest_block_on_node.write() = Some(tip);
@@ -303,7 +306,7 @@ where
             let mut blocks = pin!(blocks);
             let mut caught_up = false;
             let mut parent_block_timestamp = initial_parent_block_timestamp;
-            let mut keys = initial_keys;
+            let mut next = initial;
             let mut blocks_since_gc = 0;
             let mut blocks_since_arena_metrics = 0;
 
@@ -317,7 +320,7 @@ where
                     &highest_block_on_node,
                     &mut caught_up,
                     &mut parent_block_timestamp,
-                    &mut keys,
+                    &mut next,
                     &mut storage,
                     &mut stored_system_parameters,
                     &publisher,
@@ -468,7 +471,7 @@ async fn get_and_index_block<E>(
     highest_block_on_node: &Arc<RwLock<Option<BlockRef>>>,
     caught_up: &mut bool,
     parent_block_timestamp: &mut u64,
-    keys: &mut Next,
+    next: &mut Next,
     storage: &mut impl Storage,
     stored_system_parameters: &mut SystemParameters,
     publisher: &impl Publisher,
@@ -492,7 +495,7 @@ where
         highest_block_on_node,
         caught_up,
         parent_block_timestamp,
-        keys,
+        next,
         storage,
         stored_system_parameters,
         publisher,
@@ -528,7 +531,7 @@ async fn index_block(
     highest_block_on_node: &Arc<RwLock<Option<BlockRef>>>,
     caught_up: &mut bool,
     parent_block_timestamp: &mut u64,
-    keys: &mut Next,
+    next: &mut Next,
     storage: &mut impl Storage,
     stored_system_parameters: &mut SystemParameters,
     publisher: &impl Publisher,
@@ -735,18 +738,17 @@ async fn index_block(
         metrics.record_index_contract_states(index_contract_states_started.elapsed());
     }
 
-    // Determine whether caught up, also allowing to fall back a little in that state.
-    // Use saturating subtraction to handle the case where streams are temporarily out of order.
-    // The two subscriptions (highest_blocks and finalized_blocks) are independent with no
-    // ordering guarantee, so node_block_height < block.height may happen under certain rare
-    // conditions. This will produce 0 when node_block_height < block.height, treating it as
-    // caught up.
-    // Using u32::MAX when node_block_height initially is None obviously results in "not caught up"
-    // and hence prevents from prematurely signaling readiness.
+    // Determine whether caught up, also allowing to fall back a little in that state. Use
+    // saturating subtraction to handle the case where streams are temporarily out of order. The two
+    // subscriptions (highest_blocks and finalized_blocks) are independent with no ordering
+    // guarantee, so node_block_height < block.height may happen under certain rare conditions. This
+    // will produce 0 when node_block_height < block.height, treating it as caught up. Using
+    // BlockNumber::MAX when node_block_height initially is None obviously results in "not caught
+    // up" and hence prevents from prematurely signaling readiness.
     let node_block_height = highest_block_on_node
         .read()
         .map(|BlockRef { height, .. }| height)
-        .unwrap_or(u64::MAX);
+        .unwrap_or(BlockNumber::MAX);
     let distance = node_block_height.saturating_sub(block.height);
     let max_distance = if *caught_up {
         caught_up_max_distance + caught_up_leeway
@@ -754,7 +756,7 @@ async fn index_block(
         caught_up_max_distance
     };
     let old_caught_up = *caught_up;
-    *caught_up = distance <= max_distance as u64;
+    *caught_up = distance <= max_distance;
     if old_caught_up != *caught_up {
         info!(caught_up:%; "caught-up status changed")
     }
@@ -796,21 +798,16 @@ async fn index_block(
     // Save the block with its related data and system parameters atomically.
     let index_storage_started = Instant::now();
     // The ledger state key is also returned below, for the next block.
-    let (block, transactions) = keys::assign(*keys, block, transactions, ledger_state_key.clone());
+    let (block, transactions) = id::assign(*next, block, transactions, ledger_state_key.clone());
     // What is needed once the block and its transactions are moved into storage.
-    let next_keys = block.keys;
+    let next_identifiers = block.next;
     let (height, hash, parent_hash, protocol_version) = (
         block.height,
         block.hash,
         block.parent_hash,
         block.protocol_version,
     );
-    // The last regular transaction's key, as wallet indexing scans up to it.
-    let max_transaction_id = transactions
-        .iter()
-        .rev()
-        .find(|transaction| matches!(transaction.transaction, Transaction::Regular(_)))
-        .map(|transaction| transaction.id.into());
+    let max_transaction_id = id::last_regular(&transactions);
     let addresses = transactions
         .iter()
         .flat_map(|transaction| match &transaction.transaction {
@@ -825,9 +822,8 @@ async fn index_block(
         .map(|utxo| utxo.owner)
         .collect::<HashSet<_>>();
     let bridge_events = block
-        .bridge_events
-        .iter()
-        .map(|(index, event)| (block.event_start.at(*index), event.clone()))
+        .bridge_events()
+        .map(|(id, event)| (id, event.clone()))
         .collect::<Vec<_>>();
     let stats = metrics.map(|_| {
         BlockStats::new(
@@ -845,7 +841,7 @@ async fn index_block(
         )
         .await
         .context("save block")?;
-    *keys = next_keys;
+    *next = next_identifiers;
     if let Some(metrics) = metrics {
         metrics.record_index_storage(index_storage_started.elapsed());
     }
@@ -876,10 +872,10 @@ async fn index_block(
     }
 
     // Publish BridgeEventIndexed for each c2m-bridge event.
-    for (key, event) in bridge_events {
+    for (id, event) in bridge_events {
         publisher
             .publish(&BridgeEventIndexed {
-                key: key.into(),
+                id,
                 block_height: height,
                 event,
             })
@@ -1022,7 +1018,7 @@ mod tests {
         domain::{
             Block, BlockRef, ContractStateTranslation, DParameter, LatestContractAction,
             LedgerState, SystemParametersChange, TermsAndConditions,
-            keys::{self, Next},
+            id::{self, Next},
             node,
             storage::Storage,
         },
@@ -1032,7 +1028,7 @@ mod tests {
         domain::{
             BlockHash, ByteArray, ByteVec, LedgerVersion, Message, NetworkId, ProtocolVersion,
             Publisher, SerializedContractStateKey, SerializedLedgerStateKey,
-            SerializedZswapStateKey, ledger::Leases,
+            SerializedZswapStateKey, id::ContractAction as ContractActionId, ledger::Leases,
         },
         error::BoxError,
         infra::pool::sqlite::SqlitePool,
@@ -1191,7 +1187,7 @@ mod tests {
                 terms_and_conditions,
             };
             let (block, transactions) =
-                keys::assign(Next::default(), block, vec![], Default::default());
+                id::assign(Next::default(), block, vec![], Default::default());
             storage
                 .save_block(block, transactions, Some(&change), &[])
                 .await?;
@@ -1271,7 +1267,7 @@ mod tests {
                 &stored,
             );
             let (block, transactions) =
-                keys::assign(Next::default(), block, vec![], Default::default());
+                id::assign(Next::default(), block, vec![], Default::default());
             storage
                 .save_block(block, transactions, change.as_ref(), &[])
                 .await?;
@@ -1636,10 +1632,10 @@ mod tests {
     impl Storage for MockStorage {
         async fn save_block(
             &mut self,
-            _block: keys::Block,
-            _transactions: Vec<keys::Transaction>,
+            _block: id::Block,
+            _transactions: Vec<id::Transaction>,
             system_parameters_change: Option<&SystemParametersChange>,
-            _contract_state_translations: &[(u64, ContractStateTranslation)],
+            _contract_state_translations: &[(ContractActionId, ContractStateTranslation)],
         ) -> Result<(), sqlx::Error> {
             if self.fail_saves {
                 return Err(sqlx::Error::PoolClosed);
@@ -1650,13 +1646,13 @@ mod tests {
             Ok(())
         }
 
-        async fn get_next_keys(&self) -> Result<Next, sqlx::Error> {
+        async fn get_next_ids(&self) -> Result<Next, sqlx::Error> {
             Ok(Next::default())
         }
 
         async fn get_latest_contract_actions(
             &self,
-        ) -> Result<Vec<(u64, LatestContractAction)>, sqlx::Error> {
+        ) -> Result<Vec<(ContractActionId, LatestContractAction)>, sqlx::Error> {
             Ok(vec![])
         }
 

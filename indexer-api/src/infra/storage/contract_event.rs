@@ -25,6 +25,9 @@ use crate::{
 use async_stream::try_stream;
 use fastrace::trace;
 use futures::Stream;
+use indexer_common::domain::id::{
+    ContractAction as ContractActionId, LedgerEvent as LedgerEventId,
+};
 use indexer_common::stream::flatten_chunks;
 use indoc::indoc;
 use std::num::NonZeroU32;
@@ -58,7 +61,7 @@ impl ContractEventStorage for Storage {
     async fn get_contract_events_from_id(
         &self,
         filter: &ContractEventFilter,
-        mut id: u64,
+        mut id: LedgerEventId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<ContractEventRow, sqlx::Error>> + Send {
         let chunks = try_stream! {
@@ -66,7 +69,7 @@ impl ContractEventStorage for Storage {
                 let rows = self.get_contract_events_chunk(filter, id, batch_size).await?;
 
                 match rows.last() {
-                    Some(last) => id = last.id + 1,
+                    Some(last) => id = last.id.after(),
                     None => break,
                 }
 
@@ -80,8 +83,8 @@ impl ContractEventStorage for Storage {
     #[trace]
     async fn get_contract_events_by_contract_action_ids(
         &self,
-        ids: &[u64],
-    ) -> Result<Vec<(u64, ContractEventRow)>, sqlx::Error> {
+        ids: &[ContractActionId],
+    ) -> Result<Vec<(ContractActionId, ContractEventRow)>, sqlx::Error> {
         if ids.is_empty() {
             return Ok(vec![]);
         }
@@ -105,7 +108,7 @@ impl ContractEventStorage for Storage {
 
             let mut separated = query_builder.separated(", ");
             for id in ids {
-                separated.push_bind(*id as i64);
+                separated.push_bind(*id);
             }
             query_builder.push(") ORDER BY ledger_events.id");
 
@@ -117,7 +120,7 @@ impl ContractEventStorage for Storage {
 
         Ok(rows
             .into_iter()
-            .filter_map(|row| row.contract_action_id.map(|key| (key, row)))
+            .filter_map(|row| row.contract_action_id.map(|id| (id, row)))
             .collect())
     }
 }
@@ -130,13 +133,13 @@ impl Storage {
     async fn get_contract_events_chunk(
         &self,
         filter: &ContractEventFilter,
-        id: u64,
+        id: LedgerEventId,
         batch_size: NonZeroU32,
     ) -> Result<Vec<ContractEventRow>, sqlx::Error> {
         let mut query_builder = base_query_builder(filter);
         query_builder
             .push(" AND ledger_events.id >= ")
-            .push_bind(id as i64)
+            .push_bind(id)
             .push(" ORDER BY ledger_events.id LIMIT ")
             .push_bind(batch_size.get() as i64);
 

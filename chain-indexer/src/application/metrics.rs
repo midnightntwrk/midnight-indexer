@@ -12,7 +12,7 @@
 // limitations under the License.
 
 use crate::domain::Transaction;
-use indexer_common::domain::ContractAttributes;
+use indexer_common::domain::{BlockNumber, ContractAttributes};
 use metrics::{Counter, Gauge, Histogram, counter, gauge, histogram};
 use std::time::Duration;
 
@@ -65,7 +65,7 @@ pub struct Metrics {
 
 impl Metrics {
     pub fn new(
-        block_height: Option<u64>,
+        block_height: Option<BlockNumber>,
         transaction_count: u64,
         (contract_deploy_count, contract_call_count, contract_update_count): (u64, u64, u64),
     ) -> Self {
@@ -100,7 +100,7 @@ impl Metrics {
         };
 
         if let Some(block_height) = block_height {
-            metrics.block_height.absolute(block_height);
+            metrics.block_height.absolute(block_height.into());
         }
         metrics.transaction_count.absolute(transaction_count);
         metrics
@@ -116,13 +116,13 @@ impl Metrics {
 
     pub fn update(
         &self,
-        block_height: u64,
+        block_height: BlockNumber,
         stats: &BlockStats,
-        node_block_height: u64,
+        node_block_height: BlockNumber,
         caught_up: bool,
     ) {
-        self.block_height.absolute(block_height);
-        self.node_block_height.absolute(node_block_height);
+        self.block_height.absolute(block_height.into());
+        self.node_block_height.absolute(node_block_height.into());
         self.caught_up.set(f64::from(caught_up));
         self.transaction_count.increment(stats.transactions);
         self.contract_call_count.increment(stats.contract_calls);

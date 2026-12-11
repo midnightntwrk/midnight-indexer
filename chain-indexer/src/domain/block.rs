@@ -15,15 +15,15 @@ use crate::domain::{DustRegistrationEvent, extrinsic::EventIndex};
 use indexer_common::domain::{
     BlockAuthor, BlockHash, BlockNumber, ProtocolVersion, SerializedDustCommitmentMerkleTreeRoot,
     SerializedDustGenerationMerkleTreeRoot, SerializedLedgerParameters,
-    SerializedZswapMerkleTreeRoot, bridge::BridgeEvent,
+    SerializedZswapMerkleTreeRoot, ZswapIndex, bridge::BridgeEvent,
 };
-use std::{fmt::Debug, num::TryFromIntError};
+use std::fmt::Debug;
 
 #[derive(Debug, Clone)]
 pub struct Block {
     // These fields come from the node.
     pub hash: BlockHash,
-    pub height: u64,
+    pub height: BlockNumber,
     pub protocol_version: ProtocolVersion,
     pub parent_hash: BlockHash,
     pub author: Option<BlockAuthor>,
@@ -40,36 +40,16 @@ pub struct Block {
     // These fields are set after applying all transactions of this block to the ledger state.
     pub zswap_merkle_tree_root: SerializedZswapMerkleTreeRoot,
     pub ledger_parameters: SerializedLedgerParameters,
-    pub zswap_end_index: u64,
+    pub zswap_end_index: ZswapIndex,
     pub dust_commitment_end_index: u64,
     pub dust_generation_end_index: u64,
     pub dust_commitment_merkle_tree_root: SerializedDustCommitmentMerkleTreeRoot,
     pub dust_generation_merkle_tree_root: SerializedDustGenerationMerkleTreeRoot,
 }
 
-/// A block by hash and height; the height is a `u64`, or the runtime's [BlockNumber].
+/// A block by hash and height.
 #[derive(Debug, Clone, Copy)]
-pub struct BlockRef<N = u64> {
+pub struct BlockRef {
     pub hash: BlockHash,
-    pub height: N,
-}
-
-impl From<BlockRef<BlockNumber>> for BlockRef {
-    fn from(BlockRef { hash, height }: BlockRef<BlockNumber>) -> Self {
-        Self {
-            hash,
-            height: height.into(),
-        }
-    }
-}
-
-impl TryFrom<BlockRef> for BlockRef<BlockNumber> {
-    type Error = TryFromIntError;
-
-    fn try_from(BlockRef { hash, height }: BlockRef) -> Result<Self, Self::Error> {
-        Ok(Self {
-            hash,
-            height: height.try_into()?,
-        })
-    }
+    pub height: BlockNumber,
 }

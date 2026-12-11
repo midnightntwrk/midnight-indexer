@@ -6,17 +6,17 @@ genesis, which means **wiping both stores together** and letting chain-indexer
 rebuild them from the node.
 
 > [!CAUTION]
-> **Despite living in `migrations/`, `009`/`011_contract_state_keys.sql` converts
+> **Despite living in `migrations/`, `011_contract_state_keys.sql` converts
 > nothing.** It drops the contract-state blob columns and adds empty key columns.
 > Your existing contract states are not carried forward and cannot be recovered
 > afterwards, by any version. Do not read "migration" here as "upgrade in place".
 
-The schema change below requires a genesis reindex. Other fixes can require
+The schema changes below require a genesis reindex. Other fixes can require
 historical replay depending on the data already indexed; see
 [SPO identity fixes and historical data](#spo-identity-fixes-and-historical-data).
 
-The indexer refuses to apply that migration to a database that still
-holds contract states as blobs, so an accidental in-place upgrade fails safe and
+The indexer refuses to start against a database migrated by a version whose
+migrations have changed since, so an accidental in-place upgrade fails safe and
 leaves the database readable by the version that wrote it. The check runs on
 startup, before the migrations.
 
@@ -52,7 +52,7 @@ keep the other. Don't.
   fixed, reindex from genesis.
 
 - **Contract states stored as arena keys** (the release that introduces
-  `009`/`011_contract_state_keys.sql`). `contract_actions.state` and
+  `011_contract_state_keys.sql`). `contract_actions.state` and
   `contract_actions.zswap_state` held a full serialized state per action, one copy
   per action even when the state had not changed — on preprod 301 GB of a 292 GB
   database, with individual states reported at around 860 KB. Both columns are
@@ -63,30 +63,27 @@ keep the other. Don't.
 
   The old blobs cannot be converted: the arena nodes they would have to point at
   were garbage collected long ago, and a migration cannot replay the chain to
-  recreate them. chain-indexer therefore refuses to start against a database
-  whose `contract_actions` have no keys, rather than serving empty states:
+  recreate them. Such a database predates the identifier change below, so it is
+  refused with that change's message, before the migrations run.
 
-  ```text
-  found contract actions with no contract state key; they were indexed by a
-  version that stored contract states as blobs, which cannot be converted.
-  ```
-
-- **Keys derived from chain state** (the release that edits `001_initial.sql`,
+- **Identifiers derived from chain state** (the release that edits
+  `001_initial.sql`, `002_dust_generations_qdo_fields.sql`,
   `007_bridge_events.sql`, `008_contract_events.sql` and
-  `010_dust_generation_epoch.sql` in place). Blocks are keyed
+  `010_dust_generation_epoch.sql` in place). Blocks are identified
   by height, and transactions, contract actions, ledger events and bridge events by
   counts of what the chain emitted, with their indices in the block or transaction
-  stored alongside; see [Keys](./architecture.md#keys). Data indexed before has
+  stored alongside; see [Identifiers](./architecture.md#identifiers). Data indexed before has
   database-assigned ids and none of the new columns, so it cannot be converted.
   Block and transaction ids keep their values. Contract action, ledger event and
   bridge event ids change, as they now count what the chain emitted, gaps
   included: clients must discard such ids and cursors stored before the reindex,
   and resume from a block height. The indexer refuses to start against a database
-  migrated by an earlier version, before running any migration:
+  migrated by an earlier version, before running any migration, naming those of
+  the edited migrations the database has applied:
 
   ```text
   refusing to start: this database was created by an indexer version whose schema
-  has since changed (migrations [1, 7, 8, 10]), so it must be rebuilt.
+  has since changed (migrations [1, 2, 7, 8, 10]), so it must be rebuilt.
   ```
 
 ## SPO identity fixes and historical data
@@ -133,6 +130,11 @@ fix(chain-indexer): read authors from parent state
 REINDEX: session-change block authors stay wrong until reindexed
 ```
 
+Editing an applied migration in place is how a schema change forces the reindex:
+the indexer compares each applied migration's checksum with its own, and refuses
+the database on any difference, a changed comment included. Edit an applied
+migration only when a reindex is intended, and add a new migration otherwise.
+
 The PR carries the `reindex` label. A squash merge joins the PR's commit
 messages into one, so whoever merges moves the `REINDEX:` line to the end of the
 squash message, where git-cliff reads trailers. The PR template's checklist
@@ -171,8 +173,8 @@ promote".
 
    > [!WARNING]
    > Do **not** copy or restore the primary's files onto the secondary to "get a
-   > head start". A copy carries the primary's blob-era contract actions, the
-   > migration is refused, and the sync window is wasted. Empty is the point.
+   > head start". A copy carries the primary's schema and data, the indexer
+   > refuses it, and the sync window is wasted. Empty is the point.
 
 2. Deploy the new version to the secondary with `run_migrations: true`. It creates
    both files and begins at genesis.

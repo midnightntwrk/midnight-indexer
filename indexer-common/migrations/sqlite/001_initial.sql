@@ -13,12 +13,12 @@ CREATE TABLE blocks (
   ledger_parameters BLOB NOT NULL,
   ledger_state_key BLOB NOT NULL,
   -- Per kind, the running total of items the chain emitted through this block, stored or not: the
-  -- next block's first key. A period's count is the difference of two blocks' totals.
+  -- next block's first identifier. A period's count is the difference of two blocks' totals.
   transaction_total INTEGER NOT NULL,
   contract_action_total INTEGER NOT NULL,
   block_event_total INTEGER NOT NULL,
   ledger_event_total INTEGER NOT NULL,
-  -- A block's key is its height.
+  -- A block's identifier is its height.
   CHECK (id = height)
 );
 --------------------------------------------------------------------------------
@@ -148,14 +148,13 @@ CREATE TABLE wallets (
   id BLOB PRIMARY KEY, -- UUID
   viewing_key_hash BLOB NOT NULL UNIQUE,
   viewing_key BLOB NOT NULL, -- Ciphertext with nonce, no longer unique!
-  wanted_start_index INTEGER NOT NULL DEFAULT 0,
-  first_indexed_transaction_id INTEGER NOT NULL DEFAULT 0,
-  last_indexed_transaction_id INTEGER NOT NULL DEFAULT 0,
+  wanted_start_transaction_id INTEGER, -- The first transaction wanted, NULL if not specified.
+  first_indexed_transaction_id INTEGER, -- The first transaction scanned, NULL for none.
+  last_indexed_transaction_id INTEGER, -- The last transaction scanned, NULL for none.
   last_active INTEGER NOT NULL,
   session_id BLOB UNIQUE -- Random per-session ID for API authentication, NULL when disconnected.
 );
 CREATE INDEX wallets_viewing_key_hash_idx ON wallets (viewing_key_hash);
-CREATE INDEX wallets_last_indexed_transaction_id_idx ON wallets (last_indexed_transaction_id DESC);
 --------------------------------------------------------------------------------
 -- relevant_transactions
 --------------------------------------------------------------------------------
@@ -181,8 +180,6 @@ CREATE TABLE dust_generation_info (
   dtime INTEGER,
   transaction_id INTEGER REFERENCES transactions (id)
 );
-CREATE INDEX dust_generation_info_owner_idx ON dust_generation_info (owner);
-CREATE INDEX dust_generation_info_night_utxo_hash_idx ON dust_generation_info (night_utxo_hash);
 CREATE INDEX dust_generation_info_transaction_id_idx ON dust_generation_info (transaction_id);
 CREATE TABLE dust_nullifiers (
   id INTEGER PRIMARY KEY,

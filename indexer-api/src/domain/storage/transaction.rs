@@ -13,7 +13,10 @@
 
 use crate::domain::{RegularTransaction, Transaction, storage::NoopStorage};
 use futures::{Stream, stream};
-use indexer_common::domain::{SerializedTransactionIdentifier, TransactionHash, UnshieldedAddress};
+use indexer_common::domain::{
+    SerializedTransactionIdentifier, TransactionHash, UnshieldedAddress, ZswapIndex,
+    id::Transaction as TransactionId,
+};
 use std::num::NonZeroU32;
 use uuid::Uuid;
 
@@ -23,7 +26,10 @@ where
     Self: Clone + Send + Sync + 'static,
 {
     /// Get the transactions for the given IDs.
-    async fn get_transactions_by_ids(&self, ids: &[u64]) -> Result<Vec<Transaction>, sqlx::Error>;
+    async fn get_transactions_by_ids(
+        &self,
+        ids: &[TransactionId],
+    ) -> Result<Vec<Transaction>, sqlx::Error>;
 
     /// Get the transactions for the blocks with the given IDs, ordered by block ID and transaction
     /// ID. Each tuple carries the block ID alongside its transaction for grouping by the caller.
@@ -32,8 +38,8 @@ where
         ids: &[u64],
     ) -> Result<Vec<(u64, Transaction)>, sqlx::Error>;
 
-    /// Get transactions for the given hash, ordered descendingly by transaction ID. Transaction
-    /// hashes are unique for successful transactions, yet not for failed ones.
+    /// Get transactions for the given hash, ordered by transaction ID. Transaction hashes are
+    /// unique for successful transactions, yet not for failed ones.
     async fn get_transactions_by_hash(
         &self,
         hash: TransactionHash,
@@ -52,8 +58,8 @@ where
     fn get_relevant_transactions(
         &self,
         wallet_id: Uuid,
-        index: u64,
-        from_transaction_id: u64,
+        index: ZswapIndex,
+        from_transaction_id: TransactionId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<RegularTransaction, sqlx::Error>> + Send;
 
@@ -62,7 +68,7 @@ where
     fn get_transactions_by_unshielded_address(
         &self,
         address: UnshieldedAddress,
-        from_transaction_id: u64,
+        from_transaction_id: TransactionId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<Transaction, sqlx::Error>> + Send;
 
@@ -70,22 +76,25 @@ where
     async fn get_highest_transaction_id_for_unshielded_address(
         &self,
         address: UnshieldedAddress,
-    ) -> Result<Option<u64>, sqlx::Error>;
+    ) -> Result<Option<TransactionId>, sqlx::Error>;
 
-    /// Get a tuple of end indices:
+    /// Get a tuple of end indices, for the wallet identified by the given wallet ID:
     /// - the highest zswap state end index for all transactions,
-    /// - the highest zswap state end index for all transactions checked for relevance and
-    /// - the highest zswap state end index for all relevant transactions for the wallet identified
-    ///   by the given wallet ID.
+    /// - the zswap state end index of the last transaction before where the wallet's scan
+    ///   continues, i.e. after the last one scanned, else from the first one wanted, and
+    /// - the highest zswap state end index for all relevant transactions for the wallet.
     async fn get_highest_zswap_end_indices(
         &self,
         wallet_id: Uuid,
-    ) -> Result<(Option<u64>, Option<u64>, Option<u64>), sqlx::Error>;
+    ) -> Result<(Option<ZswapIndex>, Option<ZswapIndex>, Option<ZswapIndex>), sqlx::Error>;
 }
 
 #[allow(unused_variables)]
 impl TransactionStorage for NoopStorage {
-    async fn get_transactions_by_ids(&self, ids: &[u64]) -> Result<Vec<Transaction>, sqlx::Error> {
+    async fn get_transactions_by_ids(
+        &self,
+        ids: &[TransactionId],
+    ) -> Result<Vec<Transaction>, sqlx::Error> {
         unimplemented!()
     }
 
@@ -113,8 +122,8 @@ impl TransactionStorage for NoopStorage {
     fn get_relevant_transactions(
         &self,
         wallet_id: Uuid,
-        index: u64,
-        from_transaction_id: u64,
+        index: ZswapIndex,
+        from_transaction_id: TransactionId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<RegularTransaction, sqlx::Error>> + Send {
         stream::empty()
@@ -123,7 +132,7 @@ impl TransactionStorage for NoopStorage {
     fn get_transactions_by_unshielded_address(
         &self,
         address: UnshieldedAddress,
-        from_transaction_id: u64,
+        from_transaction_id: TransactionId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<Transaction, sqlx::Error>> + Send {
         stream::empty()
@@ -132,14 +141,14 @@ impl TransactionStorage for NoopStorage {
     async fn get_highest_transaction_id_for_unshielded_address(
         &self,
         address: UnshieldedAddress,
-    ) -> Result<Option<u64>, sqlx::Error> {
+    ) -> Result<Option<TransactionId>, sqlx::Error> {
         unimplemented!()
     }
 
     async fn get_highest_zswap_end_indices(
         &self,
         wallet_id: Uuid,
-    ) -> Result<(Option<u64>, Option<u64>, Option<u64>), sqlx::Error> {
+    ) -> Result<(Option<ZswapIndex>, Option<ZswapIndex>, Option<ZswapIndex>), sqlx::Error> {
         unimplemented!()
     }
 }

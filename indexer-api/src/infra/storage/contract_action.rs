@@ -23,6 +23,7 @@ use futures::{Stream, TryStreamExt};
 use indexer_common::{
     domain::{
         BlockHash, SerializedContractAddress, SerializedTransactionIdentifier, TransactionHash,
+        id::{ContractAction as ContractActionId, Transaction as TransactionId},
     },
     stream::flatten_chunks,
 };
@@ -394,7 +395,7 @@ impl ContractActionStorage for Storage {
     #[trace(properties = { "id": "{id}" })]
     async fn get_contract_actions_by_transaction_id(
         &self,
-        id: u64,
+        id: TransactionId,
     ) -> Result<Vec<ContractAction>, sqlx::Error> {
         let query = indoc! {"
             SELECT
@@ -409,16 +410,13 @@ impl ContractActionStorage for Storage {
             ORDER BY id
         "};
 
-        sqlx::query_as(query)
-            .bind(id as i64)
-            .fetch_all(&*self.pool)
-            .await
+        sqlx::query_as(query).bind(id).fetch_all(&*self.pool).await
     }
 
     #[trace(properties = { "ids": "{ids:?}" })]
     async fn get_contract_actions_by_transaction_ids(
         &self,
-        ids: &[u64],
+        ids: &[TransactionId],
     ) -> Result<Vec<ContractAction>, sqlx::Error> {
         if ids.is_empty() {
             return Ok(vec![]);
@@ -429,7 +427,7 @@ impl ContractActionStorage for Storage {
     fn get_contract_actions_by_address(
         &self,
         address: &SerializedContractAddress,
-        mut contract_action_id: u64,
+        mut contract_action_id: ContractActionId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<ContractActionAtBlock, sqlx::Error>> + Send {
         let chunks = try_stream! {
@@ -439,7 +437,7 @@ impl ContractActionStorage for Storage {
                     .await?;
 
                 match actions.last() {
-                    Some(action) => contract_action_id = action.action.id + 1,
+                    Some(action) => contract_action_id = action.action.id.after(),
                     None => break,
                 }
 
@@ -521,7 +519,7 @@ impl ContractActionStorage for Storage {
     #[trace(properties = { "contract_action_id": "{contract_action_id}" })]
     async fn get_unshielded_balances_by_contract_action_id(
         &self,
-        contract_action_id: u64,
+        contract_action_id: ContractActionId,
     ) -> Result<Vec<crate::domain::ContractBalance>, sqlx::Error> {
         let query = indoc! {"
             SELECT token_type, amount
@@ -530,7 +528,7 @@ impl ContractActionStorage for Storage {
         "};
 
         sqlx::query_as(query)
-            .bind(contract_action_id as i64)
+            .bind(contract_action_id)
             .fetch_all(&*self.pool)
             .await
     }
@@ -539,10 +537,11 @@ impl ContractActionStorage for Storage {
     async fn get_contract_action_id_by_block_height(
         &self,
         block_height: u32,
-    ) -> Result<u64, sqlx::Error> {
+    ) -> Result<ContractActionId, sqlx::Error> {
         // The cursor a `contractActions` stream starts at: it then reads actions with `id >=` it.
-        // - No action from the height on, e.g. a stream starting at a tip without actions: one past
-        //   the highest ID, so nothing is replayed and the next action indexed is still delivered.
+        // - No action from the height on, e.g. a stream starting at a tip without actions: the
+        //   identifier after the highest, so nothing is replayed and the next action indexed is
+        //   still delivered.
         // - No actions at all: `0`.
         // One statement, so `max(id)` comes from the same snapshot as the lookup; split in two, an
         // action indexed in between would fall below the cursor and be skipped.
@@ -562,12 +561,10 @@ impl ContractActionStorage for Storage {
             )
         "};
 
-        let id = sqlx::query_scalar::<_, i64>(query)
+        sqlx::query_scalar(query)
             .bind(block_height as i64)
             .fetch_one(&*self.pool)
-            .await?;
-
-        Ok(id as u64)
+            .await
     }
 }
 
@@ -580,7 +577,7 @@ impl Storage {
     async fn get_contract_actions_by_address(
         &self,
         address: &SerializedContractAddress,
-        contract_action_id: u64,
+        contract_action_id: ContractActionId,
         batch_size: NonZeroU32,
     ) -> Result<Vec<ContractActionAtBlock>, sqlx::Error> {
         let query = indoc! {"
@@ -605,7 +602,7 @@ impl Storage {
 
         sqlx::query_as(query)
             .bind(address)
-            .bind(contract_action_id as i64)
+            .bind(contract_action_id)
             .bind(batch_size.get() as i64)
             .fetch(&*self.pool)
             .try_collect::<Vec<_>>()
@@ -615,14 +612,14 @@ impl Storage {
     #[trace(properties = { "ids": "{ids:?}" })]
     async fn fetch_contract_actions_by_transaction_ids(
         &self,
-        ids: &[u64],
+        ids: &[TransactionId],
     ) -> Result<Vec<ContractAction>, sqlx::Error> {
         use sqlx::{QueryBuilder, Sqlite};
 
         let mut qb = QueryBuilder::<Sqlite>::new("WITH transaction_ids(id) AS (VALUES (");
         let mut sep = qb.separated("), (");
         for id in ids {
-            sep.push_bind(*id as i64);
+            sep.push_bind(*id);
         }
         qb.push(indoc! {"
             ))
@@ -647,7 +644,7 @@ mod tests {
     use super::*;
     use crate::domain::storage::block::BlockStorage;
     use indexer_common::{
-        domain::SerializedContractStateKey,
+        domain::{BlockNumber, SerializedContractStateKey},
         infra::{
             migrations,
             pool::sqlite::{self, SqlitePool},
@@ -787,6 +784,7 @@ mod tests {
             .get_contract_action_id_by_block_height(height)
             .await
             .expect("get start id")
+            .into()
     }
 
     async fn insert_translation(pool: &SqlitePool, action_id: i64, block_id: i64, key: &[u8]) {
@@ -809,7 +807,7 @@ mod tests {
         pool: SqlitePool,
         storage: Storage,
         address: Vec<u8>,
-        deploy: u64,
+        deploy: ContractActionId,
     }
 
     impl Fork {
@@ -829,15 +827,18 @@ mod tests {
                 pool,
                 storage,
                 address,
-                deploy: deploy as u64,
+                deploy: ContractActionId::nth(deploy as u64),
             }
         }
 
-        /// Adds a call at block 700 with key `k8b`; returns its id.
-        async fn with_the_call(&self) -> u64 {
+        /// Adds a call at block 700 with key `k8b`; returns its identifier.
+        async fn with_the_call(&self) -> ContractActionId {
             let block_700 = insert_block(&self.pool, 700, 2_000_000).await;
             let call_tx = insert_transaction(&self.pool, block_700).await;
-            insert_contract_action(&self.pool, call_tx, &self.address, Some(b"k8b")).await as u64
+            ContractActionId::nth(
+                insert_contract_action(&self.pool, call_tx, &self.address, Some(b"k8b")).await
+                    as u64,
+            )
         }
 
         fn address(&self) -> SerializedContractAddress {
@@ -868,7 +869,13 @@ mod tests {
         Some(bytes.to_vec().into())
     }
 
-    fn view(action: &ContractAction) -> (u64, Option<SerializedContractStateKey>, Option<u32>) {
+    fn view(
+        action: &ContractAction,
+    ) -> (
+        ContractActionId,
+        Option<SerializedContractStateKey>,
+        Option<BlockNumber>,
+    ) {
         (action.id, action.state_key.clone(), action.translated_at)
     }
 
@@ -994,7 +1001,7 @@ mod tests {
         );
     }
 
-    /// Stream rows carry their own keys and a reference to their block.
+    /// Stream rows carry their own identifiers and a reference to their block.
     #[tokio::test]
     async fn stream_rows_are_records_with_their_block_reference() {
         let fork = Fork::before_the_call().await;
@@ -1002,7 +1009,11 @@ mod tests {
 
         let rows = fork
             .storage
-            .get_contract_actions_by_address(&fork.address(), 0, NonZeroU32::new(10).unwrap())
+            .get_contract_actions_by_address(
+                &fork.address(),
+                ContractActionId::default(),
+                NonZeroU32::new(10).unwrap(),
+            )
             .await
             .expect("stream rows");
         let summary = rows
@@ -1033,17 +1044,19 @@ mod tests {
         let (_dir, pool, storage) = storage().await;
         let block_1 = insert_block(&pool, 1, 1_000_000).await;
         let block_2 = insert_block(&pool, 2, 2_000_000).await;
-        let first = insert_transaction(&pool, block_1).await as u64;
-        let second = insert_transaction(&pool, block_2).await as u64;
+        let first = TransactionId::nth(insert_transaction(&pool, block_1).await as u64);
+        let second = TransactionId::nth(insert_transaction(&pool, block_2).await as u64);
         insert_transaction(&pool, block_2).await;
 
-        let mut block_references =
-            BlockStorage::get_block_references_by_transaction_ids(&storage, &[first, second, 999])
-                .await
-                .expect("block references by transaction ids")
-                .into_iter()
-                .map(|(id, block)| (id, block.height, u32::from(block.protocol_version)))
-                .collect::<Vec<_>>();
+        let mut block_references = BlockStorage::get_block_references_by_transaction_ids(
+            &storage,
+            &[first, second, TransactionId::nth(999)],
+        )
+        .await
+        .expect("block references by transaction ids")
+        .into_iter()
+        .map(|(id, block)| (id, block.height, u32::from(block.protocol_version)))
+        .collect::<Vec<_>>();
         block_references.sort();
         assert_eq!(
             block_references,

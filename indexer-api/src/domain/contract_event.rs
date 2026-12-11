@@ -15,16 +15,18 @@
 //! plus the `contract_address` envelope column. Used by the `contractEvents`
 //! query and subscription resolvers.
 
-use indexer_common::{
-    domain::{ByteVec, LedgerEventAttributes, ProtocolVersion, SerializedLedgerEvent},
-    infra::sqlx::SqlxOption,
+use indexer_common::domain::{
+    ByteVec, LedgerEventAttributes, ProtocolVersion, SerializedLedgerEvent,
+    id::{
+        ContractAction as ContractActionId, LedgerEvent as LedgerEventId,
+        Transaction as TransactionId,
+    },
 };
 use sqlx::prelude::FromRow;
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct ContractEventRow {
-    #[sqlx(try_from = "i64")]
-    pub id: u64,
+    pub id: LedgerEventId,
 
     /// Emitting contract address from `ledger_events.contract_address`.
     /// Required for contract events (grouping = 'Contract').
@@ -32,8 +34,7 @@ pub struct ContractEventRow {
 
     /// The originating transaction id, surfaced to clients for
     /// `Transaction.contractActions[*]` resolution.
-    #[sqlx(try_from = "i64")]
-    pub transaction_id: u64,
+    pub transaction_id: TransactionId,
 
     /// The contract_action_id linking the event to the specific `ContractCall`
     /// that emitted it. `None` when attribution is ambiguous (several calls in
@@ -41,16 +42,15 @@ pub struct ContractEventRow {
     /// indexed before the correlation landed; such events are excluded from
     /// the nested `ContractCall.contractEvents` surface but stay reachable via
     /// the top-level `contractEvents` query.
-    #[sqlx(try_from = "SqlxOption<i64>", default)]
-    pub contract_action_id: Option<u64>,
+    #[sqlx(default)]
+    pub contract_action_id: Option<ContractActionId>,
 
     pub raw: SerializedLedgerEvent,
 
     #[sqlx(json)]
     pub attributes: LedgerEventAttributes,
 
-    #[sqlx(try_from = "i64")]
-    pub max_id: u64,
+    pub max_id: LedgerEventId,
 
     #[sqlx(try_from = "i64")]
     pub protocol_version: ProtocolVersion,

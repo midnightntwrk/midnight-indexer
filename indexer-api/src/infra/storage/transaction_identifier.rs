@@ -13,9 +13,12 @@
 
 use super::Storage;
 use crate::domain::{Transaction, storage::transaction::TransactionStorage};
-use indexer_common::infra::{
-    migrations,
-    pool::sqlite::{self, SqlitePool},
+use indexer_common::{
+    domain::id::Transaction as TransactionId,
+    infra::{
+        migrations,
+        pool::sqlite::{self, SqlitePool},
+    },
 };
 use indoc::indoc;
 use std::sync::{
@@ -86,7 +89,7 @@ async fn identifier_lookup_returns_each_match_once_in_transaction_order() -> any
 
     assert_eq!(
         transactions.iter().map(Transaction::id).collect::<Vec<_>>(),
-        [2, 9000]
+        [TransactionId::nth(2), TransactionId::nth(9000)]
     );
     Ok(())
 }

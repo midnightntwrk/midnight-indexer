@@ -15,6 +15,7 @@ use indexer_common::{
     domain::{
         ByteVec, CardanoRewardAddress, DustPublicKey, SerializedDustTreeInsertionPath,
         TransactionHash,
+        id::{LedgerEvent as LedgerEventId, Transaction as TransactionId},
     },
     infra::sqlx::U128BeBytes,
 };
@@ -100,8 +101,7 @@ pub struct DustGenerationEntry {
     #[sqlx(try_from = "i64")]
     pub ctime: u64,
 
-    #[sqlx(try_from = "i64")]
-    pub transaction_id: u64,
+    pub transaction_id: TransactionId,
 
     pub transaction_hash: TransactionHash,
 }
@@ -116,7 +116,7 @@ pub struct DustGenerationEntry {
 pub struct DustGenerationDtimeUpdateEntry {
     /// Ledger event id of this dtime update. Internal cursor for advancing
     /// between live-tail polls; not exposed on the GraphQL surface.
-    pub ledger_event_id: u64,
+    pub ledger_event_id: LedgerEventId,
 
     /// Generation-tree index of the entry whose dtime changed.
     pub generation_mt_index: u64,
@@ -129,7 +129,7 @@ pub struct DustGenerationDtimeUpdateEntry {
     /// New decay time as observed in this ledger event.
     pub new_dtime: u64,
 
-    pub transaction_id: u64,
+    pub transaction_id: TransactionId,
 
     pub transaction_hash: TransactionHash,
 
@@ -144,7 +144,7 @@ pub struct DustGenerationDtimeUpdateEntry {
 pub struct DustNullifierTransaction {
     pub nullifier_le_bytes: ByteVec,
     pub commitment_le_bytes: ByteVec,
-    pub transaction_id: u64,
+    pub transaction_id: TransactionId,
     pub transaction_hash: TransactionHash,
     pub block_height: u32,
     pub block_hash: ByteVec,

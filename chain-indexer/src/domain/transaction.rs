@@ -16,7 +16,7 @@ use derive_more::Debug;
 use indexer_common::domain::{
     LedgerEvent, ProtocolVersion, SerializedTransaction, SerializedTransactionIdentifier,
     SerializedZswapMerkleTreeRoot, TransactionHash, TransactionResult, TransactionVariant,
-    UnshieldedUtxo,
+    UnshieldedUtxo, ZswapIndex,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,8 +89,8 @@ pub struct RegularTransaction {
     pub transaction_result: TransactionResult,
     #[debug(skip)]
     pub zswap_merkle_tree_root: SerializedZswapMerkleTreeRoot,
-    pub zswap_start_index: u64,
-    pub zswap_end_index: u64, // Exclusive, i.e. the next free index.
+    pub zswap_start_index: ZswapIndex,
+    pub zswap_end_index: ZswapIndex, // Exclusive, i.e. the next free index.
     pub dust_commitment_start_index: u64,
     pub dust_commitment_end_index: u64,
     pub dust_generation_start_index: u64,

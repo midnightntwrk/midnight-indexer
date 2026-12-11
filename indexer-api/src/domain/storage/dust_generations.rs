@@ -19,7 +19,9 @@ use crate::domain::{
     storage::NoopStorage,
 };
 use futures::{Stream, stream};
-use indexer_common::domain::{CardanoRewardAddress, LedgerVersion};
+use indexer_common::domain::{
+    CardanoRewardAddress, LedgerVersion, id::LedgerEvent as LedgerEventId,
+};
 use std::num::NonZeroU32;
 
 /// Storage for dust generations queries and subscriptions.
@@ -54,16 +56,16 @@ where
 
     /// Get dust generation dtime update events for a dust address whose
     /// transaction's block_id is in `(cutoff_block_id, upper_block_id]`, or at most
-    /// `upper_block_id` without a cutoff, and whose ledger event key is at least
-    /// `from_event_key`. The stream is ordered by ledger event key. An update is matched to the
-    /// generation whose leaf in the generation tree it names, in `ledger_version`'s dust epoch, so
-    /// it cannot match a row from an epoch the fork wiped.
+    /// `upper_block_id` without a cutoff, and whose ledger event identifier is at least
+    /// `from_event_id`. The stream is ordered by ledger event identifier. An update is matched to
+    /// the generation whose leaf in the generation tree it names, in `ledger_version`'s dust epoch,
+    /// so it cannot match a row from an epoch the fork wiped.
     async fn get_dust_generation_dtime_updates(
         &self,
         dust_address: &[u8],
         cutoff_block_id: Option<u64>,
         upper_block_id: u64,
-        from_event_key: u64,
+        from_event_id: LedgerEventId,
         batch_size: NonZeroU32,
         ledger_version: LedgerVersion,
     ) -> impl Stream<Item = Result<DustGenerationDtimeUpdateEntry, sqlx::Error>> + Send;
@@ -105,7 +107,7 @@ impl DustGenerationsStorage for NoopStorage {
         dust_address: &[u8],
         cutoff_block_id: Option<u64>,
         upper_block_id: u64,
-        from_event_key: u64,
+        from_event_id: LedgerEventId,
         batch_size: NonZeroU32,
         ledger_version: LedgerVersion,
     ) -> impl Stream<Item = Result<DustGenerationDtimeUpdateEntry, sqlx::Error>> + Send {

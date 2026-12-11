@@ -11,26 +11,14 @@
 --
 -- `dust_epoch` separates them. It is bumped only by a fork that actually wipes
 -- dust (see `LedgerVersion::dust_epoch`), so it stays stable across ledger
--- majors that leave dust alone.
---
--- Existing rows are backfilled from the protocol version of the transaction
--- that produced them (>= 2_000_000 is ledger 9, see `ProtocolVersion::
--- ledger_version`), rather than all defaulting to the pre-fork epoch. That
--- matters for a deployment that already crossed the boundary on an older build:
--- its post-fork rows are stamped epoch 1 here, so the corrected queries return
--- the right answer straight after the upgrade instead of needing a re-index.
+-- majors that leave dust alone. The chain-indexer stamps each row with the epoch
+-- of the transaction that produced it; a database indexed before is refused and
+-- reindexed, so there are no existing rows to backfill.
 
 --------------------------------------------------------------------------------
 -- dust_generation_info
 --------------------------------------------------------------------------------
 ALTER TABLE dust_generation_info ADD COLUMN dust_epoch INTEGER NOT NULL DEFAULT 0;
-
--- Backfill: ledger-9 transactions wrote into the post-wipe tree.
-UPDATE dust_generation_info
-SET dust_epoch = 1
-WHERE transaction_id IN (
-    SELECT id FROM transactions WHERE protocol_version >= 2000000
-);
 
 -- Serves the per-owner epoch-scoped range scan behind the dustGenerations
 -- subscription, which pages on generation_index within one epoch.

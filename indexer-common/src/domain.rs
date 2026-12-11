@@ -13,6 +13,7 @@
 
 pub mod bridge;
 pub mod dust;
+pub mod id;
 pub mod ledger;
 
 mod bytes;
@@ -119,6 +120,34 @@ pub struct SerializedContractStateKey(pub ByteVec);
 #[as_ref([u8])]
 #[from(ByteVec, Vec<u8>)]
 pub struct SerializedZswapStateKey(pub ByteVec);
+
+/// A position in the zswap commitment tree, as the ledger's `first_free`: the commitments a
+/// transaction adds occupy a range of them.
+#[derive(
+    Debug,
+    Display,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    From,
+    Into,
+)]
+#[serde(transparent)]
+pub struct ZswapIndex(pub(crate) u64);
+
+impl ZswapIndex {
+    /// The index before this one, if any.
+    pub fn before(self) -> Option<Self> {
+        self.0.checked_sub(1).map(Self)
+    }
+}
 
 /// Network identifier.
 #[derive(Debug, Display, Clone, PartialEq, Eq, Hash, Deref, Into, Deserialize)]
@@ -360,12 +389,11 @@ pub struct LedgerEvent {
     pub grouping: LedgerEventGrouping,
     pub raw: SerializedLedgerEvent,
     pub attributes: LedgerEventAttributes,
-    /// Emitting `ContractCall.id` (from `contract_actions.id`) for contract
-    /// events; `None` for zswap/dust events and for contract events whose
-    /// originating action is not yet correlated. Mapped onto the indexed
-    /// `ledger_events.contract_action_id` column; powers the nested
-    /// `ContractCall.contractEvents` GraphQL surface (ticket #1162).
-    pub contract_action_id: Option<u64>,
+    /// The identifier of the emitting contract action, if already known; `None` for zswap/dust
+    /// events, and for contract events until the chain-indexer correlates them with the actions of
+    /// their transaction when saving. Mapped onto the indexed `ledger_events.contract_action_id`
+    /// column; powers the nested `ContractCall.contractEvents` GraphQL surface (ticket #1162).
+    pub contract_action_id: Option<id::ContractAction>,
     /// Emitting contract address. Populated only for contract events
     /// (`LedgerEventGrouping::Contract`); `None` for zswap/dust events. Mapped
     /// onto the indexed `ledger_events.contract_address` column for fast
@@ -472,18 +500,16 @@ impl LedgerEvent {
     /// chain-indexer has parsed `VersionedLogItem` into a known `LogEventType`
     /// variant via `make_ledger_events_v9` (see ticket #1158).
     ///
-    /// `contract_action_id` is the `contract_actions.id` of the originating
-    /// `ContractCall`. The ledger decode path passes `None` (the id is only
-    /// assigned at save time); the chain-indexer correlates events with
-    /// actions when saving them, populating the indexed
-    /// `ledger_events.contract_action_id` column which powers
-    /// `ContractCall.contractEvents` (ticket #1162). `Some` is reserved for
-    /// callers that already know the id (e.g. future upstream attribution).
+    /// `contract_action_id` is the identifier of the originating `ContractCall`. The ledger decode
+    /// path passes `None`, as an event does not name its action; the chain-indexer correlates
+    /// events with the actions of their transaction when saving them, populating the indexed
+    /// `ledger_events.contract_action_id` column which powers `ContractCall.contractEvents`
+    /// (ticket #1162). `Some` is for callers that already know the identifier.
     pub fn contract_event(
         index: Index,
         raw: SerializedLedgerEvent,
         contract_address: SerializedContractAddress,
-        contract_action_id: Option<u64>,
+        contract_action_id: Option<id::ContractAction>,
         attributes: LedgerEventAttributes,
     ) -> Self {
         debug_assert!(
@@ -893,11 +919,16 @@ mod contract_event_tests {
     #[test]
     fn contract_event_constructor_sets_contract_grouping() {
         let attrs = shielded_spend_attrs();
-        let event =
-            LedgerEvent::contract_event(0, bv(b"raw"), bv(&[0x01; 32]), Some(42), attrs.clone());
+        let event = LedgerEvent::contract_event(
+            0,
+            bv(b"raw"),
+            bv(&[0x01; 32]),
+            Some(id::ContractAction::nth(42)),
+            attrs.clone(),
+        );
         assert!(matches!(event.grouping, LedgerEventGrouping::Contract));
         assert_eq!(event.contract_address, Some(bv(&[0x01; 32])));
-        assert_eq!(event.contract_action_id, Some(42));
+        assert_eq!(event.contract_action_id, Some(id::ContractAction::nth(42)));
         assert_eq!(event.attributes, attrs);
     }
 

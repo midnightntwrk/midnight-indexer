@@ -18,7 +18,7 @@ use crate::{
     infra::storage::Storage,
 };
 use futures::TryStreamExt;
-use indexer_common::infra::migrations;
+use indexer_common::{domain::id::Transaction as TransactionId, infra::migrations};
 use indoc::indoc;
 use sqlx::Sqlite as Db;
 use std::num::NonZeroU32;
@@ -159,7 +159,7 @@ async fn check_prefixes(dust: bool) {
                     .map_ok(|row| {
                         assert_eq!(
                             row.commitment_le_bytes.0,
-                            vec![row.transaction_id as u8; 32]
+                            vec![u64::from(row.transaction_id) as u8; 32]
                         );
                         (
                             row.transaction_id,
@@ -183,7 +183,7 @@ async fn check_prefixes(dust: bool) {
                 .iter()
                 .map(|&id| {
                     let (height, hex) = SPENDS[id as usize - 1];
-                    (id, nullifier(hex), height)
+                    (TransactionId::nth(id), nullifier(hex), height)
                 })
                 .collect();
             assert_eq!(
@@ -236,7 +236,7 @@ async fn prefix_lookup_to_block_beyond_i64_matches_up_to_tip() {
     let dust = storage
         .get_dust_nullifier_transactions(&prefixes, 2, u64::MAX, batch_size)
         .await
-        .map_ok(|row| row.transaction_id)
+        .map_ok(|row| u64::from(row.transaction_id))
         .try_collect::<Vec<_>>()
         .await
         .expect("query DUST nullifiers");
@@ -245,7 +245,7 @@ async fn prefix_lookup_to_block_beyond_i64_matches_up_to_tip() {
     let shielded = storage
         .get_shielded_nullifier_transactions(&prefixes, 2, u64::MAX, batch_size)
         .await
-        .map_ok(|row| row.transaction_id)
+        .map_ok(|row| u64::from(row.transaction_id))
         .try_collect::<Vec<_>>()
         .await
         .expect("query shielded nullifiers");

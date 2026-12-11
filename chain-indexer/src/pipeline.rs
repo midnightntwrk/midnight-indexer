@@ -35,7 +35,7 @@ pub fn finalized_blocks<T: Transport>(
     end: Option<BlockNumber>,
 ) -> (
     impl Stream<Item = Result<node::Block, decode::Error>> + use<T>,
-    watch::Receiver<Option<BlockRef<BlockNumber>>>,
+    watch::Receiver<Option<BlockRef>>,
 ) {
     let (chunks, finalized) = source.run(start, end);
     let blocks = decode::decode(chunks, pool, source.config().chunk_size);

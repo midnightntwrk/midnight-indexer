@@ -406,7 +406,7 @@ fn size(n: usize) -> NonZeroUsize {
 pub(crate) fn start(height: BlockNumber) -> Option<BlockRef> {
     Some(BlockRef {
         hash: hash(height),
-        height: height.into(),
+        height,
     })
 }
 
