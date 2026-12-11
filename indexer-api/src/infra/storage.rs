@@ -19,6 +19,7 @@ mod dust;
 mod dust_generations;
 mod ledger_events;
 mod ledger_state;
+mod network;
 mod shielded_nullifiers;
 mod spo;
 mod system_parameters;

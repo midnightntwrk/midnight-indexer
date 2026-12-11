@@ -26,6 +26,7 @@ The GraphQL schema is defined in [`indexer-api/graphql/schema-v4.graphql`](../..
     - *Blocks, transactions, contracts:* `block`, `transactions`, `contractAction`, `zswapMerkleTreeCollapsedUpdate`.
     - *DUST:* `dustGenerationStatus`, `dustGenerations`, `dustCommitmentMerkleTreeUpdate`, `dustGenerationMerkleTreeUpdate`.
     - *Governance history:* `dParameterHistory`, `termsAndConditionsHistory`.
+    - *Network:* `network`.
     - *Stake Pool Operators (SPO):* identity and metadata (`spoIdentities`, `spoIdentityByPoolId`, `spoByPoolId`, `spoList`, `spoCompositeByPoolId`, `poolMetadata`, `poolMetadataList`, `spoCount`, `stakePoolOperators`), performance and epochs (`spoPerformanceLatest`, `spoPerformanceBySpoSk`, `epochPerformance`, `currentEpochInfo`, `epochUtilization`, `committee`), and registration series (`registeredTotalsSeries`, `registeredSpoSeries`, `registeredPresence`, `registeredFirstValidEpochs`, `stakeDistribution`).
 
 - **Mutations**: Manage wallet sessions.
@@ -470,6 +471,28 @@ query {
     timestamp
     numPermissionedCandidates
     numRegisteredCandidates
+  }
+}
+```
+
+### network: Network!
+
+The network the indexer serves:
+
+- `id` — the network id, such as `preview` or `mainnet`.
+- `protocolVersions` — the protocol versions the chain has run, in height order. Each entry gives `protocolVersion`, its `ledgerVersion`, and `blockHeight`, the first block it ran. A version appears again if the chain returns to it.
+
+**Example:**
+
+```graphql
+query {
+  network {
+    id
+    protocolVersions {
+      protocolVersion
+      ledgerVersion
+      blockHeight
+    }
   }
 }
 ```

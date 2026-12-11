@@ -1228,6 +1228,22 @@ type Mutation {
 	disconnect(sessionId: HexEncoded!): Unit!
 }
 
+"""
+The network the indexer serves.
+"""
+type Network {
+	"""
+	The network id, such as `preview`, `preprod` or `mainnet`.
+	"""
+	id: String!
+	"""
+	The history of protocol versions, in height order: one entry for the first block of each
+	run of a version, genesis included. A version appears again if the chain returns to it, so
+	neither protocol nor ledger versions are certain to rise.
+	"""
+	protocolVersions: [ProtocolVersion!]!
+}
+
 type ParamChange implements DustLedgerEvent {
 	"""
 	The ID of this dust ledger event.
@@ -1304,7 +1320,29 @@ type PresenceEvent {
 	status: String
 }
 
+"""
+A protocol version, from the block it took effect at.
+"""
+type ProtocolVersion {
+	"""
+	The protocol version: the runtime spec version.
+	"""
+	protocolVersion: Int!
+	"""
+	The ledger version the protocol version runs.
+	"""
+	ledgerVersion: Int!
+	"""
+	The height of the first block run by this protocol version.
+	"""
+	blockHeight: Int!
+}
+
 type Query {
+	"""
+	The network the indexer serves: its id and the history of its protocol versions.
+	"""
+	network: Network!
 	"""
 	Find a block for the given optional offset; if not present, the latest block is returned.
 	"""
