@@ -47,10 +47,10 @@ pub struct BridgePoolUpdate {
 }
 
 /// Synthesise a `domain_bridge::BridgeEvent` from a pub-sub message so the subscription can emit
-/// the same `BridgeEvent` interface used elsewhere. The `id` and `transaction_id` fields are
-/// zero-valued/absent when sourced from pub-sub since the message carries the event
-/// payload and block height but not the persisted-row identifiers; consumers needing them should
-/// read from the live tail of `bridgeEvents` instead.
+/// the same `BridgeEvent` interface used elsewhere. The `transaction_id` field is absent when
+/// sourced from pub-sub since the message carries the event's key, payload and block height but
+/// not the link to its system transaction; consumers needing it should read from the live tail of
+/// `bridgeEvents` instead.
 fn synthesise_event(msg: BridgeEventIndexed) -> domain_bridge::BridgeEvent {
     let variant = msg.event.variant();
     let mc_tx_hash = msg.event.mc_tx_hash().cloned();
@@ -62,7 +62,7 @@ fn synthesise_event(msg: BridgeEventIndexed) -> domain_bridge::BridgeEvent {
         _ => None,
     };
     domain_bridge::BridgeEvent {
-        id: 0,
+        id: msg.key,
         block_height: msg.block_height,
         transaction_id: None,
         variant,
@@ -318,5 +318,33 @@ where
         };
 
         Ok(stream)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::synthesise_event;
+    use crate::infra::api::v4::{bridge::BridgeEvent, legacy_id::LegacyId};
+    use indexer_common::domain::{BridgeEventIndexed, bridge};
+
+    /// A pool update's event carries the id it is stored under, as `bridgeEvents` returns it.
+    #[test]
+    fn synthesised_event_has_its_stored_id() {
+        let message = BridgeEventIndexed {
+            key: 7,
+            block_height: 42,
+            event: bridge::BridgeEvent::ReserveTransfer {
+                mc_tx_hash: [1; 32].into(),
+                amount: 1,
+                midnight_tx_hash: [2; 32].into(),
+            },
+        };
+
+        let BridgeEvent::ReserveTransfer(event) = BridgeEvent::from(synthesise_event(message))
+        else {
+            panic!("a reserve transfer");
+        };
+        assert_eq!(event.id, LegacyId(8));
+        assert_eq!(event.block_height, 42);
     }
 }
