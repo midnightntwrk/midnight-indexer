@@ -22,11 +22,7 @@
 use crate::domain::{Block, ContractAction, Transaction, extrinsic::EventIndex};
 use indexer_common::domain::{LedgerEvent, bridge::BridgeEvent};
 
-/// Added to every key. Keys are one-based for now, matching the ids the database assigned.
-const KEY_OFFSET: u64 = 1;
-
-/// Per kind, the number of items the chain emitted through a block: the next block's first key,
-/// before [KEY_OFFSET].
+/// Per kind, the number of items the chain emitted through a block: the next block's first key.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Ends {
     pub transaction: u64,
@@ -37,7 +33,7 @@ pub struct Ends {
 
 /// A block's key: its height.
 pub fn block_key(height: u64) -> u64 {
-    height + KEY_OFFSET
+    height
 }
 
 /// A block's items with their keys.
@@ -70,7 +66,7 @@ pub fn assign<'a>(
     let bridge_events = block
         .bridge_events
         .iter()
-        .map(|event| (ends.block_event + event.0 as u64 + KEY_OFFSET, event))
+        .map(|event| (ends.block_event + event.0 as u64, event))
         .collect();
 
     let (transactions, ends) = transactions.iter().enumerate().fold(
@@ -93,21 +89,16 @@ pub fn assign<'a>(
             };
 
             keyed.push(TransactionKeys {
-                key: ends.transaction + index as u64 + KEY_OFFSET,
+                key: ends.transaction + index as u64,
                 index: index as u32,
                 transaction,
                 contract_actions: contract_actions
                     .iter()
-                    .map(|action| {
-                        (
-                            ends.contract_action + action.index as u64 + KEY_OFFSET,
-                            action,
-                        )
-                    })
+                    .map(|action| (ends.contract_action + action.index as u64, action))
                     .collect(),
                 ledger_events: ledger_events
                     .iter()
-                    .map(|event| (ends.ledger_event + event.index as u64 + KEY_OFFSET, event))
+                    .map(|event| (ends.ledger_event + event.index as u64, event))
                     .collect(),
             });
 
@@ -138,7 +129,7 @@ pub fn assign<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Ends, KEY_OFFSET, assign};
+    use super::{Ends, assign};
     use crate::domain::{
         Block, ContractAction, RegularTransaction, SystemTransaction, Transaction, node,
     };
@@ -263,9 +254,8 @@ mod tests {
 
         let (keys, ends) = assign(ENDS, &block, &transactions);
 
-        let key = |n: u64| n + KEY_OFFSET;
         let transaction_keys = keys.transactions.iter().map(|t| t.key).collect::<Vec<_>>();
-        assert_eq!(transaction_keys, [key(10), key(11), key(12), key(13)]);
+        assert_eq!(transaction_keys, [10, 11, 12, 13]);
         let action_keys = keys
             .transactions
             .iter()
@@ -276,10 +266,7 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            action_keys,
-            [vec![key(20), key(22)], vec![], vec![], vec![key(25)]]
-        );
+        assert_eq!(action_keys, [vec![20, 22], vec![], vec![], vec![25]]);
         let event_keys = keys
             .transactions
             .iter()
@@ -290,21 +277,13 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            event_keys,
-            [
-                vec![key(41), key(43)],
-                vec![key(45)],
-                vec![],
-                vec![key(47), key(48)]
-            ]
-        );
+        assert_eq!(event_keys, [vec![41, 43], vec![45], vec![], vec![47, 48]]);
         let bridge_keys = keys
             .bridge_events
             .iter()
             .map(|(key, _)| *key)
             .collect::<Vec<_>>();
-        assert_eq!(bridge_keys, [key(33), key(37)]);
+        assert_eq!(bridge_keys, [33, 37]);
 
         assert_eq!(
             ends,

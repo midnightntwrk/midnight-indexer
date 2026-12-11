@@ -59,7 +59,7 @@ impl domain::storage::Storage for Storage {
     ) -> Result<Vec<Transaction>, sqlx::Error> {
         let query = indoc! {"
             SELECT
-                id,
+                id + 1 AS id,
                 protocol_version,
                 raw
             FROM transactions
@@ -70,7 +70,7 @@ impl domain::storage::Storage for Storage {
         "};
 
         sqlx::query_as(query)
-            .bind(from as i64)
+            .bind(from as i64 - 1)
             .bind(limit.get() as i32)
             .fetch_all(&*self.read)
             .await
@@ -85,7 +85,7 @@ impl domain::storage::Storage for Storage {
     ) -> Result<Vec<Transaction>, sqlx::Error> {
         let query = indoc! {"
             SELECT
-                id,
+                id + 1 AS id,
                 protocol_version,
                 raw
             FROM transactions
@@ -97,8 +97,8 @@ impl domain::storage::Storage for Storage {
         "};
 
         sqlx::query_as(query)
-            .bind(from as i64)
-            .bind(to as i64)
+            .bind(from as i64 - 1)
+            .bind(to as i64 - 1)
             .bind(limit.get() as i32)
             .fetch_all(&*self.read)
             .await
@@ -155,7 +155,7 @@ impl domain::storage::Storage for Storage {
 
             QueryBuilder::new(query)
                 .push_values(transactions, |mut q, transaction| {
-                    q.push_bind(wallet_id).push_bind(transaction.id as i64);
+                    q.push_bind(wallet_id).push_bind(transaction.id as i64 - 1);
                 })
                 .build()
                 .execute(&mut *tx)
@@ -198,7 +198,7 @@ impl domain::storage::Storage for Storage {
 
             QueryBuilder::new(query)
                 .push_values(transactions, |mut q, transaction| {
-                    q.push_bind(wallet_id).push_bind(transaction.id as i64);
+                    q.push_bind(wallet_id).push_bind(transaction.id as i64 - 1);
                 })
                 .build()
                 .execute(&mut *tx)
@@ -365,12 +365,13 @@ mod tests {
                 timestamp, zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
                 transaction_end, contract_action_end, block_event_end, ledger_event_end
             )
-            VALUES (1, X'00', 0, 1000000, X'00', NULL, 0, X'00', X'00', X'00', 0, 0, 0, 0)
+            VALUES (1, X'00', 1, 1000000, X'00', NULL, 0, X'00', X'00', X'00', 0, 0, 0, 0)
         "};
         sqlx::query(query).execute(&**pool).await?;
         Ok(1)
     }
 
+    /// Seed the transaction with the given ID, as the storage speaks of it: its key plus one.
     async fn seed_transaction(
         pool: &SqlitePool,
         id: i64,
@@ -384,7 +385,7 @@ mod tests {
             VALUES ($1, $2, $1, $3, X'00', 1000000, X'00')
         "};
         sqlx::query(query)
-            .bind(id)
+            .bind(id - 1)
             .bind(block_id)
             .bind(variant)
             .execute(&**pool)
@@ -460,6 +461,31 @@ mod tests {
             .bind(OffsetDateTime::now_utc())
             .execute(&**pool)
             .await?;
+        Ok(())
+    }
+
+    /// The first transaction has key `0`, which a fresh wallet, with nothing scanned (`0`), scans
+    /// first: from ID `1`.
+    #[tokio::test]
+    async fn first_transaction_is_scanned_first() -> Result<(), Box<dyn StdError>> {
+        let (storage, pool, _temp_dir) = new_storage().await?;
+        let block_id = seed_block(&pool).await?;
+        seed_transaction(&pool, 1, block_id, "Regular").await?;
+        seed_transaction(&pool, 2, block_id, "Regular").await?;
+        let (first_key,): (i64,) = sqlx::query_as("SELECT MIN(id) FROM transactions")
+            .fetch_one(&*pool)
+            .await?;
+        assert_eq!(first_key, 0);
+
+        let nothing_scanned = 0;
+        let transactions = storage
+            .get_transactions(nothing_scanned + 1, NonZeroUsize::new(10).unwrap())
+            .await?;
+        assert_eq!(
+            transactions.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+
         Ok(())
     }
 
@@ -583,7 +609,8 @@ mod tests {
         .map(|(id,)| id)
         .collect::<Vec<_>>();
         ids.sort();
-        assert_eq!(ids, vec![50, 75, 90]);
+        // Relevant transactions reference transaction keys: IDs minus one.
+        assert_eq!(ids, vec![49, 74, 89]);
 
         Ok(())
     }

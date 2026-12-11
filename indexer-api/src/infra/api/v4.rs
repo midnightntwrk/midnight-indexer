@@ -21,6 +21,7 @@ pub mod directives;
 pub mod dust;
 pub mod dust_generations;
 pub mod ledger_events;
+pub mod legacy_id;
 pub mod merkle_tree_collapsed_update;
 pub mod mutation;
 pub mod query;

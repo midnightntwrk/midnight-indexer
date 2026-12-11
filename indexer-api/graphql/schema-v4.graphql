@@ -824,7 +824,7 @@ type DustGenerationDtimeUpdateItem @beta {
 	"""
 	newDtime: Int!
 	"""
-	The originating transaction ID (indexer-internal BIGSERIAL).
+	The originating transaction ID, which follows the chain's transaction order.
 	"""
 	transactionId: Int!
 	"""
@@ -933,7 +933,7 @@ type DustGenerationsItem @beta {
 	"""
 	ctime: Int!
 	"""
-	The originating transaction ID (indexer-internal BIGSERIAL).
+	The originating transaction ID, which follows the chain's transaction order.
 	"""
 	transactionId: Int!
 	"""
@@ -1012,7 +1012,7 @@ type DustNullifierTransaction {
 	"""
 	commitmentLeBytes: HexEncoded! @beta
 	"""
-	The transaction ID (indexer-internal BIGSERIAL, use as resumption cursor).
+	The transaction ID, which follows the chain's transaction order (use as resumption cursor).
 	"""
 	transactionId: Int!
 	"""
@@ -1734,7 +1734,7 @@ A transaction containing a shielded (zswap) nullifier match with block context.
 """
 type ShieldedNullifierTransaction {
 	"""
-	The transaction ID (indexer-internal BIGSERIAL, use as resumption cursor).
+	The transaction ID, which follows the chain's transaction order (use as resumption cursor).
 	"""
 	transactionId: Int!
 	"""

@@ -13,7 +13,7 @@
 
 use crate::{
     domain::LedgerEvent,
-    infra::api::v4::{HexEncodable, HexEncoded},
+    infra::api::v4::{HexEncodable, HexEncoded, legacy_id::LegacyId},
 };
 use async_graphql::{Interface, SimpleObject};
 use indexer_common::domain::LedgerEventAttributes;
@@ -23,13 +23,13 @@ use thiserror::Error;
 #[derive(Debug, SimpleObject)]
 pub struct ZswapLedgerEvent {
     /// The ID of this zswap ledger event.
-    id: u64,
+    id: LegacyId,
 
     /// The hex-encoded serialized event.
     raw: HexEncoded,
 
     /// The maximum ID of all zswap ledger events.
-    max_id: u64,
+    max_id: LegacyId,
 
     /// The protocol version.
     protocol_version: u32,
@@ -42,9 +42,9 @@ impl TryFrom<LedgerEvent> for ZswapLedgerEvent {
         match ledger_event.attributes {
             LedgerEventAttributes::ZswapInput { .. } | LedgerEventAttributes::ZswapOutput => {
                 Ok(Self {
-                    id: ledger_event.id,
+                    id: LegacyId::from_key(ledger_event.id),
                     raw: ledger_event.raw.hex_encode(),
-                    max_id: ledger_event.max_id,
+                    max_id: LegacyId::from_key(ledger_event.max_id),
                     protocol_version: ledger_event.protocol_version.into(),
                 })
             }
@@ -58,9 +58,9 @@ impl TryFrom<LedgerEvent> for ZswapLedgerEvent {
 #[derive(Debug, Interface)]
 #[allow(clippy::duplicated_attributes)]
 #[graphql(
-    field(name = "id", ty = "&u64"),
+    field(name = "id", ty = "&LegacyId"),
     field(name = "raw", ty = "&HexEncoded"),
-    field(name = "max_id", ty = "&u64"),
+    field(name = "max_id", ty = "&LegacyId"),
     field(name = "protocol_version", ty = "&u32")
 )]
 pub enum DustLedgerEvent {
@@ -84,17 +84,17 @@ impl TryFrom<LedgerEvent> for DustLedgerEvent {
     fn try_from(ledger_event: LedgerEvent) -> Result<Self, Self::Error> {
         match ledger_event.attributes {
             LedgerEventAttributes::ParamChange => Ok(DustLedgerEvent::ParamChange(ParamChange {
-                id: ledger_event.id,
+                id: LegacyId::from_key(ledger_event.id),
                 raw: ledger_event.raw.hex_encode(),
-                max_id: ledger_event.max_id,
+                max_id: LegacyId::from_key(ledger_event.max_id),
                 protocol_version: ledger_event.protocol_version.into(),
             })),
 
             LedgerEventAttributes::DustInitialUtxo { output, .. } => {
                 Ok(DustLedgerEvent::DustInitialUtxo(DustInitialUtxo {
-                    id: ledger_event.id,
+                    id: LegacyId::from_key(ledger_event.id),
                     raw: ledger_event.raw.hex_encode(),
-                    max_id: ledger_event.max_id,
+                    max_id: LegacyId::from_key(ledger_event.max_id),
                     protocol_version: ledger_event.protocol_version.into(),
                     output: DustOutput {
                         nonce: output.nonce.hex_encode(),
@@ -104,18 +104,18 @@ impl TryFrom<LedgerEvent> for DustLedgerEvent {
 
             LedgerEventAttributes::DustGenerationDtimeUpdate { .. } => Ok(
                 DustLedgerEvent::DustGenerationDtimeUpdate(DustGenerationDtimeUpdate {
-                    id: ledger_event.id,
+                    id: LegacyId::from_key(ledger_event.id),
                     raw: ledger_event.raw.hex_encode(),
-                    max_id: ledger_event.max_id,
+                    max_id: LegacyId::from_key(ledger_event.max_id),
                     protocol_version: ledger_event.protocol_version.into(),
                 }),
             ),
 
             LedgerEventAttributes::DustSpendProcessed { .. } => {
                 Ok(DustLedgerEvent::DustSpendProcessed(DustSpendProcessed {
-                    id: ledger_event.id,
+                    id: LegacyId::from_key(ledger_event.id),
                     raw: ledger_event.raw.hex_encode(),
-                    max_id: ledger_event.max_id,
+                    max_id: LegacyId::from_key(ledger_event.max_id),
                     protocol_version: ledger_event.protocol_version.into(),
                 }))
             }
@@ -134,13 +134,13 @@ pub struct UnexpectedLedgerEvent(LedgerEventAttributes);
 // generation rate or decay.
 pub struct ParamChange {
     /// The ID of this dust ledger event.
-    id: u64,
+    id: LegacyId,
 
     /// The hex-encoded serialized event.
     raw: HexEncoded,
 
     /// The maximum ID of all dust ledger events.
-    max_id: u64,
+    max_id: LegacyId,
 
     /// The protocol version.
     protocol_version: u32,
@@ -150,13 +150,13 @@ pub struct ParamChange {
 #[derive(Debug, SimpleObject)]
 pub struct DustInitialUtxo {
     /// The ID of this dust ledger event.
-    id: u64,
+    id: LegacyId,
 
     /// The hex-encoded serialized event.
     raw: HexEncoded,
 
     /// The maximum ID of all dust ledger events.
-    max_id: u64,
+    max_id: LegacyId,
 
     /// The protocol version.
     protocol_version: u32,
@@ -169,13 +169,13 @@ pub struct DustInitialUtxo {
 #[derive(Debug, SimpleObject)]
 pub struct DustGenerationDtimeUpdate {
     /// The ID of this dust ledger event.
-    id: u64,
+    id: LegacyId,
 
     /// The hex-encoded serialized event.
     raw: HexEncoded,
 
     /// The maximum ID of all dust ledger events.
-    max_id: u64,
+    max_id: LegacyId,
 
     /// The protocol version.
     protocol_version: u32,
@@ -185,13 +185,13 @@ pub struct DustGenerationDtimeUpdate {
 #[derive(Debug, SimpleObject)]
 pub struct DustSpendProcessed {
     /// The ID of this dust ledger event.
-    id: u64,
+    id: LegacyId,
 
     /// The hex-encoded serialized event.
     raw: HexEncoded,
 
     /// The maximum ID of all dust ledger events.
-    max_id: u64,
+    max_id: LegacyId,
 
     /// The protocol version.
     protocol_version: u32,

@@ -32,7 +32,7 @@ use crate::{
         ApiResult,
         v4::{
             HexDecodeError, HexEncodable, HexEncoded, contract_action::get_transaction_by_id,
-            directives::beta, transaction::Transaction,
+            directives::beta, legacy_id::LegacyId, transaction::Transaction,
         },
     },
 };
@@ -170,13 +170,13 @@ pub struct ContractEventFilter {
 #[derive(Debug, Interface)]
 #[allow(clippy::duplicated_attributes)]
 #[graphql(
-    field(name = "id", ty = "&u64"),
+    field(name = "id", ty = "&LegacyId"),
     field(name = "raw", ty = "&HexEncoded"),
-    field(name = "max_id", ty = "&u64"),
+    field(name = "max_id", ty = "&LegacyId"),
     field(name = "protocol_version", ty = "&u32"),
     field(name = "version", ty = "&u32"),
     field(name = "contract_address", ty = "&HexEncoded"),
-    field(name = "transaction_id", ty = "&u64"),
+    field(name = "transaction_id", ty = "&LegacyId"),
     field(name = "transaction", ty = "ApiResult<Transaction<S>>")
 )]
 pub enum ContractEvent<S: Storage> {
@@ -198,25 +198,25 @@ pub enum ContractEvent<S: Storage> {
 // ============================================================================
 
 struct Base {
-    id: u64,
+    id: LegacyId,
     raw: HexEncoded,
-    max_id: u64,
+    max_id: LegacyId,
     protocol_version: u32,
     version: u32,
     contract_address: HexEncoded,
-    transaction_id: u64,
+    transaction_id: LegacyId,
 }
 
 impl Base {
     fn from_row(row: &ContractEventRow, version: u32) -> Self {
         Self {
-            id: row.id,
+            id: LegacyId::from_key(row.id),
             raw: row.raw.hex_encode(),
-            max_id: row.max_id,
+            max_id: LegacyId::from_key(row.max_id),
             protocol_version: row.protocol_version.into(),
             version,
             contract_address: row.contract_address.hex_encode(),
-            transaction_id: row.transaction_id,
+            transaction_id: LegacyId::from_key(row.transaction_id),
         }
     }
 }
@@ -232,13 +232,13 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
-    pub id: u64,
+    pub id: LegacyId,
 
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
 
     /// The maximum ID of all contract events.
-    pub max_id: u64,
+    pub max_id: LegacyId,
 
     /// The protocol version.
     pub protocol_version: u32,
@@ -250,7 +250,7 @@ where
     pub contract_address: HexEncoded,
 
     /// The ID of the transaction this event was emitted from.
-    pub transaction_id: u64,
+    pub transaction_id: LegacyId,
     /// The hex-encoded nullifier; filterable via `fieldPrefixes`.
     pub nullifier: HexEncoded,
     #[graphql(skip)]
@@ -264,7 +264,7 @@ where
 {
     /// The transaction this event was emitted from.
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        get_transaction_by_id(self.transaction_id, cx).await
+        get_transaction_by_id(self.transaction_id.key(), cx).await
     }
 }
 
@@ -275,13 +275,13 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
-    pub id: u64,
+    pub id: LegacyId,
 
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
 
     /// The maximum ID of all contract events.
-    pub max_id: u64,
+    pub max_id: LegacyId,
 
     /// The protocol version.
     pub protocol_version: u32,
@@ -293,7 +293,7 @@ where
     pub contract_address: HexEncoded,
 
     /// The ID of the transaction this event was emitted from.
-    pub transaction_id: u64,
+    pub transaction_id: LegacyId,
     /// The hex-encoded commitment; filterable via `fieldPrefixes`.
     pub commitment: HexEncoded,
     /// The hex-encoded optional ciphertext of the shielded coin receipt, up to 512 bytes;
@@ -314,7 +314,7 @@ where
 {
     /// The transaction this event was emitted from.
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        get_transaction_by_id(self.transaction_id, cx).await
+        get_transaction_by_id(self.transaction_id.key(), cx).await
     }
 }
 
@@ -325,13 +325,13 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
-    pub id: u64,
+    pub id: LegacyId,
 
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
 
     /// The maximum ID of all contract events.
-    pub max_id: u64,
+    pub max_id: LegacyId,
 
     /// The protocol version.
     pub protocol_version: u32,
@@ -343,7 +343,7 @@ where
     pub contract_address: HexEncoded,
 
     /// The ID of the transaction this event was emitted from.
-    pub transaction_id: u64,
+    pub transaction_id: LegacyId,
     /// The hex-encoded commitment; filterable via `fieldPrefixes`.
     pub commitment: HexEncoded,
     /// The hex-encoded domain separator; filterable via `fieldPrefixes`.
@@ -362,7 +362,7 @@ where
 {
     /// The transaction this event was emitted from.
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        get_transaction_by_id(self.transaction_id, cx).await
+        get_transaction_by_id(self.transaction_id.key(), cx).await
     }
 }
 
@@ -373,13 +373,13 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
-    pub id: u64,
+    pub id: LegacyId,
 
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
 
     /// The maximum ID of all contract events.
-    pub max_id: u64,
+    pub max_id: LegacyId,
 
     /// The protocol version.
     pub protocol_version: u32,
@@ -391,7 +391,7 @@ where
     pub contract_address: HexEncoded,
 
     /// The ID of the transaction this event was emitted from.
-    pub transaction_id: u64,
+    pub transaction_id: LegacyId,
     /// The hex-encoded nullifier; filterable via `fieldPrefixes`.
     pub nullifier: HexEncoded,
     /// The optional amount as a decimal string; hidden in some shielded burns.
@@ -407,7 +407,7 @@ where
 {
     /// The transaction this event was emitted from.
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        get_transaction_by_id(self.transaction_id, cx).await
+        get_transaction_by_id(self.transaction_id.key(), cx).await
     }
 }
 
@@ -423,13 +423,13 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
-    pub id: u64,
+    pub id: LegacyId,
 
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
 
     /// The maximum ID of all contract events.
-    pub max_id: u64,
+    pub max_id: LegacyId,
 
     /// The protocol version.
     pub protocol_version: u32,
@@ -441,7 +441,7 @@ where
     pub contract_address: HexEncoded,
 
     /// The ID of the transaction this event was emitted from.
-    pub transaction_id: u64,
+    pub transaction_id: LegacyId,
     /// The spending user or contract address; filterable via `fieldPrefixes`.
     pub sender: AddressOrContract,
 
@@ -464,7 +464,7 @@ where
 {
     /// The transaction this event was emitted from.
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        get_transaction_by_id(self.transaction_id, cx).await
+        get_transaction_by_id(self.transaction_id.key(), cx).await
     }
 }
 
@@ -475,13 +475,13 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
-    pub id: u64,
+    pub id: LegacyId,
 
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
 
     /// The maximum ID of all contract events.
-    pub max_id: u64,
+    pub max_id: LegacyId,
 
     /// The protocol version.
     pub protocol_version: u32,
@@ -493,7 +493,7 @@ where
     pub contract_address: HexEncoded,
 
     /// The ID of the transaction this event was emitted from.
-    pub transaction_id: u64,
+    pub transaction_id: LegacyId,
     /// The receiving user or contract address; filterable via `fieldPrefixes`.
     pub recipient: AddressOrContract,
 
@@ -516,7 +516,7 @@ where
 {
     /// The transaction this event was emitted from.
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        get_transaction_by_id(self.transaction_id, cx).await
+        get_transaction_by_id(self.transaction_id.key(), cx).await
     }
 }
 
@@ -527,13 +527,13 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
-    pub id: u64,
+    pub id: LegacyId,
 
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
 
     /// The maximum ID of all contract events.
-    pub max_id: u64,
+    pub max_id: LegacyId,
 
     /// The protocol version.
     pub protocol_version: u32,
@@ -545,7 +545,7 @@ where
     pub contract_address: HexEncoded,
 
     /// The ID of the transaction this event was emitted from.
-    pub transaction_id: u64,
+    pub transaction_id: LegacyId,
     /// The hex-encoded domain separator; filterable via `fieldPrefixes`.
     pub domain_sep: HexEncoded,
 
@@ -565,7 +565,7 @@ where
 {
     /// The transaction this event was emitted from.
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        get_transaction_by_id(self.transaction_id, cx).await
+        get_transaction_by_id(self.transaction_id.key(), cx).await
     }
 }
 
@@ -576,13 +576,13 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
-    pub id: u64,
+    pub id: LegacyId,
 
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
 
     /// The maximum ID of all contract events.
-    pub max_id: u64,
+    pub max_id: LegacyId,
 
     /// The protocol version.
     pub protocol_version: u32,
@@ -594,7 +594,7 @@ where
     pub contract_address: HexEncoded,
 
     /// The ID of the transaction this event was emitted from.
-    pub transaction_id: u64,
+    pub transaction_id: LegacyId,
     /// The spending user or contract address; filterable via `fieldPrefixes`.
     pub sender: AddressOrContract,
 
@@ -614,7 +614,7 @@ where
 {
     /// The transaction this event was emitted from.
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        get_transaction_by_id(self.transaction_id, cx).await
+        get_transaction_by_id(self.transaction_id.key(), cx).await
     }
 }
 
@@ -629,13 +629,13 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
-    pub id: u64,
+    pub id: LegacyId,
 
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
 
     /// The maximum ID of all contract events.
-    pub max_id: u64,
+    pub max_id: LegacyId,
 
     /// The protocol version.
     pub protocol_version: u32,
@@ -647,7 +647,7 @@ where
     pub contract_address: HexEncoded,
 
     /// The ID of the transaction this event was emitted from.
-    pub transaction_id: u64,
+    pub transaction_id: LegacyId,
     #[graphql(skip)]
     _s: PhantomData<S>,
 }
@@ -659,7 +659,7 @@ where
 {
     /// The transaction this event was emitted from.
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        get_transaction_by_id(self.transaction_id, cx).await
+        get_transaction_by_id(self.transaction_id.key(), cx).await
     }
 }
 
@@ -670,13 +670,13 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
-    pub id: u64,
+    pub id: LegacyId,
 
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
 
     /// The maximum ID of all contract events.
-    pub max_id: u64,
+    pub max_id: LegacyId,
 
     /// The protocol version.
     pub protocol_version: u32,
@@ -688,7 +688,7 @@ where
     pub contract_address: HexEncoded,
 
     /// The ID of the transaction this event was emitted from.
-    pub transaction_id: u64,
+    pub transaction_id: LegacyId,
     #[graphql(skip)]
     _s: PhantomData<S>,
 }
@@ -700,7 +700,7 @@ where
 {
     /// The transaction this event was emitted from.
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        get_transaction_by_id(self.transaction_id, cx).await
+        get_transaction_by_id(self.transaction_id.key(), cx).await
     }
 }
 
@@ -715,13 +715,13 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
-    pub id: u64,
+    pub id: LegacyId,
 
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
 
     /// The maximum ID of all contract events.
-    pub max_id: u64,
+    pub max_id: LegacyId,
 
     /// The protocol version.
     pub protocol_version: u32,
@@ -733,7 +733,7 @@ where
     pub contract_address: HexEncoded,
 
     /// The ID of the transaction this event was emitted from.
-    pub transaction_id: u64,
+    pub transaction_id: LegacyId,
     /// The hex-encoded contract-defined event name (32 bytes).
     pub name: HexEncoded,
 
@@ -751,7 +751,7 @@ where
 {
     /// The transaction this event was emitted from.
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        get_transaction_by_id(self.transaction_id, cx).await
+        get_transaction_by_id(self.transaction_id.key(), cx).await
     }
 }
 
@@ -1165,10 +1165,11 @@ mod tests {
         let event = ContractEvent::<NoopStorage>::try_from(row).expect("try_from");
         assert!(matches!(event, ContractEvent::ShieldedSpend(_)));
         if let ContractEvent::ShieldedSpend(e) = event {
-            assert_eq!(e.id, 42);
+            // The API exposes keys plus one.
+            assert_eq!(e.id, LegacyId(43));
             assert_eq!(e.version, 1);
-            assert_eq!(e.transaction_id, 7);
-            assert_eq!(e.max_id, 100);
+            assert_eq!(e.transaction_id, LegacyId(8));
+            assert_eq!(e.max_id, LegacyId(101));
         }
     }
 

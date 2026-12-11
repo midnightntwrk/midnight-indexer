@@ -15,7 +15,10 @@ use crate::{
     domain::storage::Storage,
     infra::api::{
         ApiResult, ContextExt, OptionExt, ResultExt,
-        v4::{HexEncodable, HexEncoded, directives::beta, transaction::Transaction},
+        v4::{
+            HexEncodable, HexEncoded, directives::beta, legacy_id::LegacyId,
+            transaction::Transaction,
+        },
     },
 };
 use async_graphql::{ComplexObject, Context, SimpleObject, Subscription};
@@ -52,8 +55,8 @@ where
     /// The hex-encoded commitment, in 32-byte little-endian form.
     #[graphql(directive = beta::apply())]
     pub commitment_le_bytes: HexEncoded,
-    /// The transaction ID (indexer-internal BIGSERIAL, use as resumption cursor).
-    pub transaction_id: u64,
+    /// The transaction ID, which follows the chain's transaction order (use as resumption cursor).
+    pub transaction_id: LegacyId,
     /// The hex-encoded transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,
     /// The block height containing this transaction.
@@ -73,7 +76,7 @@ where
     /// The transaction containing this nullifier match.
     #[graphql(directive = beta::apply())]
     async fn transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        let id = self.transaction_id;
+        let id = self.transaction_id.key();
         let transaction = cx
             .get_transaction_by_id_loader::<S>()
             .load_one(id)
@@ -153,7 +156,7 @@ where
                 yield DustNullifierTransaction {
                     nullifier_le_bytes: entry.nullifier_le_bytes.hex_encode(),
                     commitment_le_bytes: entry.commitment_le_bytes.hex_encode(),
-                    transaction_id: entry.transaction_id,
+                    transaction_id: LegacyId::from_key(entry.transaction_id),
                     transaction_hash: entry.transaction_hash.hex_encode(),
                     block_height: entry.block_height,
                     block_hash: entry.block_hash.hex_encode(),
@@ -194,7 +197,7 @@ where
                     yield DustNullifierTransaction {
                         nullifier_le_bytes: entry.nullifier_le_bytes.hex_encode(),
                         commitment_le_bytes: entry.commitment_le_bytes.hex_encode(),
-                        transaction_id: entry.transaction_id,
+                        transaction_id: LegacyId::from_key(entry.transaction_id),
                         transaction_hash: entry.transaction_hash.hex_encode(),
                         block_height: entry.block_height,
                         block_hash: entry.block_hash.hex_encode(),

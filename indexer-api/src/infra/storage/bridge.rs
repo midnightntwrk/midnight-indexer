@@ -114,9 +114,9 @@ fn push_filter<'a>(builder: &mut QueryBuilder<'a, Db>, filter: &'a BridgeEventFi
         push_clause(builder, &mut started);
         builder.push("b.height <= ").push_bind(to as i64);
     }
-    if let Some(id_from) = filter.id_from {
+    if let Some(key_from) = filter.key_from {
         push_clause(builder, &mut started);
-        builder.push("bpe.id > ").push_bind(id_from as i64);
+        builder.push("bpe.id >= ").push_bind(key_from as i64);
     }
 
     started

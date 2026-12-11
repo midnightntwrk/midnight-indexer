@@ -24,13 +24,17 @@ use uuid::Uuid;
 /// pass itself moves the wallet's cursors (passes of one wallet never overlap), and the other
 /// writers to `wallets` touch only `last_active`, `session_id` and `wanted_start_index`, the
 /// last of which only ever decreases. A change that breaks one of these invalidates the pass.
+///
+/// Transaction IDs here, the wallet's cursors included, are transaction keys plus one, so `0`
+/// means "none": no transaction scanned, or no start wanted. Keys count the transactions the chain
+/// recorded from zero, without gaps.
 #[trait_variant::make(Send)]
 pub trait Storage
 where
     Self: Clone + Send + Sync + 'static,
 {
-    /// Get at most `limit` transactions starting at the given `from` ID; it is supposed that the
-    /// IDs are a gapless strictly monotonically increasing sequence.
+    /// Get at most `limit` transactions starting at the given `from` ID, which is at least `1`; it
+    /// is supposed that the IDs are a gapless strictly monotonically increasing sequence.
     async fn get_transactions(
         &self,
         from: u64,

@@ -16,7 +16,9 @@ CREATE TABLE blocks (
   transaction_end INTEGER NOT NULL,
   contract_action_end INTEGER NOT NULL,
   block_event_end INTEGER NOT NULL,
-  ledger_event_end INTEGER NOT NULL
+  ledger_event_end INTEGER NOT NULL,
+  -- A block's key is its height.
+  CHECK (id = height)
 );
 --------------------------------------------------------------------------------
 -- transactions

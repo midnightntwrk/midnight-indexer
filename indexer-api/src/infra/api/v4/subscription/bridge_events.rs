@@ -23,6 +23,7 @@ use crate::{
             bridge::{BridgeBalance, BridgeEvent, BridgeEventVariant, BridgePoolSummary},
             claimable_bridge_balance,
             directives::beta,
+            legacy_id::LegacyId,
         },
     },
 };
@@ -101,7 +102,7 @@ where
     async fn bridge_events<'a>(
         &self,
         cx: &'a Context<'a>,
-        from: Option<u64>,
+        from: Option<LegacyId>,
         recipient: Option<HexEncoded>,
         variant: Option<BridgeEventVariant>,
     ) -> Result<impl Stream<Item = ApiResult<BridgeEvent>> + use<'a, S, B>, ApiError> {
@@ -127,7 +128,8 @@ where
                     ready(recipient_match && variant_match)
                 });
 
-            let mut last_id = from.unwrap_or(0);
+            // The next key to stream, inclusive.
+            let mut next_key = from.map(LegacyId::after_key).unwrap_or(0);
 
             loop {
                 let filter = BridgeEventFilter {
@@ -135,7 +137,7 @@ where
                     recipient,
                     block_height_from: None,
                     block_height_to: None,
-                    id_from: Some(last_id),
+                    key_from: Some(next_key),
                 };
                 let events = storage
                     .get_bridge_events(&filter, 0, BACKFILL_BATCH)
@@ -146,7 +148,7 @@ where
                     break;
                 }
                 for event in events {
-                    last_id = last_id.max(event.id);
+                    next_key = next_key.max(event.id + 1);
                     yield BridgeEvent::from(event);
                 }
             }
@@ -161,14 +163,14 @@ where
                     recipient,
                     block_height_from: None,
                     block_height_to: None,
-                    id_from: Some(last_id),
+                    key_from: Some(next_key),
                 };
                 let events = storage
                     .get_bridge_events(&filter, 0, BACKFILL_BATCH)
                     .await
                     .map_err_into_server_error(|| "get bridge events (live)")?;
                 for event in events {
-                    last_id = last_id.max(event.id);
+                    next_key = next_key.max(event.id + 1);
                     yield BridgeEvent::from(event);
                 }
             }

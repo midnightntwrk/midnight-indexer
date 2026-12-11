@@ -410,8 +410,9 @@ impl TransactionStorage for Storage {
             (
                 SELECT zswap_end_index
                 FROM regular_transactions
+                -- Wallet cursors are transaction keys plus one, so `0` means nothing scanned.
                 WHERE id = (
-                    SELECT MAX(last_indexed_transaction_id)
+                    SELECT MAX(last_indexed_transaction_id) - 1
                     FROM wallets
                 )
             ),
