@@ -194,10 +194,12 @@ registrations, bridge claims, system parameters) keep database-assigned rowids.
 | Ledger event | count of the ledger events those transactions emitted, of every variant | `event_index`, in the transaction's event vector |
 | Bridge event | count of the Substrate events in `System.Events` before it | `event_index`, in the block |
 
-Keys count from zero. Each block row stores, per kind, the count through that block
-(`transaction_end`, `contract_action_end`, `block_event_end`, `ledger_event_end`), so an item's key
-is its block's previous end plus its index, and the indexer continues the count at startup from
-the highest block. `keys::assign` in `chain-indexer/src/domain/keys.rs` keys a block in memory
+Keys count from zero. Each block row stores, per kind, the running total through that block
+(`transaction_total`, `contract_action_total`, `block_event_total`, `ledger_event_total`), so an
+item's key is the previous block's total plus its index, and the indexer continues the count at
+startup from the highest block. The totals count what the chain emitted, not what is stored, so
+the number of items of a kind in a range of blocks is the difference of two totals, without
+counting rows. `keys::assign` in `chain-indexer/src/domain/keys.rs` keys a block in memory
 before anything is written, so `save_block` writes each table with multi-row statements and reads
 nothing back.
 

@@ -73,7 +73,7 @@ async fn insert_spends(pool: &sqlx::Pool<Db>) {
             INSERT INTO blocks (
                 id, hash, height, protocol_version, parent_hash, timestamp,
                 zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
-                transaction_end, contract_action_end, block_event_end, ledger_event_end
+                transaction_total, contract_action_total, block_event_total, ledger_event_total
             ) VALUES ($1, $2, $1, 2001000, $2, 0, $2, $2, $2, 0, 0, 0, 0)
         "})
         .bind(height)

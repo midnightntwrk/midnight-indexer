@@ -36,7 +36,7 @@ async fn storage() -> anyhow::Result<Storage> {
         INSERT INTO blocks (
             id, hash, height, protocol_version, parent_hash, timestamp,
             zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
-            transaction_end, contract_action_end, block_event_end, ledger_event_end
+            transaction_total, contract_action_total, block_event_total, ledger_event_total
         ) VALUES (1, zeroblob(32), 1, 2001000, zeroblob(32), 0, X'', X'', X'', 0, 0, 0, 0);
 
         WITH RECURSIVE ids(id) AS (

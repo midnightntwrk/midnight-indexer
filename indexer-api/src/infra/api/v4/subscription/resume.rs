@@ -180,7 +180,7 @@ async fn storage() -> (impl Sized, Storage) {
         INSERT INTO blocks (
             id, hash, height, protocol_version, parent_hash, timestamp,
             zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
-            transaction_end, contract_action_end, block_event_end, ledger_event_end
+            transaction_total, contract_action_total, block_event_total, ledger_event_total
         )
         VALUES (0, zeroblob(32), 0, $1, zeroblob(32), 0, X'00', X'00', X'00', 3, 0, 3, 9)
     "})
