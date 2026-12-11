@@ -755,7 +755,7 @@ Subscribes to shielded transaction updates. This includes relevant transactions 
   "id": "3",
   "type": "start",
   "payload": {
-    "query": "subscription { shieldedTransactions(sessionId: \"1CYq6ZsLmn\", index: 100) { __typename ... on ViewingUpdate { index update { __typename ... on MerkleTreeCollapsedUpdate { start end update protocolVersion } ... on RelevantTransaction { start end transaction { id hash } } } } ... on ShieldedTransactionsProgress { highestIndex highestRelevantIndex highestRelevantWalletIndex } } }"
+    "query": "subscription { shieldedTransactions(sessionId: \"1CYq6ZsLmn\", index: 100) { __typename ... on RelevantTransaction { transaction { id hash } zswapCollapsedUpdate { startIndex endIndex update protocolVersion } } ... on ShieldedTransactionsProgress { highestZswapEndIndex highestCheckedZswapEndIndex highestRelevantZswapEndIndex protocolVersion } } }"
   }
 }
 ```
@@ -763,22 +763,18 @@ Subscribes to shielded transaction updates. This includes relevant transactions 
 **Event Types:**
 
 **ShieldedTransactionsEvent** (union type):
-- `ViewingUpdate`: Contains relevant transactions and/or zswap Merkle tree collapsed updates
-  - `index`: Next start index into the zswap state (Int!)
-  - `update`: Array of ZswapChainStateUpdate items ([ZswapChainStateUpdate!]!)
-    - `MerkleTreeCollapsedUpdate`: Zswap Merkle tree collapsed update
-      - `start`: Start index (Int!)
-      - `end`: End index (Int!)
-      - `update`: Hex-encoded Merkle tree collapsed update (HexEncoded)
-      - `protocolVersion`: Protocol version (Int!)
-    - `RelevantTransaction`: Transaction relevant to the wallet
-      - `start`: Start index (Int!)
-      - `end`: End index (Int!)
-      - `transaction`: The relevant transaction (Transaction!)
+- `RelevantTransaction`: A transaction relevant to the wallet
+  - `transaction`: The relevant transaction (RegularTransaction!)
+  - `zswapCollapsedUpdate`: Zswap Merkle tree collapsed update for the gap between the subscription's current zswap index and the transaction's zswap start index, if there is one (MerkleTreeCollapsedUpdate)
+    - `startIndex`: Start index (Int!)
+    - `endIndex`: End index (Int!)
+    - `update`: Hex-encoded Merkle tree collapsed update (HexEncoded!)
+    - `protocolVersion`: Protocol version (Int!)
 - `ShieldedTransactionsProgress`: Synchronization progress information
-  - `highestIndex`: The highest end index of all currently known transactions (Int!)
-  - `highestRelevantIndex`: The highest end index of all currently known relevant transactions (Int!)
-  - `highestRelevantWalletIndex`: The highest end index for this particular wallet (Int!)
+  - `highestZswapEndIndex`: The highest zswap end index of all currently known transactions (Int!)
+  - `highestCheckedZswapEndIndex`: The zswap end index of the last transaction before where this wallet's scan continues; equal to `highestZswapEndIndex` once the scan has caught up, though after a reconnect with an earlier start, transactions before the previous start may still be checked (Int!)
+  - `highestRelevantZswapEndIndex`: The highest zswap end index of the transactions relevant for this wallet (Int!)
+  - `protocolVersion`: The protocol version at the tip of the chain (Int!)
 
 ### Unshielded Transactions Subscription
 
