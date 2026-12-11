@@ -588,7 +588,7 @@ mod tests {
                 transaction_end, contract_action_end, block_event_end, ledger_event_end
             )
             VALUES (
-                1, zeroblob(32), 0, 1000000, zeroblob(32), NULL, 0, X'00', X'00', X'00',
+                1, zeroblob(32), 1, 1000000, zeroblob(32), NULL, 0, X'00', X'00', X'00',
                 0, 0, 0, 0
             )
         "};

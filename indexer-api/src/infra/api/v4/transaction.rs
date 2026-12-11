@@ -21,6 +21,7 @@ use crate::{
             contract_action::ContractAction,
             directives::beta,
             ledger_events::{DustLedgerEvent, ZswapLedgerEvent},
+            legacy_id::LegacyId,
             unshielded::UnshieldedUtxo,
         },
     },
@@ -34,7 +35,7 @@ use std::marker::PhantomData;
 #[derive(Debug, Clone, Interface)]
 #[allow(clippy::duplicated_attributes)]
 #[graphql(
-    field(name = "id", ty = "&u64"),
+    field(name = "id", ty = "&LegacyId"),
     field(name = "hash", ty = "&HexEncoded"),
     field(name = "protocol_version", ty = "&u32"),
     field(name = "raw", ty = "&HexEncoded"),
@@ -87,7 +88,7 @@ where
     S: Storage,
 {
     /// The transaction ID.
-    id: u64,
+    id: LegacyId,
 
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
@@ -172,7 +173,7 @@ where
 
     /// The contract actions for this transaction.
     async fn contract_actions(&self, cx: &Context<'_>) -> ApiResult<Vec<ContractAction<S>>> {
-        contract_actions(self.id, cx).await
+        contract_actions(self.id.key(), cx).await
     }
 
     /// Unshielded UTXOs created by this transaction.
@@ -180,7 +181,7 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_created_outputs(self.id, cx).await
+        unshielded_created_outputs(self.id.key(), cx).await
     }
 
     /// Unshielded UTXOs spent (consumed) by this transaction.
@@ -188,17 +189,17 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_spent_outputs(self.id, cx).await
+        unshielded_spent_outputs(self.id.key(), cx).await
     }
 
     /// Zswap ledger events of this transaction.
     async fn zswap_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<ZswapLedgerEvent>> {
-        zswap_ledger_events::<S>(self.id, cx).await
+        zswap_ledger_events::<S>(self.id.key(), cx).await
     }
 
     /// Dust ledger events of this transaction.
     async fn dust_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<DustLedgerEvent>> {
-        dust_ledger_events::<S>(self.id, cx).await
+        dust_ledger_events::<S>(self.id.key(), cx).await
     }
 }
 
@@ -241,7 +242,7 @@ where
         };
 
         Self {
-            id,
+            id: LegacyId::from_key(id),
             hash: hash.hex_encode(),
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),
@@ -276,7 +277,7 @@ where
     S: Storage,
 {
     /// The transaction ID.
-    id: u64,
+    id: LegacyId,
 
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
@@ -311,7 +312,7 @@ where
 
     /// The contract actions for this transaction.
     async fn contract_actions(&self, cx: &Context<'_>) -> ApiResult<Vec<ContractAction<S>>> {
-        contract_actions(self.id, cx).await
+        contract_actions(self.id.key(), cx).await
     }
 
     /// Unshielded UTXOs created by this transaction.
@@ -319,7 +320,7 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_created_outputs(self.id, cx).await
+        unshielded_created_outputs(self.id.key(), cx).await
     }
 
     /// Unshielded UTXOs spent (consumed) by this transaction.
@@ -327,17 +328,17 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_spent_outputs(self.id, cx).await
+        unshielded_spent_outputs(self.id.key(), cx).await
     }
 
     /// Zswap ledger events of this transaction.
     async fn zswap_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<ZswapLedgerEvent>> {
-        zswap_ledger_events::<S>(self.id, cx).await
+        zswap_ledger_events::<S>(self.id.key(), cx).await
     }
 
     /// Dust ledger events of this transaction.
     async fn dust_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<DustLedgerEvent>> {
-        dust_ledger_events::<S>(self.id, cx).await
+        dust_ledger_events::<S>(self.id.key(), cx).await
     }
 }
 
@@ -355,7 +356,7 @@ where
         } = transaction;
 
         Self {
-            id,
+            id: LegacyId::from_key(id),
             hash: hash.hex_encode(),
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),
@@ -375,7 +376,7 @@ where
     S: Storage,
 {
     /// The transaction ID.
-    id: u64,
+    id: LegacyId,
 
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
@@ -415,7 +416,7 @@ where
 
     /// The contract actions for this transaction.
     async fn contract_actions(&self, cx: &Context<'_>) -> ApiResult<Vec<ContractAction<S>>> {
-        contract_actions(self.id, cx).await
+        contract_actions(self.id.key(), cx).await
     }
 
     /// Unshielded UTXOs created by this transaction.
@@ -423,7 +424,7 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_created_outputs(self.id, cx).await
+        unshielded_created_outputs(self.id.key(), cx).await
     }
 
     /// Unshielded UTXOs spent (consumed) by this transaction.
@@ -431,17 +432,17 @@ where
         &self,
         cx: &Context<'_>,
     ) -> ApiResult<Vec<UnshieldedUtxo<S>>> {
-        unshielded_spent_outputs(self.id, cx).await
+        unshielded_spent_outputs(self.id.key(), cx).await
     }
 
     /// Zswap ledger events of this transaction.
     async fn zswap_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<ZswapLedgerEvent>> {
-        zswap_ledger_events::<S>(self.id, cx).await
+        zswap_ledger_events::<S>(self.id.key(), cx).await
     }
 
     /// Dust ledger events of this transaction.
     async fn dust_ledger_events(&self, cx: &Context<'_>) -> ApiResult<Vec<DustLedgerEvent>> {
-        dust_ledger_events::<S>(self.id, cx).await
+        dust_ledger_events::<S>(self.id.key(), cx).await
     }
 }
 
@@ -464,7 +465,7 @@ where
         let claim = *bridge_claim.expect("bridge claim transaction has a bridge claim");
 
         Self {
-            id,
+            id: LegacyId::from_key(id),
             hash: hash.hex_encode(),
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),

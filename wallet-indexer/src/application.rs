@@ -77,7 +77,8 @@ pub async fn run(
 
             block_indexed_stream
                 .try_for_each(|block_indexed| {
-                    if let Some(id) = block_indexed.max_transaction_id {
+                    // The highest transaction key, as an ID like the wallets' cursors: key + 1.
+                    if let Some(id) = block_indexed.max_transaction_id.map(|key| key + 1) {
                         let max_id = max_transaction_id.load(Ordering::Acquire);
 
                         // Above we initially set max_transaction_id to u64::MAX so

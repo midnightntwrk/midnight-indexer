@@ -29,6 +29,7 @@ pub struct Wallet {
 /// Relevant data of a transaction from the perspective of the Wallet Indexer.
 #[derive(Debug, Clone, FromRow)]
 pub struct Transaction {
+    /// The transaction's key plus one, like the wallets' cursors.
     #[sqlx(try_from = "i64")]
     pub id: u64,
 

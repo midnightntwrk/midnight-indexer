@@ -683,6 +683,7 @@ mod tests {
     async fn insert_block(pool: &SqlitePool, height: u32, protocol_version: u32) -> i64 {
         sqlx::query_scalar(indoc! {"
             INSERT INTO blocks (
+                id,
                 hash,
                 height,
                 protocol_version,
@@ -696,7 +697,7 @@ mod tests {
                 block_event_end,
                 ledger_event_end
             )
-            VALUES ($1, $2, $3, $4, 0, X'00', X'00', X'00', 0, 0, 0, 0)
+            VALUES ($2, $1, $2, $3, $4, 0, X'00', X'00', X'00', 0, 0, 0, 0)
             RETURNING id
         "})
         .bind(block_hash(height))

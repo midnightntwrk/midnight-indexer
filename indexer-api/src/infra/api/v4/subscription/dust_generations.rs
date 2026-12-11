@@ -17,7 +17,7 @@ use crate::{
         ApiResult, ContextExt, OptionExt, ResultExt,
         ledger_query_limit::LedgerQueryLimiter,
         v4::{
-            HexEncodable, HexEncoded, directives::beta, dust::DustAddress,
+            HexEncodable, HexEncoded, directives::beta, dust::DustAddress, legacy_id::LegacyId,
             merkle_tree_collapsed_update::MerkleTreeCollapsedUpdate,
         },
     },
@@ -74,8 +74,8 @@ pub struct DustGenerationsItem {
     pub backing_night: HexEncoded,
     /// The creation timestamp.
     pub ctime: u64,
-    /// The originating transaction ID (indexer-internal BIGSERIAL).
-    pub transaction_id: u64,
+    /// The originating transaction ID, which follows the chain's transaction order.
+    pub transaction_id: LegacyId,
     /// The hex-encoded originating transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,
     /// Collapsed Merkle tree update filling the gap before this entry.
@@ -109,8 +109,8 @@ pub struct DustGenerationDtimeUpdateItem {
     pub night_utxo_hash: HexEncoded,
     /// The decay time as observed in this ledger event.
     pub new_dtime: u64,
-    /// The originating transaction ID (indexer-internal BIGSERIAL).
-    pub transaction_id: u64,
+    /// The originating transaction ID, which follows the chain's transaction order.
+    pub transaction_id: LegacyId,
     /// The hex-encoded originating transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,
     /// Hex-encoded tagged-serialised `TreeInsertionPath<DustGenerationInfo>`
@@ -196,9 +196,9 @@ where
             // 1. dtime delta: the wallet's own generations spent in `(cutoff, block_hash]`. Map the
             //    cutoff height to the internal block id; `snapshot_block_id` bounds the delta at
             //    `block_hash` so the response is deterministic (independent of the current tip).
-            //    `0` means "from the start" (no prior sync).
+            //    `0` means "from the start" (no prior sync): no cutoff.
             let cutoff_block_id = if dtime_cutoff_height == 0 {
-                0
+                None
             } else {
                 let height = u32::try_from(dtime_cutoff_height)
                     .map_err_into_client_error(|| "dtime_cutoff_height out of range")?;
@@ -207,7 +207,6 @@ where
                     .await
                     .map_err_into_server_error(|| "get block by height for dtime cutoff")?
                     .map(|block| block.id)
-                    .unwrap_or(0)
             };
 
             let updates = storage
@@ -267,7 +266,7 @@ where
                     initial_value: entry.initial_value.to_string(),
                     backing_night: entry.backing_night.hex_encode(),
                     ctime: entry.ctime,
-                    transaction_id: entry.transaction_id,
+                    transaction_id: LegacyId::from_key(entry.transaction_id),
                     transaction_hash: entry.transaction_hash.hex_encode(),
                     collapsed_merkle_tree,
                 });
@@ -381,7 +380,7 @@ fn dtime_update_item(update: DustGenerationDtimeUpdateEntry) -> DustGenerationDt
         owner: update.owner.hex_encode(),
         night_utxo_hash: update.night_utxo_hash.hex_encode(),
         new_dtime: update.new_dtime,
-        transaction_id: update.transaction_id,
+        transaction_id: LegacyId::from_key(update.transaction_id),
         transaction_hash: update.transaction_hash.hex_encode(),
         tree_insertion_path: update.tree_insertion_path.hex_encode(),
     }

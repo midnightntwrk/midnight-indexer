@@ -13,7 +13,10 @@
 
 use crate::{
     domain::{LedgerEvent, storage::Storage},
-    infra::api::{ApiResult, ContextExt, ResultExt, v4::ledger_events::DustLedgerEvent},
+    infra::api::{
+        ApiResult, ContextExt, ResultExt,
+        v4::{ledger_events::DustLedgerEvent, legacy_id::LegacyId},
+    },
 };
 use async_graphql::{Context, Subscription};
 use async_stream::try_stream;
@@ -47,9 +50,10 @@ where
     async fn dust_ledger_events<'a>(
         &self,
         cx: &'a Context<'a>,
-        id: Option<u64>,
+        id: Option<LegacyId>,
     ) -> impl Stream<Item = ApiResult<DustLedgerEvent>> {
-        let mut id = id.unwrap_or(1);
+        // From the given event on, or from the start; a key from here on.
+        let mut id = id.and_then(LegacyId::to_key).unwrap_or(0);
         let storage = cx.get_storage::<S>();
         let subscriber = cx.get_subscriber::<B>();
         let batch_size = cx.get_subscription_config().dust_ledger_events.batch_size;

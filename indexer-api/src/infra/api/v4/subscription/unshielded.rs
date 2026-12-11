@@ -17,6 +17,7 @@ use crate::{
     infra::api::{
         ApiError, ApiResult, ContextExt, ResultExt,
         v4::{
+            legacy_id::LegacyId,
             transaction::Transaction,
             unshielded::{UnshieldedAddress, UnshieldedUtxo},
         },
@@ -65,7 +66,7 @@ where
 #[derive(Debug, SimpleObject)]
 struct UnshieldedTransactionsProgress {
     /// The highest transaction ID of all currently known transactions for a subscribed address.
-    highest_transaction_id: u64,
+    highest_transaction_id: LegacyId,
 
     /// The protocol version at the tip of the chain, i.e. the one currently in effect, not the
     /// one the transactions of this subscription were indexed at. Allows a wallet without any
@@ -101,7 +102,7 @@ where
         &self,
         cx: &'a Context<'a>,
         address: UnshieldedAddress,
-        transaction_id: Option<u64>,
+        transaction_id: Option<LegacyId>,
     ) -> Result<
         impl Stream<Item = ApiResult<UnshieldedTransactionsEvent<S>>> + use<'a, S, B>,
         ApiError,
@@ -122,8 +123,10 @@ where
         // hanging indefinitely waiting for both streams to complete.
         let (trigger, tripwire) = Tripwire::new();
 
+        // From the given transaction on, or from the start.
+        let transaction_key = transaction_id.and_then(LegacyId::to_key).unwrap_or(0);
         let unshielded_transactions =
-            make_unshielded_transactions::<S, B>(cx, address, transaction_id.unwrap_or(0), trigger)
+            make_unshielded_transactions::<S, B>(cx, address, transaction_key, trigger)
                 .map_ok(|update| UnshieldedTransactionsEvent::UnshieldedTransaction(update.into()));
 
         let progress_updates = progress_updates::<S>(cx, address)
@@ -302,7 +305,9 @@ where
                         .map_err_into_server_error(|| "get highest transaction ID for address")
                 })
                 .await?
-                .unwrap_or(0);
+                .map(LegacyId::from_key)
+                // No transaction for this address yet.
+                .unwrap_or(LegacyId(0));
             let protocol_version = latest_protocol_version::<S>(cx).await?;
             let progress = (highest_transaction_id, protocol_version);
             current_interval =

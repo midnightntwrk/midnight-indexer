@@ -982,7 +982,7 @@ where
             recipient,
             block_height_from,
             block_height_to,
-            id_from: None,
+            key_from: None,
         };
         let events = storage
             .get_bridge_events(

@@ -29,6 +29,7 @@ use crate::{
         v4::{
             contract_event::{ContractEvent, ContractEventFilter},
             directives::beta,
+            legacy_id::LegacyId,
         },
     },
 };
@@ -68,15 +69,16 @@ where
         &self,
         cx: &'a Context<'a>,
         filter: ContractEventFilter,
-        id: Option<u64>,
+        id: Option<LegacyId>,
     ) -> Result<impl Stream<Item = ApiResult<ContractEvent<S>>> + use<'a, S, B>, ApiError> {
         let filter = filter
             .into_domain()
             .map_err(|error| ApiError::client("invalid contract event filter", error))?;
 
-        let id = id.unwrap_or(0);
-        // Event IDs are i64 in the database; reject IDs beyond that range up front instead of
-        // letting the SQL bind wrap negative and replay the full history.
+        // From the given event on, or from the start; a key from here on.
+        let id = id.and_then(LegacyId::to_key).unwrap_or(0);
+        // Keys are i64 in the database; reject ids beyond that range up front instead of letting
+        // the SQL bind wrap negative and replay the full history.
         i64::try_from(id).map_err_into_client_error(|| "id out of range")?;
 
         let quota_guard = cx

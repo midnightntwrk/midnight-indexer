@@ -215,9 +215,9 @@ impl DustGenerationsStorage for Storage {
     async fn get_dust_generation_dtime_updates(
         &self,
         dust_address: &[u8],
-        cutoff_block_id: u64,
+        cutoff_block_id: Option<u64>,
         upper_block_id: u64,
-        mut after_event_id: u64,
+        mut from_event_key: u64,
         batch_size: NonZeroU32,
         ledger_version: LedgerVersion,
     ) -> impl Stream<Item = Result<DustGenerationDtimeUpdateEntry, sqlx::Error>> + Send {
@@ -252,7 +252,7 @@ impl DustGenerationsStorage for Storage {
                                 AS hash_hex
                         FROM ledger_events le
                         WHERE le.variant = 'DustGenerationDtimeUpdate'
-                        AND le.id > $3
+                        AND le.id >= $3
                     )
                     SELECT
                         e.ledger_event_id,
@@ -269,7 +269,7 @@ impl DustGenerationsStorage for Storage {
                             substr(e.hash_hex, 1, 2) = '0x',
                             substr(e.hash_hex, 3),
                             e.hash_hex))
-                    WHERE t.block_id > $1
+                    WHERE ($1 IS NULL OR t.block_id > $1)
                     AND t.block_id <= $5
                     AND dgi.owner = $2
                     AND dgi.dust_epoch = $6
@@ -278,9 +278,9 @@ impl DustGenerationsStorage for Storage {
                 "};
 
                 let rows = sqlx::query_as::<_, DtimeUpdateRow>(query)
-                    .bind(cutoff_block_id as i64)
+                    .bind(cutoff_block_id.map(|id| id as i64))
                     .bind(&dust_address[..])
-                    .bind(after_event_id as i64)
+                    .bind(from_event_key as i64)
                     .bind(batch_size.get() as i64)
                     .bind(upper_block_id as i64)
                     .bind(dust_epoch)
@@ -327,7 +327,7 @@ impl DustGenerationsStorage for Storage {
                     };
                 }
 
-                after_event_id = last_event_id as u64;
+                from_event_key = last_event_id as u64 + 1;
             }
         }
     }

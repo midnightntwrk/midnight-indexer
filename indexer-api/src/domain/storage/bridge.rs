@@ -25,7 +25,8 @@ pub struct BridgeEventFilter {
     pub recipient: Option<UnshieldedAddress>,
     pub block_height_from: Option<u64>,
     pub block_height_to: Option<u64>,
-    pub id_from: Option<u64>,
+    /// The first key to return, inclusive.
+    pub key_from: Option<u64>,
 }
 
 #[trait_variant::make(Send)]
