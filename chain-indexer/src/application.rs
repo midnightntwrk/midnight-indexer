@@ -17,7 +17,7 @@ mod startup;
 use crate::{
     application::{
         metrics::{BlockStats, Metrics},
-        startup::{Build, EnsureContractStateKeys, PinContractStates},
+        startup::{Build, EnsureContractStateKeys, Network, PinContractStates},
     },
     domain::{
         Block, BlockRef, DParameter, LedgerState, SystemParametersChange, TermsAndConditions,
@@ -105,6 +105,24 @@ fn gc_catch_up_interval_default() -> NonZeroU32 {
     NonZeroU32::new(500).expect("500 is not zero")
 }
 
+/// Refuse a database indexed for another network, or one holding blocks but no network. Run before
+/// any component starts, so that none indexes into or serves such a database.
+pub async fn check_network(storage: &impl Storage, network_id: NetworkId) -> anyhow::Result<()> {
+    let highest_block_height = storage
+        .get_highest_block()
+        .await
+        .context("get highest block")?
+        .map(|(block_ref, _, _)| block_ref.height);
+    Network {
+        network_id,
+        highest_block_height,
+    }
+    .check(storage)
+    .await
+    .map_err(anyhow::Error::from_boxed)
+    .context("check network")
+}
+
 /// Run the chain-indexer: index the blocks after the stored one into `storage`, keeping the ledger
 /// state in the ledger DB, gc'ing it and publishing what was indexed via `publisher`, until SIGTERM
 /// is received or a task fails. `blocks` gives the blocks after a block, or from genesis, in height
@@ -181,6 +199,11 @@ where
     // it were written by it.
     let plan = sequential([
         task(Build::current(highest_block_height)),
+        // Refuse another network and then journal on first start.
+        task(Network {
+            network_id: network_id.clone(),
+            highest_block_height,
+        }),
         // Refuse to resume a database written before contract states were referenced by
         // ledger-arena key. Those rows carried the state as a blob in columns that no longer exist,
         // and the blobs cannot be recreated: their arena nodes were garbage collected and nothing
