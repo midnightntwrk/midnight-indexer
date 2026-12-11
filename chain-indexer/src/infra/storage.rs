@@ -666,19 +666,7 @@ async fn save_transactions(
 
     save_ledger_events(transactions, tx).await?;
 
-    // Per row and in chain order: a dtime update applies to a row inserted before it.
-    for keys in transactions {
-        save_dust_generation_info(
-            ledger_events_of(keys.transaction),
-            keys.transaction
-                .protocol_version()
-                .ledger_version()
-                .dust_epoch(),
-            keys.key as i64,
-            tx,
-        )
-        .await?;
-    }
+    save_dust_generation_info(transactions, tx).await?;
 
     save_nullifiers(&regular, block_id, tx).await?;
 
@@ -853,10 +841,15 @@ async fn save_unshielded_utxos(
     )
     .await?;
 
-    for (keys, transaction) in regular_transactions(transactions) {
-        save_spent_unshielded_utxos(&transaction.spent_unshielded_utxos, keys.key as i64, tx)
-            .await?;
-    }
+    let spent = regular_transactions(transactions)
+        .flat_map(|(keys, transaction)| {
+            transaction
+                .spent_unshielded_utxos
+                .iter()
+                .map(|utxo| (keys.key as i64, utxo))
+        })
+        .collect::<Vec<_>>();
+    save_spent_unshielded_utxos(&spent, tx).await?;
 
     Ok(())
 }
@@ -1119,50 +1112,54 @@ async fn save_contract_state_translations(
     Ok(())
 }
 
-#[trace(properties = { "transaction_id": "{transaction_id}" })]
+/// The head of the statement marking UTXOs spent, followed by `VALUES` rows of the spending
+/// transaction's key, the intent hash and the output index, and [SPENT_UNSHIELDED_UTXOS_TAIL].
+const SPENT_UNSHIELDED_UTXOS_HEAD: &str = indoc! {"
+    UPDATE unshielded_utxos
+    SET spending_transaction_id = spent.column1
+    FROM (
+"};
+
+/// Matches each spent row on `(intent_hash, output_index)`. The unary `+` keeps
+/// `spending_transaction_id` out of index selection: otherwise SQLite drives the update from
+/// `unshielded_spending_idx` and visits every unspent row, over a second per block on a large
+/// table, rather than seeking the `UNIQUE (intent_hash, output_index)` index once per row.
+const SPENT_UNSHIELDED_UTXOS_TAIL: &str = indoc! {"
+    ) AS spent
+    WHERE unshielded_utxos.intent_hash = spent.column2
+    AND unshielded_utxos.output_index = spent.column3
+    AND +unshielded_utxos.spending_transaction_id IS NULL
+"};
+
+/// Mark the given UTXOs spent by the transactions with the given keys, in one statement per chunk.
+/// Fewer rows updated than given is an error: a UTXO spent that is unknown or already spent.
+#[trace]
 async fn save_spent_unshielded_utxos(
-    utxos: &[UnshieldedUtxo],
-    transaction_id: i64,
+    spent: &[(i64, &UnshieldedUtxo)],
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
-    if utxos.is_empty() {
+    if spent.is_empty() {
         return Ok(());
     }
 
-    debug!(transaction_id, utxos:?; "saving spent unshielded UTXOs");
+    debug!(utxos:? = spent; "saving spent unshielded UTXOs");
 
-    let rows_affected;
-
-    {
-        // One indexed update per UTXO. With the pairs in a CTE and a correlated EXISTS (or a
-        // row-value IN), SQLite drives the update from `unshielded_spending_idx` and visits
-        // every unspent row, probing the pairs for each: over 1s per spending transaction on a
-        // large table. Equality on (intent_hash, output_index) hits the UNIQUE index instead.
-        let query = indoc! {"
-            UPDATE unshielded_utxos
-            SET spending_transaction_id = $1
-            WHERE intent_hash = $2
-            AND output_index = $3
-            AND spending_transaction_id IS NULL
-        "};
-
-        let mut affected = 0;
-        for utxo in utxos {
-            affected += sqlx::query(query)
-                .bind(transaction_id)
-                .bind(utxo.intent_hash.as_ref())
-                .bind(utxo.output_index as i64)
-                .execute(&mut **tx)
-                .await?
-                .rows_affected();
-        }
-        rows_affected = affected;
+    let mut rows_affected = 0;
+    for chunk in spent.chunks(max_rows(3)) {
+        let mut query = QueryBuilder::new(SPENT_UNSHIELDED_UTXOS_HEAD);
+        query.push_values(chunk, |mut q, (transaction_id, utxo)| {
+            q.push_bind(*transaction_id)
+                .push_bind(utxo.intent_hash.as_ref())
+                .push_bind(utxo.output_index as i64);
+        });
+        query.push(SPENT_UNSHIELDED_UTXOS_TAIL);
+        rows_affected += query.build().execute(&mut **tx).await?.rows_affected();
     }
 
-    if rows_affected != utxos.len() as u64 {
+    if rows_affected != spent.len() as u64 {
         return Err(sqlx::Error::Protocol(format!(
-            "expected {} spent UTXOs but updated {rows_affected}: {utxos:?}",
-            utxos.len()
+            "expected {} spent UTXOs but updated {rows_affected}: {spent:?}",
+            spent.len()
         )));
     }
 
@@ -1203,94 +1200,120 @@ fn correlate_contract_action_ids(
         .collect()
 }
 
-/// `dust_epoch` is the incarnation of the DUST generation tree these events
-/// belong to, taken from the ledger version the transaction was applied against
-/// (see `LedgerVersion::dust_epoch`). A hard fork that wipes dust starts the
-/// tree over, and rows from the previous epoch stay behind un-retired -- the
-/// wipe happens inside the state translation, so no `DustGenerationDtimeUpdate`
-/// ever fires for them. Stamping the epoch is what lets readers ignore them
-/// instead of double-counting balances and serving indices into a tree that no
-/// longer exists.
-#[trace(properties = { "transaction_id": "{transaction_id}" })]
+/// Save the DUST generations the block's transactions start, in one statement per chunk, then
+/// apply their dtime updates per row and in chain order: an update can only follow the start of
+/// the generation it updates, in an earlier block or earlier in this one, and the same generation
+/// can be updated twice, the later update winning.
+///
+/// Each row is stamped with its transaction's `dust_epoch`: the incarnation of the DUST generation
+/// tree its events belong to, taken from the ledger version the transaction was applied against
+/// (see `LedgerVersion::dust_epoch`). A hard fork that wipes dust starts the tree over, and rows
+/// from the previous epoch stay behind un-retired -- the wipe happens inside the state translation,
+/// so no `DustGenerationDtimeUpdate` ever fires for them. Stamping the epoch is what lets readers
+/// ignore them instead of double-counting balances and serving indices into a tree that no longer
+/// exists.
+#[trace]
 async fn save_dust_generation_info(
-    ledger_events: &[LedgerEvent],
-    dust_epoch: i64,
-    transaction_id: i64,
+    transactions: &[TransactionKeys<'_>],
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
-    if ledger_events.is_empty() {
-        return Ok(());
-    }
-
-    for ledger_event in ledger_events {
-        match &ledger_event.attributes {
-            LedgerEventAttributes::DustInitialUtxo {
-                output,
-                generation_info,
-                generation_index,
-            } => {
-                let query = indoc! {"
-                    INSERT INTO dust_generation_info (
-                        night_utxo_hash,
-                        value,
-                        owner,
-                        nonce,
-                        ctime,
-                        merkle_index,
-                        generation_index,
-                        backing_night,
-                        initial_value,
-                        dtime,
-                        transaction_id,
-                        dust_epoch
+    let events = transactions
+        .iter()
+        .flat_map(|keys| {
+            let dust_epoch = keys
+                .transaction
+                .protocol_version()
+                .ledger_version()
+                .dust_epoch();
+            ledger_events_of(keys.transaction)
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        event.attributes,
+                        LedgerEventAttributes::DustInitialUtxo { .. }
+                            | LedgerEventAttributes::DustGenerationDtimeUpdate { .. }
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-                "};
+                })
+                .map(move |event| (keys.key as i64, dust_epoch, event))
+        })
+        .collect::<Vec<_>>();
 
-                let dtime = if generation_info.dtime == u64::MAX {
-                    None
-                } else {
-                    Some(generation_info.dtime as i64)
-                };
+    let generations = events
+        .iter()
+        .filter_map(
+            |(transaction_id, dust_epoch, event)| match &event.attributes {
+                LedgerEventAttributes::DustInitialUtxo {
+                    output,
+                    generation_info,
+                    generation_index,
+                } => Some((
+                    *transaction_id,
+                    *dust_epoch,
+                    output,
+                    generation_info,
+                    *generation_index,
+                )),
+                _ => None,
+            },
+        )
+        .collect::<Vec<_>>();
+    let query = indoc! {"
+        INSERT INTO dust_generation_info (
+            night_utxo_hash,
+            value,
+            owner,
+            nonce,
+            ctime,
+            merkle_index,
+            generation_index,
+            backing_night,
+            initial_value,
+            dtime,
+            transaction_id,
+            dust_epoch
+        )
+    "};
+    insert_chunked(
+        query,
+        &generations,
+        max_rows(12),
+        |mut q, (transaction_id, dust_epoch, output, generation_info, generation_index)| {
+            let dtime = (generation_info.dtime != u64::MAX).then_some(generation_info.dtime as i64);
+            q.push_bind(generation_info.night_utxo_hash.as_ref())
+                .push_bind(U128BeBytes::from(&generation_info.value))
+                .push_bind(generation_info.owner.as_ref())
+                .push_bind(generation_info.nonce.as_ref())
+                .push_bind(generation_info.ctime as i64)
+                .push_bind(output.mt_index as i64)
+                .push_bind(*generation_index as i64)
+                .push_bind(output.backing_night.as_ref())
+                .push_bind(U128BeBytes::from(&output.initial_value))
+                .push_bind(dtime)
+                .push_bind(*transaction_id)
+                .push_bind(*dust_epoch);
+        },
+        tx,
+    )
+    .await?;
 
-                sqlx::query(query)
-                    .bind(generation_info.night_utxo_hash.as_ref())
-                    .bind(U128BeBytes::from(&generation_info.value))
-                    .bind(generation_info.owner.as_ref())
-                    .bind(generation_info.nonce.as_ref())
-                    .bind(generation_info.ctime as i64)
-                    .bind(output.mt_index as i64)
-                    .bind(*generation_index as i64)
-                    .bind(output.backing_night.as_ref())
-                    .bind(U128BeBytes::from(&output.initial_value))
-                    .bind(dtime)
-                    .bind(transaction_id)
-                    .bind(dust_epoch)
-                    .execute(&mut **tx)
-                    .await?;
-            }
+    for (_, dust_epoch, event) in &events {
+        if let LedgerEventAttributes::DustGenerationDtimeUpdate {
+            generation_info, ..
+        } = &event.attributes
+        {
+            let query = indoc! {"
+                UPDATE dust_generation_info
+                SET dtime = $1
+                WHERE night_utxo_hash = $2
+                AND dust_epoch = $3
+            "};
 
-            LedgerEventAttributes::DustGenerationDtimeUpdate {
-                generation_info, ..
-            } => {
-                let query = indoc! {"
-                    UPDATE dust_generation_info
-                    SET dtime = $1
-                    WHERE night_utxo_hash = $2
-                    AND dust_epoch = $3
-                "};
-
-                sqlx::query(query)
-                    .bind(generation_info.dtime as i64)
-                    .bind(generation_info.night_utxo_hash.as_ref())
-                    .bind(dust_epoch)
-                    .execute(&mut **tx)
-                    .await?;
-            }
-
-            // Other event types (ZswapInput, ZswapOutput, ParamChange, DustSpendProcessed)
-            // are not relevant to dust_generation_info table.
-            _ => {}
+            sqlx::query(query)
+                .bind(generation_info.dtime as i64)
+                .bind(generation_info.night_utxo_hash.as_ref())
+                .bind(dust_epoch)
+                .execute(&mut **tx)
+                .await?;
         }
     }
 
@@ -2130,5 +2153,149 @@ pub(crate) mod testing {
             .expect("run migrations");
         let storage = Storage::new(pool.clone());
         (dir, pool, storage)
+    }
+}
+
+#[cfg(test)]
+mod spent_unshielded_utxos_tests {
+    use super::{
+        SPENT_UNSHIELDED_UTXOS_HEAD, SPENT_UNSHIELDED_UTXOS_TAIL, save_spent_unshielded_utxos,
+        testing::storage,
+    };
+    use indexer_common::{
+        domain::{ByteArray, UnshieldedUtxo},
+        infra::pool::sqlite::SqlitePool,
+    };
+    use indoc::indoc;
+    use sqlx::QueryBuilder;
+
+    fn utxo(seed: u8) -> UnshieldedUtxo {
+        UnshieldedUtxo {
+            owner: ByteArray([1; 32]),
+            token_type: ByteArray::default(),
+            value: 1,
+            intent_hash: ByteArray([seed; 32]),
+            output_index: 0,
+            ctime: None,
+            initial_nonce: ByteArray([seed; 32]),
+            registered_for_dust_generation: false,
+        }
+    }
+
+    /// A block with transactions 0 and 1, transaction 0 creating UTXOs 1 to 3.
+    async fn seed(pool: &SqlitePool) {
+        sqlx::raw_sql(indoc! {"
+            INSERT INTO blocks (
+                id, hash, height, protocol_version, parent_hash, timestamp,
+                zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+                transaction_end, contract_action_end, block_event_end, ledger_event_end
+            )
+            VALUES (0, zeroblob(32), 0, 1000000, zeroblob(32), 0, X'00', X'00', X'00', 2, 0, 0, 0);
+
+            INSERT INTO transactions (
+                id, block_id, transaction_index, variant, hash, protocol_version, raw
+            )
+            VALUES
+                (0, 0, 0, 'Regular', zeroblob(32), 1000000, X'00'),
+                (1, 0, 1, 'Regular', zeroblob(32), 1000000, X'00');
+        "})
+        .execute(&**pool)
+        .await
+        .expect("seed transactions");
+
+        for seed in 1..=3u8 {
+            sqlx::query(indoc! {"
+                INSERT INTO unshielded_utxos (
+                    creating_transaction_id, owner, token_type, value, intent_hash, output_index,
+                    initial_nonce, registered_for_dust_generation
+                )
+                VALUES (0, zeroblob(32), zeroblob(32), zeroblob(16), $1, 0, $1, 0)
+            "})
+            .bind([seed; 32].as_slice())
+            .execute(&**pool)
+            .await
+            .expect("seed UTXO");
+        }
+    }
+
+    async fn spending_transactions(pool: &SqlitePool) -> Vec<Option<i64>> {
+        sqlx::query_scalar("SELECT spending_transaction_id FROM unshielded_utxos ORDER BY id")
+            .fetch_all(&**pool)
+            .await
+            .expect("read spending transactions")
+    }
+
+    /// The update seeks the unique `(intent_hash, output_index)` index rather than scanning the
+    /// unspent rows through `unshielded_spending_idx`.
+    #[tokio::test]
+    async fn spending_seeks_the_unique_index() {
+        let (_dir, pool, _storage) = storage().await;
+
+        let mut query = QueryBuilder::new("EXPLAIN QUERY PLAN ");
+        query.push(SPENT_UNSHIELDED_UTXOS_HEAD);
+        query.push_values([1u8, 2], |mut q, seed| {
+            q.push_bind(0i64)
+                .push_bind([seed; 32].to_vec())
+                .push_bind(0i64);
+        });
+        query.push(SPENT_UNSHIELDED_UTXOS_TAIL);
+        let plan = query
+            .build_query_as::<(i64, i64, i64, String)>()
+            .fetch_all(&*pool)
+            .await
+            .expect("explain query plan")
+            .into_iter()
+            .map(|(_, _, _, detail)| detail)
+            .collect::<Vec<_>>();
+
+        assert!(
+            plan.iter().any(|detail| detail.contains(
+                "SEARCH unshielded_utxos USING INDEX sqlite_autoindex_unshielded_utxos_1"
+            )),
+            "{plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|detail| detail.contains("unshielded_spending_idx")),
+            "{plan:?}"
+        );
+    }
+
+    /// UTXOs are marked spent by their own spending transaction, in one statement.
+    #[tokio::test]
+    async fn spent_utxos_are_marked_by_their_transaction() {
+        let (_dir, pool, storage) = storage().await;
+        seed(&pool).await;
+
+        let (one, three) = (utxo(1), utxo(3));
+        let mut tx = storage.pool.begin().await.expect("begin");
+        save_spent_unshielded_utxos(&[(0, &one), (1, &three)], &mut tx)
+            .await
+            .expect("save spent UTXOs");
+        tx.commit().await.expect("commit");
+
+        assert_eq!(spending_transactions(&pool).await, [Some(0), None, Some(1)]);
+    }
+
+    /// Spending a UTXO that is unknown or already spent is an error, and nothing is marked.
+    #[tokio::test]
+    async fn spending_an_unknown_or_spent_utxo_is_an_error() {
+        let (_dir, pool, storage) = storage().await;
+        seed(&pool).await;
+
+        let (one, unknown) = (utxo(1), utxo(9));
+        let mut tx = storage.pool.begin().await.expect("begin");
+        let error = save_spent_unshielded_utxos(&[(0, &one), (0, &unknown)], &mut tx).await;
+        assert!(error.is_err());
+        drop(tx);
+        assert_eq!(spending_transactions(&pool).await, [None, None, None]);
+
+        let mut tx = storage.pool.begin().await.expect("begin");
+        save_spent_unshielded_utxos(&[(0, &one)], &mut tx)
+            .await
+            .expect("spend once");
+        let error = save_spent_unshielded_utxos(&[(1, &one)], &mut tx).await;
+        assert!(error.is_err(), "spent twice");
     }
 }
