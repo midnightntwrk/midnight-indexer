@@ -71,6 +71,23 @@ keep the other. Don't.
   version that stored contract states as blobs, which cannot be converted.
   ```
 
+- **Keys derived from chain state** (the release that edits `001_initial.sql`,
+  `007_bridge_events.sql` and `008_contract_events.sql` in place). Blocks are keyed
+  by height, and transactions, contract actions, ledger events and bridge events by
+  counts of what the chain emitted, with their indices in the block or transaction
+  stored alongside; see [Keys](./architecture.md#keys). Data indexed before has
+  database-assigned ids and none of the new columns, so it cannot be converted.
+  Block and transaction ids keep their values. Contract action, ledger event and
+  bridge event ids change, as they now count what the chain emitted, gaps
+  included: clients must discard such ids and cursors stored before the reindex,
+  and resume from a block height. The indexer refuses to start against a database
+  migrated by an earlier version, before running any migration:
+
+  ```text
+  refusing to start: this database was created by an indexer version whose schema
+  has since changed (migrations [1, 7, 8]), so it must be rebuilt.
+  ```
+
 ## SPO identity fixes and historical data
 
 The SPO identity fix prevents unverified registrations from being attributed to a
