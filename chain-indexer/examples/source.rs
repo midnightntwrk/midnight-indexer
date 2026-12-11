@@ -66,7 +66,7 @@ impl Cli {
                     .context("one block at the height before the first")?;
                 Some(BlockRef {
                     hash,
-                    height: (from - 1).into(),
+                    height: from - 1,
                 })
             }
         };

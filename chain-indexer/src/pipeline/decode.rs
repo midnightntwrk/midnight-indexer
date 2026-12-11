@@ -254,7 +254,7 @@ impl TryFrom<sourcing::Block> for node::Block {
 
                 Ok(node::Block {
                     hash,
-                    height: height.into(),
+                    height,
                     protocol_version: decoder.protocol_version,
                     parent_hash: parent,
                     author: decoder.author(&authority_set)?,
@@ -364,7 +364,7 @@ impl Decoder {
     ) -> Result<runtimes::BlockDetails, Error> {
         let block = BlockRef {
             hash: self.hash,
-            height: self.height.into(),
+            height: self.height,
         };
         self.wrap(block_on(runtimes::decode_block_details(
             self.protocol_version,

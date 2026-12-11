@@ -17,7 +17,7 @@ use crate::{
         ApiResult, ContextExt, OptionExt, ResultExt,
         ledger_query_limit::LedgerQueryLimiter,
         v4::{
-            HexEncodable, HexEncoded, directives::beta, dust::DustAddress, legacy_id::LegacyId,
+            HexEncodable, HexEncoded, directives::beta, dust::DustAddress, legacy_id::Legacy,
             merkle_tree_collapsed_update::MerkleTreeCollapsedUpdate,
         },
     },
@@ -27,6 +27,7 @@ use async_stream::try_stream;
 use futures::{Stream, TryStreamExt};
 use indexer_common::domain::{
     ProtocolVersion, Subscriber,
+    id::{LedgerEvent as LedgerEventId, Transaction as TransactionId},
     ledger::{ArenaHash, Leases},
 };
 use std::{marker::PhantomData, pin::pin};
@@ -75,7 +76,7 @@ pub struct DustGenerationsItem {
     /// The creation timestamp.
     pub ctime: u64,
     /// The originating transaction ID, which follows the chain's transaction order.
-    pub transaction_id: LegacyId,
+    pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded originating transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,
     /// Collapsed Merkle tree update filling the gap before this entry.
@@ -110,7 +111,7 @@ pub struct DustGenerationDtimeUpdateItem {
     /// The decay time as observed in this ledger event.
     pub new_dtime: u64,
     /// The originating transaction ID, which follows the chain's transaction order.
-    pub transaction_id: LegacyId,
+    pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded originating transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,
     /// Hex-encoded tagged-serialised `TreeInsertionPath<DustGenerationInfo>`
@@ -125,13 +126,13 @@ where
     S: Storage,
     B: Subscriber,
 {
-    /// Subscribe to a dust address's generations as a consistent snapshot at `block_hash`. The
+    /// Subscribe to a dust address's generations as a consistent snapshot at `blockHash`. The
     /// wallet's owned generation entries, interleaved with collapsed Merkle tree updates for the
     /// non-owned gaps, are served at that block's state (deterministic, independent of the tip).
-    /// The dtime updates for the wallet's own generations in `(dtime_cutoff_height, block_hash]`
+    /// The dtime updates for the wallet's own generations in `(dtimeCutoffHeight, blockHash]`
     /// are issued first, as a clean delta for the generations set rather than the tree (pass `0`
     /// to replay all). The subscription completes once emitted; re-subscribe at a newer
-    /// `block_hash` to advance.
+    /// `blockHash` to advance.
     #[graphql(directive = beta::apply())]
     async fn dust_generations<'a>(
         &self,
@@ -214,7 +215,7 @@ where
                     &dust_address_bytes,
                     cutoff_block_id,
                     snapshot_block_id,
-                    0,
+                    LedgerEventId::default(),
                     batch_size,
                     protocol_version.ledger_version(),
                 )
@@ -266,7 +267,7 @@ where
                     initial_value: entry.initial_value.to_string(),
                     backing_night: entry.backing_night.hex_encode(),
                     ctime: entry.ctime,
-                    transaction_id: LegacyId::from_key(entry.transaction_id),
+                    transaction_id: Legacy(entry.transaction_id),
                     transaction_hash: entry.transaction_hash.hex_encode(),
                     collapsed_merkle_tree,
                 });
@@ -380,7 +381,7 @@ fn dtime_update_item(update: DustGenerationDtimeUpdateEntry) -> DustGenerationDt
         owner: update.owner.hex_encode(),
         night_utxo_hash: update.night_utxo_hash.hex_encode(),
         new_dtime: update.new_dtime,
-        transaction_id: LegacyId::from_key(update.transaction_id),
+        transaction_id: Legacy(update.transaction_id),
         transaction_hash: update.transaction_hash.hex_encode(),
         tree_insertion_path: update.tree_insertion_path.hex_encode(),
     }

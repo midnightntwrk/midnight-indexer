@@ -12,7 +12,7 @@
 // limitations under the License.
 
 pub mod extrinsic;
-pub mod keys;
+pub mod id;
 pub mod node;
 pub mod storage;
 

@@ -16,7 +16,7 @@ use crate::domain::{
     extrinsic::{Applied, EventIndex, Phase},
 };
 use indexer_common::domain::{
-    BlockAuthor, BlockHash, ByteVec, ProtocolVersion, SerializedTransaction,
+    BlockAuthor, BlockHash, BlockNumber, ByteVec, ProtocolVersion, SerializedTransaction,
     SerializedTransactionIdentifier, TransactionHash, bridge::BridgeEvent,
 };
 use std::fmt::Debug;
@@ -25,7 +25,7 @@ use std::fmt::Debug;
 #[cfg_attr(test, derive(Clone))]
 pub struct Block {
     pub hash: BlockHash,
-    pub height: u64,
+    pub height: BlockNumber,
     pub protocol_version: ProtocolVersion,
     pub parent_hash: BlockHash,
     pub author: Option<BlockAuthor>,
@@ -83,7 +83,7 @@ impl From<Block>
             dust_registration_events,
             bridge_events,
             ledger_parameters: Default::default(),
-            zswap_end_index: 0,
+            zswap_end_index: Default::default(),
             dust_commitment_end_index: 0,
             dust_generation_end_index: 0,
             dust_commitment_merkle_tree_root: Default::default(),

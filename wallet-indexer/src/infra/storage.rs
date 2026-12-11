@@ -20,7 +20,7 @@ use derive_more::Debug;
 use fastrace::trace;
 use futures::TryStreamExt;
 use indexer_common::{
-    domain::{ByteVec, DecryptViewingKeyError, ViewingKey},
+    domain::{ByteVec, DecryptViewingKeyError, ViewingKey, id::Transaction as TransactionId},
     infra::pool::sqlite::SqlitePool,
 };
 use indoc::indoc;
@@ -51,15 +51,26 @@ impl Storage {
 }
 
 impl domain::storage::Storage for Storage {
+    #[trace]
+    async fn next_regular_transaction_id(&self) -> Result<TransactionId, sqlx::Error> {
+        let query = indoc! {"
+            SELECT coalesce(max(id) + 1, 0)
+            FROM transactions
+            WHERE variant = 'Regular'
+        "};
+
+        sqlx::query_scalar(query).fetch_one(&*self.read).await
+    }
+
     #[trace(properties = { "from": "{from}", "limit": "{limit}" })]
     async fn get_transactions(
         &self,
-        from: u64,
+        from: TransactionId,
         limit: NonZeroUsize,
     ) -> Result<Vec<Transaction>, sqlx::Error> {
         let query = indoc! {"
             SELECT
-                id + 1 AS id,
+                id,
                 protocol_version,
                 raw
             FROM transactions
@@ -70,7 +81,7 @@ impl domain::storage::Storage for Storage {
         "};
 
         sqlx::query_as(query)
-            .bind(from as i64 - 1)
+            .bind(from)
             .bind(limit.get() as i32)
             .fetch_all(&*self.read)
             .await
@@ -79,13 +90,13 @@ impl domain::storage::Storage for Storage {
     #[trace(properties = { "from": "{from}", "to": "{to}", "limit": "{limit}" })]
     async fn get_transactions_in_range(
         &self,
-        from: u64,
-        to: u64,
+        from: TransactionId,
+        to: TransactionId,
         limit: NonZeroUsize,
     ) -> Result<Vec<Transaction>, sqlx::Error> {
         let query = indoc! {"
             SELECT
-                id + 1 AS id,
+                id,
                 protocol_version,
                 raw
             FROM transactions
@@ -97,8 +108,8 @@ impl domain::storage::Storage for Storage {
         "};
 
         sqlx::query_as(query)
-            .bind(from as i64 - 1)
-            .bind(to as i64 - 1)
+            .bind(from)
+            .bind(to)
             .bind(limit.get() as i32)
             .fetch_all(&*self.read)
             .await
@@ -109,7 +120,8 @@ impl domain::storage::Storage for Storage {
         &self,
         viewing_key: &ViewingKey,
         transactions: &[Transaction],
-        last_indexed_transaction_id: u64,
+        from: TransactionId,
+        last_indexed: TransactionId,
     ) -> Result<(), sqlx::Error> {
         let mut tx = self.write.begin().await?;
 
@@ -124,14 +136,16 @@ impl domain::storage::Storage for Storage {
                 id,
                 viewing_key_hash,
                 viewing_key,
-                wanted_start_index,
+                wanted_start_transaction_id,
                 first_indexed_transaction_id,
                 last_indexed_transaction_id,
                 last_active
             )
-            VALUES ($1, $2, $3, 0, 0, $4, $5)
+            VALUES ($1, $2, $3, NULL, $4, $5, $6)
             ON CONFLICT (viewing_key_hash)
-            DO UPDATE SET last_indexed_transaction_id = $4
+            DO UPDATE SET
+                first_indexed_transaction_id = coalesce(wallets.first_indexed_transaction_id, $4),
+                last_indexed_transaction_id = $5
             RETURNING id
         "};
 
@@ -139,7 +153,8 @@ impl domain::storage::Storage for Storage {
             .bind(id)
             .bind(viewing_key_hash.as_ref())
             .bind(viewing_key)
-            .bind(last_indexed_transaction_id as i64)
+            .bind(from)
+            .bind(last_indexed)
             .bind(OffsetDateTime::now_utc())
             .fetch_one(&mut *tx)
             .await?
@@ -155,7 +170,7 @@ impl domain::storage::Storage for Storage {
 
             QueryBuilder::new(query)
                 .push_values(transactions, |mut q, transaction| {
-                    q.push_bind(wallet_id).push_bind(transaction.id as i64 - 1);
+                    q.push_bind(wallet_id).push_bind(transaction.id);
                 })
                 .build()
                 .execute(&mut *tx)
@@ -172,7 +187,7 @@ impl domain::storage::Storage for Storage {
         &self,
         wallet_id: Uuid,
         transactions: &[Transaction],
-        first_indexed_transaction_id: u64,
+        first_indexed: TransactionId,
     ) -> Result<(), sqlx::Error> {
         let mut tx = self.write.begin().await?;
 
@@ -183,7 +198,7 @@ impl domain::storage::Storage for Storage {
         "};
 
         sqlx::query(query)
-            .bind(first_indexed_transaction_id as i64)
+            .bind(first_indexed)
             .bind(wallet_id)
             .execute(&mut *tx)
             .await?;
@@ -198,7 +213,7 @@ impl domain::storage::Storage for Storage {
 
             QueryBuilder::new(query)
                 .push_values(transactions, |mut q, transaction| {
-                    q.push_bind(wallet_id).push_bind(transaction.id as i64 - 1);
+                    q.push_bind(wallet_id).push_bind(transaction.id);
                 })
                 .build()
                 .execute(&mut *tx)
@@ -276,7 +291,7 @@ impl domain::storage::Storage for Storage {
             SELECT
                 id,
                 viewing_key,
-                wanted_start_index,
+                wanted_start_transaction_id,
                 first_indexed_transaction_id,
                 last_indexed_transaction_id
             FROM wallets
@@ -300,14 +315,11 @@ pub struct Wallet {
 
     pub viewing_key: ByteVec,
 
-    #[sqlx(try_from = "i64")]
-    pub wanted_start_index: u64,
+    pub wanted_start_transaction_id: Option<TransactionId>,
 
-    #[sqlx(try_from = "i64")]
-    pub first_indexed_transaction_id: u64,
+    pub first_indexed_transaction_id: Option<TransactionId>,
 
-    #[sqlx(try_from = "i64")]
-    pub last_indexed_transaction_id: u64,
+    pub last_indexed_transaction_id: Option<TransactionId>,
 }
 
 impl TryFrom<(Wallet, &ChaCha20Poly1305)> for domain::Wallet {
@@ -317,7 +329,7 @@ impl TryFrom<(Wallet, &ChaCha20Poly1305)> for domain::Wallet {
         let Wallet {
             id,
             viewing_key,
-            wanted_start_index,
+            wanted_start_transaction_id,
             first_indexed_transaction_id,
             last_indexed_transaction_id,
         } = wallet;
@@ -326,9 +338,9 @@ impl TryFrom<(Wallet, &ChaCha20Poly1305)> for domain::Wallet {
 
         Ok(domain::Wallet {
             viewing_key,
-            wanted_start_index,
-            first_indexed_transaction_id,
-            last_indexed_transaction_id,
+            wanted_start: wanted_start_transaction_id,
+            first_indexed: first_indexed_transaction_id,
+            last_indexed: last_indexed_transaction_id,
         })
     }
 }
@@ -336,11 +348,13 @@ impl TryFrom<(Wallet, &ChaCha20Poly1305)> for domain::Wallet {
 #[cfg(test)]
 mod tests {
     use crate::{
-        application::index_wallet, domain::storage::Storage as _, infra::storage::Storage,
+        application::index_wallet,
+        domain::{Transaction, storage::Storage as _},
+        infra::storage::Storage,
     };
     use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit};
     use indexer_common::{
-        domain::ViewingKey,
+        domain::{ViewingKey, id::Transaction as TransactionId},
         infra::{
             migrations,
             pool::sqlite::{Access, Config, SqlitePool, is_busy_error},
@@ -371,7 +385,7 @@ mod tests {
         Ok(1)
     }
 
-    /// Seed the transaction with the given ID, as the storage speaks of it: its key plus one.
+    /// Seed the transaction with the given identifier.
     async fn seed_transaction(
         pool: &SqlitePool,
         id: i64,
@@ -385,7 +399,7 @@ mod tests {
             VALUES ($1, $2, $1, $3, X'00', 1000000, X'00')
         "};
         sqlx::query(query)
-            .bind(id - 1)
+            .bind(id)
             .bind(block_id)
             .bind(variant)
             .execute(&**pool)
@@ -402,7 +416,9 @@ mod tests {
         let query = indoc! {"
             INSERT INTO wallets (
                 id, viewing_key_hash, viewing_key,
-                wanted_start_index, first_indexed_transaction_id, last_indexed_transaction_id,
+                wanted_start_transaction_id,
+                first_indexed_transaction_id,
+                last_indexed_transaction_id,
                 last_active, session_id
             )
             VALUES ($1, X'00', X'00', $2, $3, $3, $4, NULL)
@@ -415,6 +431,11 @@ mod tests {
             .execute(&**pool)
             .await?;
         Ok(())
+    }
+
+    /// The identifiers of the given transactions, in order.
+    fn ids(transactions: &[Transaction]) -> Vec<u64> {
+        transactions.iter().map(|t| u64::from(t.id)).collect()
     }
 
     /// A storage over a file shared by a writer pool and a `query_only` read pool; two pools on
@@ -447,7 +468,9 @@ mod tests {
         let query = indoc! {"
             INSERT INTO wallets (
                 id, viewing_key_hash, viewing_key,
-                wanted_start_index, first_indexed_transaction_id, last_indexed_transaction_id,
+                wanted_start_transaction_id,
+                first_indexed_transaction_id,
+                last_indexed_transaction_id,
                 last_active, session_id
             )
             VALUES ($1, $2, $3, $4, $5, $5, $6, NULL)
@@ -464,27 +487,18 @@ mod tests {
         Ok(())
     }
 
-    /// The first transaction has key `0`, which a fresh wallet, with nothing scanned (`0`), scans
-    /// first: from ID `1`.
+    /// The first transaction, with identifier `0`, is the first a fresh wallet scans.
     #[tokio::test]
     async fn first_transaction_is_scanned_first() -> Result<(), Box<dyn StdError>> {
         let (storage, pool, _temp_dir) = new_storage().await?;
         let block_id = seed_block(&pool).await?;
+        seed_transaction(&pool, 0, block_id, "Regular").await?;
         seed_transaction(&pool, 1, block_id, "Regular").await?;
-        seed_transaction(&pool, 2, block_id, "Regular").await?;
-        let (first_key,): (i64,) = sqlx::query_as("SELECT MIN(id) FROM transactions")
-            .fetch_one(&*pool)
-            .await?;
-        assert_eq!(first_key, 0);
 
-        let nothing_scanned = 0;
         let transactions = storage
-            .get_transactions(nothing_scanned + 1, NonZeroUsize::new(10).unwrap())
+            .get_transactions(TransactionId::nth(0), NonZeroUsize::new(10).unwrap())
             .await?;
-        assert_eq!(
-            transactions.iter().map(|t| t.id).collect::<Vec<_>>(),
-            vec![1, 2]
-        );
+        assert_eq!(ids(&transactions), vec![0, 1]);
 
         Ok(())
     }
@@ -503,33 +517,36 @@ mod tests {
 
         let limit = NonZeroUsize::new(100).unwrap();
 
+        let range = async |from, to, limit| {
+            storage
+                .get_transactions_in_range(TransactionId::nth(from), TransactionId::nth(to), limit)
+                .await
+                .map(|transactions| ids(&transactions))
+        };
+
         // Range [3, 9) — Regular ids in that range: {4, 6, 8}, DESC.
-        let result = storage.get_transactions_in_range(3, 9, limit).await?;
-        let ids = result.iter().map(|t| t.id).collect::<Vec<_>>();
         assert_eq!(
-            ids,
+            range(3, 9, limit).await?,
             vec![8, 6, 4],
             "half-open range + Regular filter + DESC"
         );
 
         // `from` is inclusive.
-        let result = storage.get_transactions_in_range(4, 9, limit).await?;
-        assert_eq!(result.first().map(|t| t.id), Some(8));
-        assert!(result.iter().any(|t| t.id == 4), "`from` must be inclusive");
+        let result = range(4, 9, limit).await?;
+        assert_eq!(result.first(), Some(&8));
+        assert!(result.contains(&4), "`from` must be inclusive");
 
         // `to` is exclusive.
-        let result = storage.get_transactions_in_range(3, 8, limit).await?;
-        assert!(!result.iter().any(|t| t.id == 8), "`to` must be exclusive");
+        let result = range(3, 8, limit).await?;
+        assert!(!result.contains(&8), "`to` must be exclusive");
 
         // Empty range collapses to empty result.
-        let result = storage.get_transactions_in_range(5, 5, limit).await?;
-        assert!(result.is_empty());
+        assert!(range(5, 5, limit).await?.is_empty());
 
         // Limit is respected — request 2 from [0, 11): Regular = {2,4,6,8,10}, DESC top 2 = [10,
         // 8].
         let two = NonZeroUsize::new(2).unwrap();
-        let result = storage.get_transactions_in_range(0, 11, two).await?;
-        assert_eq!(result.iter().map(|t| t.id).collect::<Vec<_>>(), vec![10, 8]);
+        assert_eq!(range(0, 11, two).await?, vec![10, 8]);
 
         Ok(())
     }
@@ -543,7 +560,7 @@ mod tests {
         seed_wallet(&pool, wallet_id, 1000, 0).await?;
 
         storage
-            .save_backward_relevant_transactions(wallet_id, &[], 0)
+            .save_backward_relevant_transactions(wallet_id, &[], TransactionId::nth(0))
             .await?;
 
         let (first_indexed,): (i64,) =
@@ -580,12 +597,13 @@ mod tests {
 
         // Simulate a DESC batch covering [50, 100): minimum id = 50, new cursor = 50.
         let batch = storage
-            .get_transactions_in_range(50, 100, NonZeroUsize::new(10).unwrap())
+            .get_transactions_in_range(
+                TransactionId::nth(50),
+                TransactionId::nth(100),
+                NonZeroUsize::new(10).unwrap(),
+            )
             .await?;
-        assert_eq!(
-            batch.iter().map(|t| t.id).collect::<Vec<_>>(),
-            vec![90, 75, 50]
-        );
+        assert_eq!(ids(&batch), vec![90, 75, 50]);
 
         let new_cursor = batch.last().map(|t| t.id).unwrap();
         storage
@@ -609,8 +627,109 @@ mod tests {
         .map(|(id,)| id)
         .collect::<Vec<_>>();
         ids.sort();
-        // Relevant transactions reference transaction keys: IDs minus one.
-        assert_eq!(ids, vec![49, 74, 89]);
+        assert_eq!(ids, vec![50, 75, 90]);
+
+        Ok(())
+    }
+
+    /// The next regular transaction follows the last regular one, whatever system transactions
+    /// come after it, and is the first one on an empty chain.
+    #[tokio::test]
+    async fn next_regular_transaction_follows_the_last_one() -> Result<(), Box<dyn StdError>> {
+        let (storage, pool, _temp_dir) = new_storage().await?;
+        assert_eq!(
+            storage.next_regular_transaction_id().await?,
+            TransactionId::nth(0)
+        );
+
+        let block_id = seed_block(&pool).await?;
+        for (id, variant) in [(0, "Regular"), (1, "System"), (2, "Regular"), (3, "System")] {
+            seed_transaction(&pool, id, block_id, variant).await?;
+        }
+        assert_eq!(
+            storage.next_regular_transaction_id().await?,
+            TransactionId::nth(3)
+        );
+
+        Ok(())
+    }
+
+    /// The first forward save of a connected wallet, which has scanned nothing, sets the first
+    /// indexed transaction to where the scan started; later ones only move the last.
+    #[tokio::test]
+    async fn forward_saves_keep_the_first_indexed_transaction() -> Result<(), Box<dyn StdError>> {
+        let (storage, pool, _temp_dir) = new_storage().await?;
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&[0u8; 32]));
+        let wallet_id = Uuid::now_v7();
+        seed_encrypted_wallet(&pool, &cipher, wallet_id, 0, 0).await?;
+        sqlx::query(indoc! {"
+            UPDATE wallets
+            SET wanted_start_transaction_id = 2,
+                first_indexed_transaction_id = NULL,
+                last_indexed_transaction_id = NULL
+            WHERE id = $1
+        "})
+        .bind(wallet_id)
+        .execute(&*pool)
+        .await?;
+        let viewing_key = ViewingKey::from([1u8; 32]);
+
+        let cursors = async || {
+            sqlx::query_as::<_, (Option<i64>, Option<i64>)>(indoc! {"
+                SELECT first_indexed_transaction_id, last_indexed_transaction_id
+                FROM wallets
+                WHERE id = $1
+            "})
+            .bind(wallet_id)
+            .fetch_one(&*pool)
+            .await
+        };
+
+        storage
+            .save_relevant_transactions(
+                &viewing_key,
+                &[],
+                TransactionId::nth(2),
+                TransactionId::nth(4),
+            )
+            .await?;
+        assert_eq!(cursors().await?, (Some(2), Some(4)));
+
+        storage
+            .save_relevant_transactions(
+                &viewing_key,
+                &[],
+                TransactionId::nth(5),
+                TransactionId::nth(7),
+            )
+            .await?;
+        assert_eq!(cursors().await?, (Some(2), Some(7)));
+
+        Ok(())
+    }
+
+    /// A wallet that has scanned the last regular transaction is not scanned again: its scan
+    /// continues after that transaction. The seeded transaction does not decode, so scanning it
+    /// would fail.
+    #[tokio::test]
+    async fn index_wallet_skips_a_caught_up_wallet() -> Result<(), Box<dyn StdError>> {
+        let (storage, pool, _temp_dir) = new_storage().await?;
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&[0u8; 32]));
+        let block_id = seed_block(&pool).await?;
+        seed_transaction(&pool, 0, block_id, "Regular").await?;
+        let wallet_id = Uuid::now_v7();
+        seed_encrypted_wallet(&pool, &cipher, wallet_id, 0, 0).await?;
+
+        let next_transaction = storage.next_regular_transaction_id().await?;
+        let mut publisher = InMemPubSub::default().publisher();
+        index_wallet(
+            wallet_id,
+            NonZeroUsize::new(10).unwrap(),
+            Arc::new(AtomicU64::new(next_transaction.into())),
+            &mut publisher,
+            &storage,
+        )
+        .await?;
 
         Ok(())
     }
@@ -636,13 +755,15 @@ mod tests {
         let storage = Storage::new(cipher.clone(), pool.clone(), read);
 
         // A wallet with a backward gap and no transactions in it: an unblocked round would
-        // collapse first_indexed_transaction_id to wanted_start_index.
+        // collapse first_indexed_transaction_id to wanted_start_transaction_id.
         let wallet_id = Uuid::now_v7();
         let viewing_key = ViewingKey::from([1u8; 32]);
         let query = indoc! {"
             INSERT INTO wallets (
                 id, viewing_key_hash, viewing_key,
-                wanted_start_index, first_indexed_transaction_id, last_indexed_transaction_id,
+                wanted_start_transaction_id,
+                first_indexed_transaction_id,
+                last_indexed_transaction_id,
                 last_active, session_id
             )
             VALUES ($1, $2, $3, 0, 1000, 1000, $4, NULL)
@@ -659,11 +780,12 @@ mod tests {
         let other = SqlitePool::new(config).await?;
         let blocker = other.begin().await?;
 
+        let next_transaction = storage.next_regular_transaction_id().await?;
         let mut publisher = InMemPubSub::default().publisher();
         let error = index_wallet(
             wallet_id,
             NonZeroUsize::new(10).unwrap(),
-            Arc::new(AtomicU64::new(u64::MAX)),
+            Arc::new(AtomicU64::new(next_transaction.into())),
             &mut publisher,
             &storage,
         )
@@ -709,19 +831,21 @@ mod tests {
         seed_encrypted_wallet(&pool, &storage.cipher, wallet_id, 1000, 0).await?;
 
         let batch = storage
-            .get_transactions_in_range(50, 100, NonZeroUsize::new(10).unwrap())
+            .get_transactions_in_range(
+                TransactionId::nth(50),
+                TransactionId::nth(100),
+                NonZeroUsize::new(10).unwrap(),
+            )
             .await?;
-        assert_eq!(
-            batch.iter().map(|t| t.id).collect::<Vec<_>>(),
-            vec![90, 75, 50]
-        );
+        assert_eq!(ids(&batch), vec![90, 75, 50]);
 
+        let first_indexed = TransactionId::nth(50);
         storage
-            .save_backward_relevant_transactions(wallet_id, &batch, 50)
+            .save_backward_relevant_transactions(wallet_id, &batch, first_indexed)
             .await?;
 
         let wallet = storage.get_wallet_by_id(wallet_id).await?;
-        assert_eq!(wallet.first_indexed_transaction_id, 50);
+        assert_eq!(wallet.first_indexed, Some(first_indexed));
 
         Ok(())
     }

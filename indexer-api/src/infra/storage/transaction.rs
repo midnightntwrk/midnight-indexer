@@ -24,6 +24,7 @@ use futures::{Stream, StreamExt, TryStreamExt};
 use indexer_common::{
     domain::{
         SerializedTransactionIdentifier, TransactionHash, TransactionVariant, UnshieldedAddress,
+        ZswapIndex, id::Transaction as TransactionId,
     },
     infra::sqlx::U128BeBytes,
     stream::flatten_chunks,
@@ -70,7 +71,7 @@ impl Storage {
         );
         let mut separated = builder.separated(", ");
         for regular in regulars.iter() {
-            separated.push_bind(regular.id as i64);
+            separated.push_bind(regular.id);
         }
         builder.push(")");
 
@@ -80,7 +81,7 @@ impl Storage {
             .await?
             .iter()
             .map(|row| {
-                let transaction_id = row.try_get::<i64, _>("transaction_id")? as u64;
+                let transaction_id = row.try_get::<TransactionId, _>("transaction_id")?;
                 Ok((transaction_id, make_bridge_claim(row)?))
             })
             .collect::<Result<HashMap<_, _>, sqlx::Error>>()?;
@@ -96,7 +97,10 @@ impl Storage {
 
 impl TransactionStorage for Storage {
     #[trace(properties = { "ids": "{ids:?}" })]
-    async fn get_transactions_by_ids(&self, ids: &[u64]) -> Result<Vec<Transaction>, sqlx::Error> {
+    async fn get_transactions_by_ids(
+        &self,
+        ids: &[TransactionId],
+    ) -> Result<Vec<Transaction>, sqlx::Error> {
         if ids.is_empty() {
             return Ok(vec![]);
         }
@@ -105,7 +109,7 @@ impl TransactionStorage for Storage {
             let mut qb = QueryBuilder::<Sqlite>::new("WITH ids(id) AS (VALUES (");
             let mut sep = qb.separated("), (");
             for id in ids {
-                sep.push_bind(*id as i64);
+                sep.push_bind(*id);
             }
             qb.push(indoc! {"
                 ))
@@ -317,8 +321,8 @@ impl TransactionStorage for Storage {
     fn get_relevant_transactions(
         &self,
         wallet_id: Uuid,
-        index: u64,
-        mut from_transaction_id: u64,
+        index: ZswapIndex,
+        mut from_transaction_id: TransactionId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<RegularTransaction, sqlx::Error>> + Send {
         // Page by transaction ID, not by zswap index: the zswap indices of a transaction without
@@ -330,7 +334,7 @@ impl TransactionStorage for Storage {
                     .await?;
 
                 match transactions.last() {
-                    Some(transaction) => from_transaction_id = transaction.id + 1,
+                    Some(transaction) => from_transaction_id = transaction.id.after(),
                     None => break,
                 }
 
@@ -344,7 +348,7 @@ impl TransactionStorage for Storage {
     fn get_transactions_by_unshielded_address(
         &self,
         address: UnshieldedAddress,
-        mut transaction_id: u64,
+        mut transaction_id: TransactionId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<Transaction, sqlx::Error>> + Send {
         let chunks = try_stream! {
@@ -354,7 +358,7 @@ impl TransactionStorage for Storage {
                     .await?;
 
                 match transactions.last() {
-                    Some(transaction) => transaction_id = transaction.id() + 1,
+                    Some(transaction) => transaction_id = transaction.id().after(),
                     None => break,
                 };
 
@@ -369,7 +373,7 @@ impl TransactionStorage for Storage {
     async fn get_highest_transaction_id_for_unshielded_address(
         &self,
         address: UnshieldedAddress,
-    ) -> Result<Option<u64>, sqlx::Error> {
+    ) -> Result<Option<TransactionId>, sqlx::Error> {
         // Highest transaction id across both link columns for the owner. Each
         // inner MAX is a top-1 reverse probe of unshielded_utxos(owner, <link>);
         // aggregate MAX ignores NULLs (unspent rows, absent owner), so no
@@ -388,12 +392,12 @@ impl TransactionStorage for Storage {
             ) AS t
         "};
 
-        let (id,) = sqlx::query_as::<_, (Option<i64>,)>(query)
+        let (id,) = sqlx::query_as::<_, (Option<TransactionId>,)>(query)
             .bind(address.as_ref())
             .fetch_one(&*self.pool)
             .await?;
 
-        Ok(id.map(|id| id as u64))
+        Ok(id)
     }
 
     #[allow(clippy::type_complexity)]
@@ -401,7 +405,7 @@ impl TransactionStorage for Storage {
     async fn get_highest_zswap_end_indices(
         &self,
         wallet_id: Uuid,
-    ) -> Result<(Option<u64>, Option<u64>, Option<u64>), sqlx::Error> {
+    ) -> Result<(Option<ZswapIndex>, Option<ZswapIndex>, Option<ZswapIndex>), sqlx::Error> {
         let query = indoc! {"
             SELECT (
                 SELECT MAX(zswap_end_index)
@@ -410,11 +414,14 @@ impl TransactionStorage for Storage {
             (
                 SELECT zswap_end_index
                 FROM regular_transactions
-                -- Wallet cursors are transaction keys plus one, so `0` means nothing scanned.
-                WHERE id = (
-                    SELECT MAX(last_indexed_transaction_id) - 1
+                WHERE id < (
+                    SELECT coalesce(last_indexed_transaction_id + 1, wanted_start_transaction_id)
                     FROM wallets
+                    WHERE id = $1
+                    AND session_id IS NOT NULL
                 )
+                ORDER BY id DESC
+                LIMIT 1
             ),
             (
                 SELECT zswap_end_index
@@ -423,7 +430,9 @@ impl TransactionStorage for Storage {
                 INNER JOIN wallets ON wallets.id = relevant_transactions.wallet_id
                 WHERE wallets.id = $1
                 AND wallets.session_id IS NOT NULL
-                ORDER BY zswap_end_index DESC
+                -- End indices never decrease with the transaction identifier, so the highest
+                -- identifier has the highest end index, and the unique index serves the order.
+                ORDER BY relevant_transactions.transaction_id DESC
                 LIMIT 1
             )
         "};
@@ -432,15 +441,15 @@ impl TransactionStorage for Storage {
             highest_zswap_end_index,
             highest_checked_zswap_end_index,
             highest_relevant_zswap_end_index,
-        ) = sqlx::query_as::<_, (Option<i64>, Option<i64>, Option<i64>)>(query)
+        ) = sqlx::query_as(query)
             .bind(wallet_id)
             .fetch_one(&*self.pool)
             .await?;
 
         Ok((
-            highest_zswap_end_index.map(|n| n as u64),
-            highest_checked_zswap_end_index.map(|n| n as u64),
-            highest_relevant_zswap_end_index.map(|n| n as u64),
+            highest_zswap_end_index,
+            highest_checked_zswap_end_index,
+            highest_relevant_zswap_end_index,
         ))
     }
 }
@@ -455,8 +464,8 @@ impl Storage {
     async fn get_relevant_transactions(
         &self,
         wallet_id: Uuid,
-        index: u64,
-        from_transaction_id: u64,
+        index: ZswapIndex,
+        from_transaction_id: TransactionId,
         batch_size: NonZeroU32,
     ) -> Result<Vec<RegularTransaction>, sqlx::Error> {
         let query = indoc! {"
@@ -491,8 +500,8 @@ impl Storage {
 
         let mut transactions = sqlx::query_as::<_, RegularTransaction>(query)
             .bind(wallet_id)
-            .bind(index as i64)
-            .bind(from_transaction_id as i64)
+            .bind(index)
+            .bind(from_transaction_id)
             .bind(batch_size.get() as i64)
             .fetch(&*self.pool)
             .try_collect::<Vec<_>>()
@@ -514,7 +523,7 @@ impl Storage {
     async fn get_transactions_by_unshielded_address(
         &self,
         address: UnshieldedAddress,
-        transaction_id: u64,
+        transaction_id: TransactionId,
         batch_size: NonZeroU32,
     ) -> Result<Vec<Transaction>, sqlx::Error> {
         // Collect matching tx ids in a deduplicated UNION subquery (replacing
@@ -562,7 +571,7 @@ impl Storage {
 
         let mut transactions = sqlx::query(query)
             .bind(address.as_ref())
-            .bind(transaction_id as i64)
+            .bind(transaction_id)
             .bind(batch_size.get() as i64)
             .fetch(&*self.pool)
             .map_ok(make_transaction)
@@ -588,8 +597,8 @@ impl Storage {
     ) -> Result<Vec<(u64, Transaction)>, sqlx::Error> {
         use sqlx::{QueryBuilder, Sqlite};
 
-        // Ordered by the transaction's index in its block, which is the order of the keys: the
-        // unique index on `(block_id, transaction_index)` serves it without a sort.
+        // Ordered by the transaction's index in its block, which is the order of the identifiers:
+        // the unique index on `(block_id, transaction_index)` serves it without a sort.
         let mut qb = QueryBuilder::<Sqlite>::new("WITH block_ids(id) AS (VALUES (");
         let mut sep = qb.separated("), (");
         for id in ids {
@@ -684,7 +693,7 @@ fn make_transaction_with_block_id(
 }
 
 async fn get_identifiers_for_transaction(
-    transaction_id: u64,
+    transaction_id: TransactionId,
     pool: &indexer_common::infra::pool::sqlite::SqlitePool,
 ) -> Result<Vec<SerializedTransactionIdentifier>, sqlx::Error> {
     use futures::TryStreamExt;
@@ -697,7 +706,7 @@ async fn get_identifiers_for_transaction(
     "};
 
     sqlx::query_as::<_, (SerializedTransactionIdentifier,)>(query)
-        .bind(transaction_id as i64)
+        .bind(transaction_id)
         .fetch(&**pool)
         .map_ok(|(identifier,)| identifier)
         .try_collect()
@@ -707,9 +716,12 @@ async fn get_identifiers_for_transaction(
 #[cfg(test)]
 mod tests {
     use crate::{domain::storage::transaction::TransactionStorage, infra::storage::Storage};
-    use indexer_common::infra::{
-        migrations,
-        pool::sqlite::{self, SqlitePool},
+    use indexer_common::{
+        domain::id::Transaction as TransactionId,
+        infra::{
+            migrations,
+            pool::sqlite::{self, SqlitePool},
+        },
     };
     use indoc::indoc;
 
@@ -726,7 +738,7 @@ mod tests {
             .await
             .expect("run migrations");
 
-        // Blocks 1 and 2 with transactions keyed 0 to 2 and 3 to 4; transactions 1 and 3 are
+        // Blocks 1 and 2 with transactions 0 to 2 and 3 to 4; transactions 1 and 3 are
         // system transactions, so the regular and system ones alternate.
         sqlx::raw_sql(indoc! {"
             INSERT INTO blocks (
@@ -765,10 +777,14 @@ mod tests {
             .get_transactions_by_block_ids(&[2, 1])
             .await
             .expect("get transactions by block ids");
-        let keys = transactions
+        let ids = transactions
             .iter()
             .map(|(block_id, transaction)| (*block_id, transaction.id()))
             .collect::<Vec<_>>();
-        assert_eq!(keys, [(1, 0), (1, 1), (1, 2), (2, 3), (2, 4)]);
+        assert_eq!(
+            ids,
+            [(1, 0), (1, 1), (1, 2), (2, 3), (2, 4)]
+                .map(|(block_id, id)| (block_id, TransactionId::nth(id)))
+        );
     }
 }

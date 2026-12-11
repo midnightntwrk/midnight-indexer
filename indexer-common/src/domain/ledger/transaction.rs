@@ -648,7 +648,8 @@ mod tests {
     }
 
     /// A contract action's index is its ordinal in the transaction's actions, so every action is
-    /// numbered, in order, before any is dropped.
+    /// numbered, in order, before any is dropped. Every fixture has one action, so ordinals past 0
+    /// are not checked until a fixture with more is recorded.
     #[tokio::test(flavor = "multi_thread")]
     async fn contract_action_indices_are_ordinals() -> Result<(), BoxError> {
         let _ledger_db = init_ledger_db().await?;
@@ -657,6 +658,7 @@ mod tests {
             ("v8_regular_tx_deploy_undeployed.raw", LedgerVersion::V8),
             ("v9_regular_tx_devnet_182048.raw", LedgerVersion::V9),
             ("v9_regular_tx_devnet_210505.raw", LedgerVersion::V9),
+            ("v10_regular_tx_deploy_undeployed.raw", LedgerVersion::V10),
         ];
         for (file, ledger_version) in fixtures {
             let raw = fs::read(format!("{}/tests/{file}", env!("CARGO_MANIFEST_DIR")))?;

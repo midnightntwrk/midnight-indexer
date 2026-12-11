@@ -15,7 +15,10 @@ use crate::{
     domain::{self, storage::Storage},
     infra::api::{
         ApiError, ApiResult, ContextExt, ResultExt,
-        v4::{HexEncoded, block::BlockOffset, contract_action::ContractAction, resolve_height},
+        v4::{
+            HexEncoded, block::BlockOffset, contract_action::ContractAction, legacy_id::LegacyId,
+            resolve_height,
+        },
     },
 };
 use async_graphql::{Context, Subscription};
@@ -104,7 +107,10 @@ where
 
             // Stream existing contract actions up to the tip, each preceded by the translations
             // due.
-            debug!(contract_action_id; "streaming existing contract actions");
+            debug!(
+                contract_action_id:% = LegacyId::from(contract_action_id);
+                "streaming existing contract actions"
+            );
 
             let contract_actions = storage.get_contract_actions_by_address(
                 &address,
@@ -115,14 +121,17 @@ where
             while let Some(contract_action) = get_next_contract_action(&mut contract_actions)
                 .await
                 .map_err_into_server_error(|| {
-                    format!("get next contract action for ID {contract_action_id}")
+                    format!(
+                        "get next contract action for ID {}",
+                        LegacyId::from(contract_action_id)
+                    )
                 })?
                 .filter(|contract_action| contract_action.block.height <= seen.height)
             {
                 for translation in due(&mut replay_translations, contract_action.block.height) {
                     yield translation.into();
                 }
-                contract_action_id = contract_action.action.id + 1;
+                contract_action_id = contract_action.action.id.after();
                 yield contract_action.into();
             }
             for translation in due(&mut replay_translations, seen.height) {
@@ -133,15 +142,16 @@ where
 
             // Stream live contract actions up to each message's block, preceded on a protocol
             // version change by the translations recorded since the last block seen.
-            debug!(contract_action_id; "streaming live contract actions");
+            debug!(
+                contract_action_id:% = LegacyId::from(contract_action_id);
+                "streaming live contract actions"
+            );
             let mut block_indexed_stream = pin!(block_indexed_stream);
             while let Some(BlockIndexed { height, protocol_version, .. }) = block_indexed_stream
                 .try_next()
                 .await
                 .map_err_into_server_error(|| "get next BlockIndexed event")?
             {
-                let height = u32::try_from(height)
-                    .map_err_into_server_error(|| format!("block height {height} out of range"))?;
                 if height <= seen.height {
                     continue;
                 }
@@ -170,14 +180,17 @@ where
                 while let Some(contract_action) = get_next_contract_action(&mut contract_actions)
                     .await
                     .map_err_into_server_error(|| {
-                        format!("get next contract action for ID {contract_action_id}")
+                        format!(
+                            "get next contract action for ID {}",
+                            LegacyId::from(contract_action_id)
+                        )
                     })?
                     .filter(|contract_action| contract_action.block.height <= height)
                 {
                     for translation in due(&mut live_translations, contract_action.block.height) {
                         yield translation.into();
                     }
-                    contract_action_id = contract_action.action.id + 1;
+                    contract_action_id = contract_action.action.id.after();
                     yield contract_action.into();
                 }
                 for translation in due(&mut live_translations, height) {
@@ -254,17 +267,20 @@ async fn get_next_contract_action<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use indexer_common::domain::{ContractAttributes, ProtocolVersion};
+    use indexer_common::domain::{
+        ContractAttributes, ProtocolVersion,
+        id::{ContractAction as ContractActionId, Transaction as TransactionId},
+    };
 
     fn translation(id: u64, translated_at: u32) -> domain::ContractActionAtBlock {
         domain::ContractActionAtBlock {
             action: domain::ContractAction {
-                id,
+                id: ContractActionId::nth(id),
                 address: vec![0xa; 32].into(),
                 state_key: Some(vec![0x80].into()),
                 attributes: ContractAttributes::Deploy,
                 zswap_state_key: None,
-                transaction_id: id,
+                transaction_id: TransactionId::nth(id),
                 translated_at: None,
             },
             block: domain::BlockReference {

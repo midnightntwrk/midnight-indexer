@@ -39,7 +39,9 @@ use futures::{
     future::ok,
     stream::{self, TryStreamExt},
 };
-use indexer_common::domain::{Subscriber, WalletIndexed};
+use indexer_common::domain::{
+    Subscriber, WalletIndexed, ZswapIndex, id::Transaction as TransactionId,
+};
 use log::{debug, warn};
 use std::{future::ready, marker::PhantomData, num::NonZeroU32, pin::pin};
 use stream_cancel::{StreamExt as _, Trigger, Tripwire};
@@ -81,39 +83,35 @@ struct ShieldedTransactionsProgress {
     /// state of the blockchain. A value of zero (completely unlikely) means that no shielded
     /// transactions have been indexed yet.
     highest_zswap_end_index: u64,
-
     /// The highest end index into the zswap state for all transactions. It represents the known
     /// state of the blockchain. A value of zero (completely unlikely) means that no shielded
     /// transactions have been indexed yet.
     #[graphql(deprecation = "Use highestZswapEndIndex instead")]
     highest_end_index: u64,
-
-    /// The highest highest end index into the zswap state for all transactions checked for
-    /// relevance. Initially less than and eventually (when some wallet has been fully indexed)
-    /// equal to `highest_end_index`. A value of zero (very unlikely) means that no wallet
-    /// has subscribed before and indexing for the subscribing wallet has not yet started.
+    /// The end index into the zswap state of the last transaction before where the scan of the
+    /// subscribing wallet continues: after the last transaction checked for relevance, else from
+    /// where the wallet asked to start. Equal to `highestZswapEndIndex` once the scan has caught
+    /// up; after a reconnect with an earlier start, the transactions before the previous start may
+    /// still be checked. A value of zero means that no commitment precedes that point.
     highest_checked_zswap_end_index: u64,
-
-    /// The highest highest end index into the zswap state for all transactions checked for
-    /// relevance. Initially less than and eventually (when some wallet has been fully indexed)
-    /// equal to `highest_end_index`. A value of zero (very unlikely) means that no wallet
-    /// has subscribed before and indexing for the subscribing wallet has not yet started.
+    /// The end index into the zswap state of the last transaction before where the scan of the
+    /// subscribing wallet continues: after the last transaction checked for relevance, else from
+    /// where the wallet asked to start. Equal to `highestZswapEndIndex` once the scan has caught
+    /// up; after a reconnect with an earlier start, the transactions before the previous start may
+    /// still be checked. A value of zero means that no commitment precedes that point.
     #[graphql(deprecation = "Use highestCheckedZswapEndIndex instead")]
     highest_checked_end_index: u64,
-
-    /// The highest highest end index into the zswap state for all relevant transactions for the
-    /// subscribing wallet. Usually less than `highest_checked_end_index` unless the latest
-    /// checked transaction is relevant for the subscribing wallet. A value of zero means that
-    /// no relevant transactions have been indexed for the subscribing wallet.
+    /// The highest end index into the zswap state of the relevant transactions for the subscribing
+    /// wallet. Usually less than `highestCheckedZswapEndIndex` unless the latest checked
+    /// transaction is relevant for the subscribing wallet. A value of zero means that no relevant
+    /// transactions have been indexed for the subscribing wallet.
     highest_relevant_zswap_end_index: u64,
-
-    /// The highest highest end index into the zswap state for all relevant transactions for the
-    /// subscribing wallet. Usually less than `highest_checked_end_index` unless the latest
-    /// checked transaction is relevant for the subscribing wallet. A value of zero means that
-    /// no relevant transactions have been indexed for the subscribing wallet.
+    /// The highest end index into the zswap state of the relevant transactions for the subscribing
+    /// wallet. Usually less than `highestCheckedZswapEndIndex` unless the latest checked
+    /// transaction is relevant for the subscribing wallet. A value of zero means that no relevant
+    /// transactions have been indexed for the subscribing wallet.
     #[graphql(deprecation = "Use highestRelevantZswapEndIndex instead")]
     highest_relevant_end_index: u64,
-
     /// The protocol version at the tip of the chain, i.e. the one currently in effect, not the
     /// one the transactions of this subscription were indexed at. Allows a wallet without any
     /// relevant transactions to observe a protocol upgrade, which it would otherwise only learn
@@ -168,7 +166,7 @@ where
             .try_acquire(cx.get_per_connection_counter(), Some(wallet_id))
             .map_err_into_client_error(|| "subscription limit exceeded")?;
 
-        let index = index.unwrap_or_default();
+        let index = index.map(ZswapIndex::from).unwrap_or_default();
 
         // Build a stream of shielded transaction events by merging relevant transactions and
         // progress items. The relevant transactions stream should be infinite by definition (see
@@ -216,7 +214,7 @@ where
 fn make_relevant_transactions<'a, S, B>(
     cx: &'a Context<'a>,
     wallet_id: Uuid,
-    index: u64,
+    index: ZswapIndex,
     trigger: Trigger,
 ) -> impl Stream<Item = ApiResult<RelevantTransaction<S>>> + use<'a, S, B>
 where
@@ -240,7 +238,7 @@ where
             .try_filter(move |wallet_indexed| ready(wallet_indexed.wallet_id == wallet_id));
 
         // Stream exiting transactions.
-        debug!(wallet_id:%, index; "streaming existing transactions");
+        debug!(wallet_id:%, index:%; "streaming existing transactions");
 
         let mut cursor = Cursor::new(index);
 
@@ -303,18 +301,18 @@ where
 #[derive(Debug, Clone, Copy)]
 struct Cursor {
     /// The zswap index up to which the client has the zswap state Merkle tree.
-    index: u64,
-    /// The lowest ID of the transactions still to stream, i.e. one past the last streamed
-    /// transaction: re-queries resume there rather than at the zswap index, which does not advance
-    /// for a transaction without commitments.
-    from_transaction_id: u64,
+    index: ZswapIndex,
+    /// The lowest identifier of the transactions still to stream, i.e. the identifier after the
+    /// last streamed transaction: re-queries resume there rather than at the zswap index, which
+    /// does not advance for a transaction without commitments.
+    from_transaction_id: TransactionId,
 }
 
 impl Cursor {
-    fn new(index: u64) -> Self {
+    fn new(index: ZswapIndex) -> Self {
         Self {
             index,
-            from_transaction_id: 0,
+            from_transaction_id: TransactionId::default(),
         }
     }
 
@@ -323,7 +321,7 @@ impl Cursor {
         Self {
             // Exclusive already: the next free zswap index.
             index: transaction.zswap_end_index,
-            from_transaction_id: transaction.id + 1,
+            from_transaction_id: transaction.id.after(),
         }
     }
 
@@ -346,7 +344,7 @@ impl Cursor {
 
 #[trace(properties = { "index": "{index:?}" })]
 async fn make_relevant_transaction<S>(
-    index: u64,
+    index: ZswapIndex,
     transaction: domain::RegularTransaction,
     storage: &S,
     ledger_state_cache: &LedgerStateCache,
@@ -355,11 +353,13 @@ async fn make_relevant_transaction<S>(
 where
     S: Storage,
 {
-    debug!(index, transaction:?; "making relevant transaction");
+    debug!(index:%, transaction:?; "making relevant transaction");
 
     // Only include a zswap state Merkle tree collapsed update if there is a gap between the queried
     // index and the start index of the transaction.
-    let zswap_collapsed_update = if index < transaction.zswap_start_index {
+    let zswap_collapsed_update = if let Some(end_index) = transaction.zswap_start_index.before()
+        && index <= end_index
+    {
         // Bound concurrent ledger-DB work (issue #595): hold a permit only while building the
         // Merkle-tree update, so it is released before this transaction is yielded to the client.
         let _ledger_permit = ledger_query_limiter.acquire().await;
@@ -379,11 +379,7 @@ where
             .map_err_into_server_error(|| "load ledger state")?
             .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
         let zswap_collapsed_update = tokio::task::block_in_place(|| {
-            ledger_state.make_zswap_collapsed_update(
-                index,
-                transaction.zswap_start_index - 1,
-                transaction.protocol_version,
-            )
+            ledger_state.make_zswap_collapsed_update(index, end_index, transaction.protocol_version)
         })
         .map_err_into_server_error(|| "create zswap state Merkle tree collapsed update")?;
         Some(MerkleTreeCollapsedUpdate::from(zswap_collapsed_update))
@@ -447,12 +443,16 @@ where
 }
 
 fn to_progress(
-    (highest, highest_checked, highest_relevant): (Option<u64>, Option<u64>, Option<u64>),
+    (highest, highest_checked, highest_relevant): (
+        Option<ZswapIndex>,
+        Option<ZswapIndex>,
+        Option<ZswapIndex>,
+    ),
     protocol_version: u32,
 ) -> ShieldedTransactionsProgress {
-    let highest_zswap_end_index = highest.unwrap_or_default();
-    let highest_checked_zswap_end_index = highest_checked.unwrap_or_default();
-    let highest_relevant_zswap_end_index = highest_relevant.unwrap_or_default();
+    let highest_zswap_end_index = highest.unwrap_or_default().into();
+    let highest_checked_zswap_end_index = highest_checked.unwrap_or_default().into();
+    let highest_relevant_zswap_end_index = highest_relevant.unwrap_or_default().into();
 
     ShieldedTransactionsProgress {
         highest_zswap_end_index,
@@ -481,9 +481,12 @@ async fn get_next_transaction<E>(
 mod tests {
     use crate::infra::{api::v4::subscription::shielded::Cursor, storage::Storage};
     use futures::{StreamExt, TryStreamExt};
-    use indexer_common::infra::{
-        migrations,
-        pool::sqlite::{Config, SqlitePool},
+    use indexer_common::{
+        domain::id::Transaction as TransactionId,
+        infra::{
+            migrations,
+            pool::sqlite::{Config, SqlitePool},
+        },
     };
     use indoc::indoc;
     use sqlx::types::{Uuid, time::OffsetDateTime};
@@ -504,7 +507,7 @@ mod tests {
         }
 
         for batch_size in [NonZeroU32::MIN, NonZeroU32::MIN.saturating_add(1)] {
-            let transactions = Cursor::new(5)
+            let transactions = Cursor::new(5.into())
                 .transactions(&storage, wallet_id, batch_size)
                 // Take one more than expected so a repeating stream still terminates.
                 .take(4)
@@ -517,7 +520,11 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(
                 ids,
-                vec![2, 3, 4],
+                vec![
+                    TransactionId::nth(2),
+                    TransactionId::nth(3),
+                    TransactionId::nth(4)
+                ],
                 "each transaction from index 5 once, batch size {batch_size}"
             );
         }
@@ -536,7 +543,7 @@ mod tests {
         seed_relevant_transaction(&pool, wallet_id, 1, 5, 5).await?;
 
         let batch_size = NonZeroU32::MIN;
-        let cursor = Cursor::new(0);
+        let cursor = Cursor::new(Default::default());
 
         // Existing transactions.
         let transactions = cursor
@@ -561,7 +568,11 @@ mod tests {
             .iter()
             .map(|transaction| transaction.id)
             .collect::<Vec<_>>();
-        assert_eq!(ids, vec![2], "only the newly indexed transaction");
+        assert_eq!(
+            ids,
+            vec![TransactionId::nth(2)],
+            "only the newly indexed transaction"
+        );
 
         Ok(())
     }
@@ -597,10 +608,12 @@ mod tests {
         let query = indoc! {"
             INSERT INTO wallets (
                 id, viewing_key_hash, viewing_key,
-                wanted_start_index, first_indexed_transaction_id, last_indexed_transaction_id,
+                wanted_start_transaction_id,
+                first_indexed_transaction_id,
+                last_indexed_transaction_id,
                 last_active, session_id
             )
-            VALUES ($1, X'00', X'00', 0, 0, 0, $2, X'01')
+            VALUES ($1, X'00', X'00', NULL, NULL, NULL, $2, X'01')
         "};
         sqlx::query(query)
             .bind(wallet_id)

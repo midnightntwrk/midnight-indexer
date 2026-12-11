@@ -27,7 +27,9 @@ use futures::Stream;
 use indexer_common::{
     domain::{
         ByteVec, CardanoRewardAddress, LedgerEventAttributes, LedgerVersion, TimestampMs,
-        TimestampSecs, TransactionHash, ledger,
+        TimestampSecs, TransactionHash,
+        id::{LedgerEvent as LedgerEventId, Transaction as TransactionId},
+        ledger,
     },
     infra::sqlx::U128BeBytes,
 };
@@ -217,7 +219,7 @@ impl DustGenerationsStorage for Storage {
         dust_address: &[u8],
         cutoff_block_id: Option<u64>,
         upper_block_id: u64,
-        mut from_event_key: u64,
+        mut from_event_id: LedgerEventId,
         batch_size: NonZeroU32,
         ledger_version: LedgerVersion,
     ) -> impl Stream<Item = Result<DustGenerationDtimeUpdateEntry, sqlx::Error>> + Send {
@@ -278,7 +280,7 @@ impl DustGenerationsStorage for Storage {
                 let rows = sqlx::query_as::<_, DtimeUpdateRow>(query)
                     .bind(cutoff_block_id.map(|id| id as i64))
                     .bind(&dust_address[..])
-                    .bind(from_event_key as i64)
+                    .bind(from_event_id)
                     .bind(batch_size.get() as i64)
                     .bind(upper_block_id as i64)
                     .bind(dust_epoch)
@@ -314,18 +316,18 @@ impl DustGenerationsStorage for Storage {
                     };
 
                     yield DustGenerationDtimeUpdateEntry {
-                        ledger_event_id: ledger_event_id as u64,
+                        ledger_event_id,
                         generation_mt_index: generation_mt_index as u64,
                         owner,
                         night_utxo_hash,
                         new_dtime: generation_info.dtime,
-                        transaction_id: transaction_id as u64,
+                        transaction_id,
                         transaction_hash,
                         tree_insertion_path,
                     };
                 }
 
-                from_event_key = last_event_id as u64 + 1;
+                from_event_id = last_event_id.after();
             }
         }
     }
@@ -360,7 +362,9 @@ impl DustGenerationsStorage for Storage {
                         .push(" ORDER BY dn.id LIMIT ").push_bind(batch_size.get() as i64);
 
                     let rows = query
-                        .build_query_as::<(i64, ByteVec, ByteVec, i64, TransactionHash, i64, ByteVec)>()
+                        .build_query_as::<(
+                            i64, ByteVec, ByteVec, TransactionId, TransactionHash, i64, ByteVec,
+                        )>()
                         .fetch_all(&*pool)
                         .await?;
 
@@ -373,7 +377,7 @@ impl DustGenerationsStorage for Storage {
                         yield DustNullifierTransaction {
                             nullifier_le_bytes,
                             commitment_le_bytes,
-                            transaction_id: transaction_id as u64,
+                            transaction_id,
                             transaction_hash,
                             block_height: block_height as u32,
                             block_hash,
@@ -392,14 +396,14 @@ impl DustGenerationsStorage for Storage {
 #[derive(FromRow)]
 struct DtimeUpdateRow {
     #[sqlx(rename = "ledger_event_id")]
-    ledger_event_id: i64,
+    ledger_event_id: LedgerEventId,
     #[sqlx(rename = "generation_mt_index")]
     generation_mt_index: i64,
     owner: ByteVec,
     night_utxo_hash: ByteVec,
     #[sqlx(json)]
     attributes: LedgerEventAttributes,
-    transaction_id: i64,
+    transaction_id: TransactionId,
     transaction_hash: TransactionHash,
 }
 
@@ -410,7 +414,10 @@ mod tests {
     };
     use futures::TryStreamExt;
     use indexer_common::{
-        domain::{ByteArray, LedgerEventAttributes, ProtocolVersion, dust::DustGenerationInfo},
+        domain::{
+            ByteArray, LedgerEventAttributes, ProtocolVersion, dust::DustGenerationInfo,
+            id::LedgerEvent as LedgerEventId,
+        },
         infra::{
             migrations,
             pool::sqlite::{self, SqlitePool},
@@ -470,7 +477,7 @@ mod tests {
         (dir, pool)
     }
 
-    /// A block at height `id` with one transaction, also with key `id`.
+    /// A block at height `id` with one transaction, also with identifier `id`.
     async fn insert_transaction(pool: &SqlitePool, id: i64, protocol_version: ProtocolVersion) {
         sqlx::query(indoc! {"
             INSERT INTO blocks (
@@ -558,8 +565,8 @@ mod tests {
         .expect("insert ledger event");
     }
 
-    /// The `(ledger event key, generation index)` of each dtime update streamed to `owner` up to
-    /// block `upper_block_id`, as of `protocol_version`.
+    /// The `(ledger event identifier, generation index)` of each dtime update streamed to `owner`
+    /// up to block `upper_block_id`, as of `protocol_version`.
     async fn updates(
         storage: &Storage,
         owner: [u8; 32],
@@ -571,12 +578,12 @@ mod tests {
                 &owner,
                 None,
                 upper_block_id,
-                0,
+                LedgerEventId::default(),
                 NonZeroU32::new(10).unwrap(),
                 protocol_version.ledger_version(),
             )
             .await
-            .map_ok(|u| (u.ledger_event_id, u.generation_mt_index))
+            .map_ok(|u| (u.ledger_event_id.into(), u.generation_mt_index))
             .try_collect()
             .await
             .expect("get dtime updates")

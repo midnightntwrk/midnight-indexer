@@ -12,7 +12,7 @@
 // limitations under the License.
 
 use crate::domain::{Transaction, Wallet};
-use indexer_common::domain::ViewingKey;
+use indexer_common::domain::{ViewingKey, id::Transaction as TransactionId};
 use std::{num::NonZeroUsize, time::Duration};
 use uuid::Uuid;
 
@@ -22,49 +22,50 @@ use uuid::Uuid;
 /// An indexing pass reads the wallet and then a transaction batch without a shared snapshot.
 /// That is safe because `transactions` is append-only and committed a block at a time, only the
 /// pass itself moves the wallet's cursors (passes of one wallet never overlap), and the other
-/// writers to `wallets` touch only `last_active`, `session_id` and `wanted_start_index`, the
-/// last of which only ever decreases. A change that breaks one of these invalidates the pass.
-///
-/// Transaction IDs here, the wallet's cursors included, are transaction keys plus one, so `0`
-/// means "none": no transaction scanned, or no start wanted. Keys count the transactions the chain
-/// recorded from zero, without gaps.
+/// writers to `wallets` touch only `last_active`, `session_id` and
+/// `wanted_start_transaction_id`, the last of which only ever decreases. A change that breaks one
+/// of these invalidates the pass.
 #[trait_variant::make(Send)]
 pub trait Storage
 where
     Self: Clone + Send + Sync + 'static,
 {
-    /// Get at most `limit` transactions starting at the given `from` ID, which is at least `1`; it
-    /// is supposed that the IDs are a gapless strictly monotonically increasing sequence.
+    /// Get the identifier after the last regular transaction, else the first.
+    async fn next_regular_transaction_id(&self) -> Result<TransactionId, sqlx::Error>;
+
+    /// Get at most `limit` regular transactions from the given one on, in ascending order.
     async fn get_transactions(
         &self,
-        from: u64,
+        from: TransactionId,
         limit: NonZeroUsize,
     ) -> Result<Vec<Transaction>, sqlx::Error>;
 
-    /// Get at most `limit` transactions in the range `[from, to)`.
+    /// Get at most `limit` regular transactions in the range `[from, to)`, in descending order.
     async fn get_transactions_in_range(
         &self,
-        from: u64,
-        to: u64,
+        from: TransactionId,
+        to: TransactionId,
         limit: NonZeroUsize,
     ) -> Result<Vec<Transaction>, sqlx::Error>;
 
-    /// For the given session ID, transactionally save the given relevant `transactions` and
-    /// update the last indexed transaction ID.
+    /// For the given session ID, transactionally save the given relevant `transactions` of a
+    /// forward scan from `from`, update the last indexed transaction and, if none was indexed yet,
+    /// set the first indexed one to `from`.
     async fn save_relevant_transactions(
         &self,
         viewing_key: &ViewingKey,
         transactions: &[Transaction],
-        last_indexed_transaction_id: u64,
+        from: TransactionId,
+        last_indexed: TransactionId,
     ) -> Result<(), sqlx::Error>;
 
     /// Transactionally save backward-scanned relevant transactions and update the first indexed
-    /// transaction ID.
+    /// transaction.
     async fn save_backward_relevant_transactions(
         &self,
         wallet_id: Uuid,
         transactions: &[Transaction],
-        first_indexed_transaction_id: u64,
+        first_indexed: TransactionId,
     ) -> Result<(), sqlx::Error>;
 
     /// Get the IDs of active wallets, thereby deactivating outdated ones.

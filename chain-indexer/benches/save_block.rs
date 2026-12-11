@@ -17,7 +17,7 @@
 use chain_indexer::{
     domain::{
         Block, ContractAction, RegularTransaction, Transaction,
-        keys::{self, Next},
+        id::{self, Next},
         storage::Storage as _,
     },
     infra::storage::Storage,
@@ -25,7 +25,7 @@ use chain_indexer::{
 use criterion::{Criterion, criterion_group, criterion_main};
 use indexer_common::{
     domain::{
-        ByteArray, ByteVec, ContractAttributes, LedgerEvent, LedgerEventAttributes,
+        BlockNumber, ByteArray, ByteVec, ContractAttributes, LedgerEvent, LedgerEventAttributes,
         LedgerEventGrouping, ProtocolVersion, SerializedContractStateKey, TransactionResult,
         UnshieldedUtxo,
     },
@@ -80,8 +80,8 @@ fn bytes(tag: u8, n: u64) -> [u8; 32] {
 struct Chain {
     _dir: tempfile::TempDir,
     storage: Storage,
-    keys: Next,
-    height: u64,
+    next: Next,
+    height: BlockNumber,
     serial: u64,
     /// Created by the previous block, spent by the next.
     unspent: Vec<UnshieldedUtxo>,
@@ -101,7 +101,7 @@ impl Chain {
         Self {
             _dir: dir,
             storage: Storage::new(pool),
-            keys: Next::default(),
+            next: Next::default(),
             height: 0,
             serial: 0,
             unspent: vec![],
@@ -121,7 +121,7 @@ impl Chain {
             value: 1_000,
             intent_hash: ByteArray(bytes(2, n)),
             output_index: 0,
-            ctime: Some(self.height),
+            ctime: Some(self.height.into()),
             initial_nonce: ByteArray(bytes(3, n)),
             registered_for_dust_generation: false,
         }
@@ -190,8 +190,8 @@ impl Chain {
             estimated_fees: 1,
             transaction_result: TransactionResult::Success,
             zswap_merkle_tree_root: ByteVec::from(vec![0; 32]),
-            zswap_start_index: 0,
-            zswap_end_index: 0,
+            zswap_start_index: Default::default(),
+            zswap_end_index: Default::default(),
             dust_commitment_start_index: 0,
             dust_commitment_end_index: 0,
             dust_generation_start_index: 0,
@@ -216,18 +216,18 @@ impl Chain {
             .collect();
 
         let block = Block {
-            hash: ByteArray(bytes(9, self.height)),
+            hash: ByteArray(bytes(9, self.height.into())),
             height: self.height,
             protocol_version: ProtocolVersion::V2_0(2_000_000),
-            parent_hash: ByteArray(bytes(9, self.height - 1)),
+            parent_hash: ByteArray(bytes(9, (self.height - 1).into())),
             author: None,
-            timestamp: self.height * 6_000,
+            timestamp: u64::from(self.height) * 6_000,
             event_count: 0,
             dust_registration_events: vec![],
             bridge_events: vec![],
             zswap_merkle_tree_root: ByteVec::from(vec![0; 32]),
             ledger_parameters: ByteVec::from(vec![0; 32]),
-            zswap_end_index: 0,
+            zswap_end_index: Default::default(),
             dust_commitment_end_index: 0,
             dust_generation_end_index: 0,
             dust_commitment_merkle_tree_root: ByteVec::from(vec![0; 32]),
@@ -241,9 +241,9 @@ impl Chain {
         let (block, transactions) = self.next_block(shape);
         let ledger_state_key = ByteVec::from(vec![0; 32]);
 
-        // Keys are computed before saving, so the time to compute them is part of saving.
+        // Identifiers are computed before saving, so the time to compute them is part of saving.
         let start = Instant::now();
-        let (block, transactions) = keys::assign(self.keys, block, transactions, ledger_state_key);
+        let (block, transactions) = id::assign(self.next, block, transactions, ledger_state_key);
         self.storage
             .save_block(block, transactions, None, &[])
             .await
@@ -251,7 +251,12 @@ impl Chain {
         let elapsed = start.elapsed();
 
         // Read back, outside the time saving took, as the chain-indexer does on a restart.
-        self.keys = black_box(self.storage.get_next_keys().await.expect("get next keys"));
+        self.next = black_box(
+            self.storage
+                .get_next_ids()
+                .await
+                .expect("get next identifiers"),
+        );
         elapsed
     }
 }

@@ -18,7 +18,7 @@ use crate::{
         NetworkId, Nonce, SerializedContractAddress, SerializedContractStateKey,
         SerializedLedgerParameters, SerializedLedgerStateKey, SerializedTransaction,
         SerializedZswapMerkleTreeRoot, SerializedZswapState, SerializedZswapStateKey, TokenType,
-        TransactionResult, UnshieldedAddress, UnshieldedUtxo,
+        TransactionResult, UnshieldedAddress, UnshieldedUtxo, ZswapIndex,
         bridge::BridgeClaim,
         dust::{self},
         ledger::{
@@ -224,7 +224,7 @@ pub enum LedgerState<D: DB = v1_1::LedgerDb> {
 #[derive(Debug, Default)]
 pub struct ContractZswapIndices {
     // The commitment tree's `first_free` when the indices last caught up; leaves below it are indexed.
-    first_free: u64,
+    first_free: ZswapIndex,
     // Each contract's leaf indices, ascending.
     indices: HashMap<SerializedContractAddress, Vec<u64>>,
 }
@@ -1349,12 +1349,13 @@ impl LedgerState<v1_1::LedgerDb> {
 
 impl<D: DB> LedgerState<D> {
     /// Get the first free index of the zswap state.
-    pub fn zswap_first_free(&self) -> u64 {
+    pub fn zswap_first_free(&self) -> ZswapIndex {
         match self {
             Self::V8 { ledger_state, .. } => ledger_state.zswap.first_free,
             Self::V9 { ledger_state, .. } => ledger_state.zswap.first_free,
             Self::V10 { ledger_state, .. } => ledger_state.zswap.first_free,
         }
+        .into()
     }
 
     /// Get the first free index of the dust commitment tree.
@@ -1661,7 +1662,7 @@ impl<D: DB> LedgerState<D> {
             *contract_zswap_indices = ContractZswapIndices::default();
         }
 
-        let range = contract_zswap_indices.first_free..first_free;
+        let range = contract_zswap_indices.first_free.0..first_free.0;
         let owned_leaves = match self {
             Self::V8 { ledger_state, .. } => ledger_state
                 .zswap
@@ -1785,9 +1786,10 @@ impl<D: DB> LedgerState<D> {
     /// Create a zswap state Merkle tree collapsed update.
     pub fn make_zswap_collapsed_update(
         &self,
-        start_index: u64,
-        end_index: u64,
+        start_index: ZswapIndex,
+        end_index: ZswapIndex,
     ) -> Result<ByteVec, Error> {
+        let (start_index, end_index) = (start_index.0, end_index.0);
         match self {
             Self::V8 { ledger_state, .. } => MerkleTreeCollapsedUpdate::new(
                 &ledger_state.zswap.coin_coms.rehash(),
@@ -4260,7 +4262,7 @@ pub(super) mod tests {
 
     use crate::{
         domain::{
-            AddressOrContract, LedgerEventAttributes, LedgerVersion,
+            AddressOrContract, LedgerEventAttributes, LedgerVersion, ZswapIndex,
             ledger::{
                 contract_state,
                 ledger_state::{make_contract_event_attributes, take_either_address},
@@ -4594,7 +4596,7 @@ pub(super) mod tests {
             }
         };
 
-        let update_bytes = reloaded.make_zswap_collapsed_update(0, LEAVES - 1)?;
+        let update_bytes = reloaded.make_zswap_collapsed_update(0.into(), (LEAVES - 1).into())?;
         let update = tagged_deserialize::<MerkleTreeCollapsedUpdate>(&mut update_bytes.as_ref())
             .map_err(|error| format!("deserialize collapsed update: {error}"))?;
 
@@ -4691,7 +4693,8 @@ pub(super) mod tests {
         let reloaded = LedgerState::load(&key, LedgerVersion::V8)?;
 
         // First collapsed update and served root, as the subscription API serves them.
-        let first_update_bytes = reloaded.make_zswap_collapsed_update(0, FIRST_LEAVES - 1)?;
+        let first_update_bytes =
+            reloaded.make_zswap_collapsed_update(0.into(), (FIRST_LEAVES - 1).into())?;
         let first_root = v8_zswap_root(&reloaded);
 
         // Add more leaves to the lazily reloaded state, persist, and reload again.
@@ -4703,8 +4706,10 @@ pub(super) mod tests {
 
         // Second collapsed update over the newly added range only — contiguous with the first,
         // matching the `[index, zswap_start_index - 1]` ranges of the shielded subscription.
-        let second_update_bytes =
-            reloaded.make_zswap_collapsed_update(FIRST_LEAVES, FIRST_LEAVES + SECOND_LEAVES - 1)?;
+        let second_update_bytes = reloaded.make_zswap_collapsed_update(
+            FIRST_LEAVES.into(),
+            (FIRST_LEAVES + SECOND_LEAVES - 1).into(),
+        )?;
         let second_root = v8_zswap_root(&reloaded);
 
         let first_update =
@@ -5157,11 +5162,11 @@ pub(super) mod tests {
                 let mut state = new_state()?;
                 for Range { start, end } in [0..12, 12..LEAVES] {
                     insert(&mut state, start..end);
-                    assert_eq!(contract_zswap_indices.first_free, start);
+                    assert_eq!(contract_zswap_indices.first_free, ZswapIndex::from(start));
                     for address in addresses {
                         assert_matches_filter(&state, &mut contract_zswap_indices, address)?;
                     }
-                    assert_eq!(contract_zswap_indices.first_free, end);
+                    assert_eq!(contract_zswap_indices.first_free, ZswapIndex::from(end));
                 }
 
                 // Existing contract zswap indices covering a longer tree than the state's belong to
@@ -5172,7 +5177,7 @@ pub(super) mod tests {
                 for address in addresses {
                     assert_matches_filter(&state, &mut contract_zswap_indices, address)?;
                 }
-                assert_eq!(contract_zswap_indices.first_free, 6);
+                assert_eq!(contract_zswap_indices.first_free, ZswapIndex::from(6));
 
                 Ok(())
             }

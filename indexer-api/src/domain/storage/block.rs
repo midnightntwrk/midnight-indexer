@@ -13,7 +13,7 @@
 
 use crate::domain::{Block, BlockReference, storage::NoopStorage};
 use futures::{Stream, stream};
-use indexer_common::domain::{BlockHash, ProtocolVersion};
+use indexer_common::domain::{BlockHash, ProtocolVersion, id::Transaction as TransactionId};
 use std::num::NonZeroU32;
 
 #[trait_variant::make(Send)]
@@ -43,8 +43,8 @@ where
     /// transaction ID.
     async fn get_block_references_by_transaction_ids(
         &self,
-        ids: &[u64],
-    ) -> Result<Vec<(u64, BlockReference)>, sqlx::Error>;
+        ids: &[TransactionId],
+    ) -> Result<Vec<(TransactionId, BlockReference)>, sqlx::Error>;
 
     /// Get a stream of all blocks starting at the given height, ordered by block height.
     fn get_blocks(
@@ -81,8 +81,8 @@ impl BlockStorage for NoopStorage {
 
     async fn get_block_references_by_transaction_ids(
         &self,
-        ids: &[u64],
-    ) -> Result<Vec<(u64, BlockReference)>, sqlx::Error> {
+        ids: &[TransactionId],
+    ) -> Result<Vec<(TransactionId, BlockReference)>, sqlx::Error> {
         unimplemented!()
     }
 

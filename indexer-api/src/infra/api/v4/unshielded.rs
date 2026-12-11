@@ -15,18 +15,18 @@
 use crate::{
     domain::{self, storage::Storage},
     infra::api::{
-        ApiResult, ContextExt, OptionExt, ResultExt,
+        ApiResult,
         v4::{
             AddressType, DecodeAddressError, HexEncodable, HexEncoded,
             block::BlockOffset,
-            decode_address, encode_address,
+            decode_address, encode_address, get_transaction_by_id,
             transaction::{Transaction, TransactionOffset},
         },
     },
 };
 use async_graphql::{ComplexObject, Context, OneofObject, SimpleObject, scalar};
 use derive_more::{Debug, From};
-use indexer_common::domain::{ByteArrayLenError, NetworkId};
+use indexer_common::domain::{ByteArrayLenError, NetworkId, id::Transaction as TransactionId};
 use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
 use thiserror::Error;
@@ -68,10 +68,10 @@ where
     registered_for_dust_generation: bool,
 
     #[graphql(skip)]
-    creating_transaction_id: u64,
+    creating_transaction_id: TransactionId,
 
     #[graphql(skip)]
-    spending_transaction_id: Option<u64>,
+    spending_transaction_id: Option<TransactionId>,
 
     #[graphql(skip)]
     _s: PhantomData<S>,
@@ -84,16 +84,7 @@ where
 {
     /// Transaction that created this UTXO.
     async fn created_at_transaction(&self, cx: &Context<'_>) -> ApiResult<Transaction<S>> {
-        let id = self.creating_transaction_id;
-
-        let transaction = cx
-            .get_transaction_by_id_loader::<S>()
-            .load_one(id)
-            .await
-            .map_err_into_server_error(|| format!("get transaction by id {id}"))?
-            .some_or_server_error(|| format!("transaction with id {id} not found"))?;
-
-        Ok(transaction.into())
+        get_transaction_by_id(self.creating_transaction_id, cx).await
     }
 
     /// Transaction that spent this UTXO.
@@ -102,14 +93,7 @@ where
             return Ok(None);
         };
 
-        let transaction = cx
-            .get_transaction_by_id_loader::<S>()
-            .load_one(id)
-            .await
-            .map_err_into_server_error(|| format!("get transaction by id {id}"))?
-            .some_or_server_error(|| format!("transaction with id {id} not found"))?;
-
-        Ok(Some(transaction.into()))
+        get_transaction_by_id(id, cx).await.map(Some)
     }
 }
 

@@ -16,7 +16,8 @@ use derive_more::Debug;
 use indexer_common::{
     domain::{
         BlockHash, ProtocolVersion, SerializedTransaction, SerializedTransactionIdentifier,
-        SerializedZswapMerkleTreeRoot, TransactionHash, TransactionResult,
+        SerializedZswapMerkleTreeRoot, TransactionHash, TransactionResult, ZswapIndex,
+        id::Transaction as TransactionId,
     },
     infra::sqlx::{SqlxOption, U128BeBytes},
 };
@@ -29,7 +30,7 @@ pub enum Transaction {
 }
 
 impl Transaction {
-    pub fn id(&self) -> u64 {
+    pub fn id(&self) -> TransactionId {
         match self {
             Transaction::Regular(t) => t.id,
             Transaction::System(t) => t.id,
@@ -39,8 +40,7 @@ impl Transaction {
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct RegularTransaction {
-    #[sqlx(try_from = "i64")]
-    pub id: u64,
+    pub id: TransactionId,
 
     pub hash: TransactionHash,
 
@@ -62,11 +62,9 @@ pub struct RegularTransaction {
     #[debug(skip)]
     pub zswap_merkle_tree_root: SerializedZswapMerkleTreeRoot,
 
-    #[sqlx(try_from = "i64")]
-    pub zswap_start_index: u64,
+    pub zswap_start_index: ZswapIndex,
 
-    #[sqlx(try_from = "i64")]
-    pub zswap_end_index: u64, // Exclusive, i.e. the next free index.
+    pub zswap_end_index: ZswapIndex, // Exclusive, i.e. the next free index.
 
     #[sqlx(try_from = "i64")]
     pub dust_commitment_start_index: u64,
@@ -96,8 +94,7 @@ pub struct RegularTransaction {
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct SystemTransaction {
-    #[sqlx(try_from = "i64")]
-    pub id: u64,
+    pub id: TransactionId,
 
     pub hash: TransactionHash,
 
