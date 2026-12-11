@@ -38,11 +38,57 @@ use indexer_common::{
 use indoc::indoc;
 use log::debug;
 use serde::{Deserialize, Serialize};
-use sqlx::{QueryBuilder, Sqlite, Type, query_builder::Separated, types::Json};
+use sqlx::{
+    Database, Decode, Encode, QueryBuilder, Sqlite, Type,
+    encode::IsNull,
+    error::BoxDynError,
+    query_builder::Separated,
+    sqlite::{SqliteTypeInfo, SqliteValueRef},
+    types::Json,
+};
 use std::{collections::HashMap, mem, num::NonZeroUsize, time::SystemTime};
 
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
+
+/// Implements `Type`, `Encode` and `Decode` for key types, bound and read as the integers they are
+/// stored as.
+macro_rules! sqlite_keys {
+    ($($key:ty),*) => {$(
+        impl Type<Sqlite> for $key {
+            fn type_info() -> SqliteTypeInfo {
+                <i64 as Type<Sqlite>>::type_info()
+            }
+
+            fn compatible(ty: &SqliteTypeInfo) -> bool {
+                <i64 as Type<Sqlite>>::compatible(ty)
+            }
+        }
+
+        impl<'q> Encode<'q, Sqlite> for $key {
+            fn encode_by_ref(
+                &self,
+                buf: &mut <Sqlite as Database>::ArgumentBuffer<'q>,
+            ) -> Result<IsNull, BoxDynError> {
+                <i64 as Encode<'q, Sqlite>>::encode(i64::from(*self), buf)
+            }
+        }
+
+        impl<'r> Decode<'r, Sqlite> for $key {
+            fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
+                <i64 as Decode<'r, Sqlite>>::decode(value).map(|key| Self(key as u64))
+            }
+        }
+    )*};
+}
+
+sqlite_keys!(
+    BlockId,
+    TransactionId,
+    ContractActionId,
+    BlockEventId,
+    LedgerEventId
+);
 
 /// Storage implementation on SQLite.
 #[derive(Debug, Clone)]
@@ -87,15 +133,15 @@ impl domain::storage::Storage for Storage {
             LIMIT 1
         "};
 
-        let keys = sqlx::query_as::<_, (i64, i64, i64, i64)>(query)
+        let keys = sqlx::query_as(query)
             .fetch_optional(&*self.pool)
             .await?
             .map(
                 |(transaction, contract_action, block_event, ledger_event)| Next {
-                    transaction: TransactionId(transaction as u64),
-                    contract_action: ContractActionId(contract_action as u64),
-                    block_event: BlockEventId(block_event as u64),
-                    ledger_event: LedgerEventId(ledger_event as u64),
+                    transaction,
+                    contract_action,
+                    block_event,
+                    ledger_event,
                 },
             )
             .unwrap_or_default();
@@ -535,7 +581,7 @@ async fn save_block(
                     dust_commitment_merkle_tree_root,
                     dust_generation_merkle_tree_root,
                 } = block;
-                q.push_bind(i64::from(block_id))
+                q.push_bind(block_id)
                     .push_bind(hash)
                     .push_bind(height as i64)
                     .push_bind(protocol_version.into_i64())
@@ -550,10 +596,10 @@ async fn save_block(
                     .push_bind(dust_generation_end_index as i64)
                     .push_bind(dust_commitment_merkle_tree_root)
                     .push_bind(dust_generation_merkle_tree_root)
-                    .push_bind(i64::from(keys.transaction))
-                    .push_bind(i64::from(keys.contract_action))
-                    .push_bind(i64::from(keys.block_event))
-                    .push_bind(i64::from(keys.ledger_event));
+                    .push_bind(keys.transaction)
+                    .push_bind(keys.contract_action)
+                    .push_bind(keys.block_event)
+                    .push_bind(keys.ledger_event);
             },
         )
         .build()
@@ -790,13 +836,12 @@ async fn save_transactions(
             raw
         )
     "};
-    let block_id = i64::from(block_id);
     execute_chunked(
         Insert(query),
         transactions,
         max_rows(TRANSACTIONS_COLUMNS),
         |mut q, (id, index, variant, hash, protocol_version, raw)| {
-            q.push_bind(i64::from(id))
+            q.push_bind(id)
                 .push_bind(block_id)
                 .push_bind(index as i64)
                 .push_bind(variant)
@@ -853,7 +898,7 @@ async fn save_regular_transactions(
                 estimated_fees,
                 ..
             } = *transaction;
-            q.push_bind(i64::from(id))
+            q.push_bind(id)
                 .push_bind(Json(transaction_result))
                 .push_bind(zswap_merkle_tree_root)
                 .push_bind(zswap_start_index as i64)
@@ -960,8 +1005,8 @@ async fn save_contract_actions(
                 attributes,
                 ..
             } = action;
-            q.push_bind(i64::from(id))
-                .push_bind(i64::from(transaction_id))
+            q.push_bind(id)
+                .push_bind(transaction_id)
                 .push_bind(ContractActionVariant::from(&attributes))
                 .push_bind(address)
                 .push_bind(state_key)
@@ -1016,7 +1061,7 @@ async fn save_created_unshielded_utxos(
                 registered_for_dust_generation,
             } = utxo;
 
-            q.push_bind(i64::from(transaction_id))
+            q.push_bind(transaction_id)
                 .push_bind(owner)
                 .push_bind(token_type)
                 .push_bind(U128BeBytes::from(value))
@@ -1075,7 +1120,7 @@ async fn save_spent_unshielded_utxos(
         spent,
         max_rows(SPENT_UNSHIELDED_UTXOS_COLUMNS),
         |mut q, (transaction_id, utxo)| {
-            q.push_bind(i64::from(*transaction_id))
+            q.push_bind(*transaction_id)
                 .push_bind(utxo.intent_hash.as_ref())
                 .push_bind(utxo.output_index as i64);
         },
@@ -1144,15 +1189,15 @@ async fn save_ledger_events(
                 contract_address,
                 ..
             } = event;
-            q.push_bind(i64::from(id))
-                .push_bind(i64::from(transaction_id))
+            q.push_bind(id)
+                .push_bind(transaction_id)
                 .push_bind(index as i64)
                 .push_bind(LedgerEventVariant::from(&attributes))
                 .push_bind(grouping)
                 .push_bind(raw)
                 .push_bind(Json(attributes))
                 .push_bind(contract_address)
-                .push_bind(contract_action_id.map(i64::from));
+                .push_bind(contract_action_id);
         },
         tx,
     )
@@ -1180,7 +1225,7 @@ async fn save_contract_event_indexed_fields(
         indexed_fields,
         max_rows(CONTRACT_EVENT_INDEXED_FIELDS_COLUMNS),
         |mut q, (ledger_event_id, name, value)| {
-            q.push_bind(i64::from(ledger_event_id))
+            q.push_bind(ledger_event_id)
                 .push_bind(name)
                 .push_bind(value);
         },
@@ -1285,7 +1330,7 @@ async fn save_dust_generation_info(
                 .push_bind(output.backing_night)
                 .push_bind(U128BeBytes::from(output.initial_value))
                 .push_bind(dtime)
-                .push_bind(i64::from(transaction_id))
+                .push_bind(transaction_id)
                 .push_bind(dust_epoch);
         },
         tx,
@@ -1341,7 +1386,6 @@ async fn save_dust_nullifiers(
     dust_nullifiers: Vec<(TransactionId, ByteVec, ByteVec)>,
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
-    let block_id = i64::from(block_id);
     const DUST_NULLIFIERS_COLUMNS: usize = 4;
     let query = indoc! {"
         INSERT INTO dust_nullifiers (
@@ -1358,7 +1402,7 @@ async fn save_dust_nullifiers(
         |mut q, (transaction_id, nullifier, commitment)| {
             q.push_bind(nullifier)
                 .push_bind(commitment)
-                .push_bind(i64::from(transaction_id))
+                .push_bind(transaction_id)
                 .push_bind(block_id);
         },
         tx,
@@ -1375,7 +1419,6 @@ async fn save_zswap_nullifiers(
     zswap_nullifiers: Vec<(TransactionId, ByteVec)>,
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
-    let block_id = i64::from(block_id);
     const ZSWAP_NULLIFIERS_COLUMNS: usize = 3;
     let query = indoc! {"
         INSERT INTO zswap_nullifiers (
@@ -1389,7 +1432,7 @@ async fn save_zswap_nullifiers(
         zswap_nullifiers,
         max_rows(ZSWAP_NULLIFIERS_COLUMNS),
         |mut q, (transaction_id, nullifier)| {
-            q.push_bind(i64::from(transaction_id))
+            q.push_bind(transaction_id)
                 .push_bind(block_id)
                 .push_bind(nullifier);
         },
@@ -1418,7 +1461,7 @@ async fn save_contract_balances(
         balances,
         max_rows(CONTRACT_BALANCES_COLUMNS),
         |mut q, (contract_action_id, balance)| {
-            q.push_bind(i64::from(contract_action_id))
+            q.push_bind(contract_action_id)
                 .push_bind(balance.token_type)
                 .push_bind(U128BeBytes::from(balance.amount));
         },
@@ -1447,7 +1490,7 @@ async fn save_identifiers(
         identifiers,
         max_rows(TRANSACTION_IDENTIFIERS_COLUMNS),
         |mut q, (transaction_id, identifier)| {
-            q.push_bind(i64::from(transaction_id)).push_bind(identifier);
+            q.push_bind(transaction_id).push_bind(identifier);
         },
         tx,
     )
@@ -1637,7 +1680,7 @@ async fn save_bridge_claims(
         claims,
         max_rows(BRIDGE_CLAIMS_COLUMNS),
         |mut q, (transaction_id, claim)| {
-            q.push_bind(i64::from(transaction_id))
+            q.push_bind(transaction_id)
                 .push_bind(claim.recipient)
                 .push_bind(U128BeBytes::from(claim.amount));
         },
@@ -1656,7 +1699,6 @@ async fn save_bridge_events(
     events: Vec<(BlockEventId, EventIndex, Option<TransactionId>, BridgeEvent)>,
     tx: &mut SqlxTransaction,
 ) -> Result<(), sqlx::Error> {
-    let block_id = i64::from(block_id);
     const PROTOCOL_BRIDGE_EVENTS_COLUMNS: usize = 10;
     let query = indoc! {"
         INSERT INTO protocol_bridge_events (
@@ -1683,10 +1725,10 @@ async fn save_bridge_events(
                 _ => None,
             };
 
-            q.push_bind(i64::from(*id))
+            q.push_bind(*id)
                 .push_bind(block_id)
                 .push_bind(*event_index as i64)
-                .push_bind(transaction_id.map(i64::from))
+                .push_bind(transaction_id)
                 .push_bind(event.variant())
                 .push_bind(event.mc_tx_hash().map(|h| h.as_ref()))
                 .push_bind(event.amount().to_be_bytes().to_vec())
