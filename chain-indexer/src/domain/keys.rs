@@ -22,6 +22,7 @@
 use crate::domain;
 use derive_more::derive::Deref;
 use indexer_common::domain::{Index, SerializedLedgerStateKey};
+use std::num::TryFromIntError;
 
 /// Defines key types, convertible to the integers they are stored as.
 macro_rules! keys {
@@ -39,6 +40,14 @@ macro_rules! keys {
         impl From<$name> for i64 {
             fn from(key: $name) -> Self {
                 key.0 as i64
+            }
+        }
+
+        impl TryFrom<i64> for $name {
+            type Error = TryFromIntError;
+
+            fn try_from(key: i64) -> Result<Self, Self::Error> {
+                u64::try_from(key).map(Self)
             }
         }
     )*};

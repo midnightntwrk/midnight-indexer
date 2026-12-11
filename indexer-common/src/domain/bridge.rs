@@ -45,6 +45,20 @@ impl BridgeRecipient {
     }
 }
 
+impl From<BridgeRecipient> for ByteVec {
+    fn from(recipient: BridgeRecipient) -> Self {
+        recipient.0
+    }
+}
+
+impl TryFrom<ByteVec> for BridgeRecipient {
+    type Error = BridgeRecipientError;
+
+    fn try_from(bytes: ByteVec) -> Result<Self, Self::Error> {
+        Self::new(bytes.0)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum BridgeRecipientError {
     #[error("bridge recipient is {actual} bytes, exceeds max of {max}")]
