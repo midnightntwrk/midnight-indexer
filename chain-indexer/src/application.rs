@@ -16,7 +16,7 @@ mod startup;
 
 use crate::{
     application::{
-        metrics::Metrics,
+        metrics::{BlockStats, Metrics},
         startup::{Build, EnsureContractStateKeys, PinContractStates},
     },
     domain::{
@@ -876,7 +876,12 @@ async fn index_block(
 
     // Update metrics.
     if let Some(metrics) = metrics {
-        metrics.update(&block, &transactions, node_block_height, *caught_up);
+        metrics.update(
+            block.height,
+            &BlockStats::new(&transactions),
+            node_block_height,
+            *caught_up,
+        );
     }
 
     info!(
