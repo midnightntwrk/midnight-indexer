@@ -25,47 +25,55 @@ use sqlx::{
     sqlite::{SqliteTypeInfo, SqliteValueRef},
 };
 
-/// Implements `Type`, `Encode` and `Decode` for a newtype around `$inner`, as
-/// `#[sqlx(transparent)]` would, except that encoding an owned value moves `$inner` into the query
-/// arguments. The derived `Encode` has only `encode_by_ref`, so an owned value would be cloned;
-/// for bytes that is a copy of every bound blob.
-macro_rules! newtype {
-    ($($ty:ty => $inner:ty),* $(,)?) => {$(
-        impl Type<Sqlite> for $ty {
-            fn type_info() -> SqliteTypeInfo {
-                <$inner as Type<Sqlite>>::type_info()
+/// Implements sqlx's `Type`, `Encode` and `Decode` for SQLite for each `$ty`, stored as `$stored`,
+/// which SQLite supports: encoding goes through `From<$ty> for $stored`, so an owned value is
+/// converted and moved into the query arguments, and decoding through `TryFrom<$stored> for $ty`.
+/// Unlike `#[sqlx(transparent)]`, whose `Encode` has only `encode_by_ref`, an owned value is not
+/// cloned, which for bytes is a copy of every bound blob.
+#[macro_export]
+macro_rules! sqlite_type {
+    ($($ty:ty => $stored:ty),* $(,)?) => {$(
+        impl ::sqlx::Type<::sqlx::Sqlite> for $ty {
+            fn type_info() -> ::sqlx::sqlite::SqliteTypeInfo {
+                <$stored as ::sqlx::Type<::sqlx::Sqlite>>::type_info()
             }
 
-            fn compatible(ty: &SqliteTypeInfo) -> bool {
-                <$inner as Type<Sqlite>>::compatible(ty)
+            fn compatible(ty: &::sqlx::sqlite::SqliteTypeInfo) -> bool {
+                <$stored as ::sqlx::Type<::sqlx::Sqlite>>::compatible(ty)
             }
         }
 
-        impl<'q> Encode<'q, Sqlite> for $ty {
+        impl<'q> ::sqlx::Encode<'q, ::sqlx::Sqlite> for $ty {
             fn encode(
                 self,
-                buf: &mut <Sqlite as Database>::ArgumentBuffer<'q>,
-            ) -> Result<IsNull, BoxDynError> {
-                <$inner as Encode<'q, Sqlite>>::encode(self.0, buf)
+                buf: &mut <::sqlx::Sqlite as ::sqlx::Database>::ArgumentBuffer<'q>,
+            ) -> Result<::sqlx::encode::IsNull, ::sqlx::error::BoxDynError> {
+                <$stored as ::sqlx::Encode<'q, ::sqlx::Sqlite>>::encode(<$stored>::from(self), buf)
             }
 
             fn encode_by_ref(
                 &self,
-                buf: &mut <Sqlite as Database>::ArgumentBuffer<'q>,
-            ) -> Result<IsNull, BoxDynError> {
-                <$inner as Encode<'q, Sqlite>>::encode_by_ref(&self.0, buf)
+                buf: &mut <::sqlx::Sqlite as ::sqlx::Database>::ArgumentBuffer<'q>,
+            ) -> Result<::sqlx::encode::IsNull, ::sqlx::error::BoxDynError> {
+                <$stored as ::sqlx::Encode<'q, ::sqlx::Sqlite>>::encode(
+                    <$stored>::from(self.clone()),
+                    buf,
+                )
             }
         }
 
-        impl<'r> Decode<'r, Sqlite> for $ty {
-            fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
-                <$inner as Decode<'r, Sqlite>>::decode(value).map(Self)
+        impl<'r> ::sqlx::Decode<'r, ::sqlx::Sqlite> for $ty {
+            fn decode(
+                value: ::sqlx::sqlite::SqliteValueRef<'r>,
+            ) -> Result<Self, ::sqlx::error::BoxDynError> {
+                let stored = <$stored as ::sqlx::Decode<'r, ::sqlx::Sqlite>>::decode(value)?;
+                <$ty>::try_from(stored).map_err(Into::into)
             }
         }
     )*};
 }
 
-newtype! {
+sqlite_type! {
     BridgeRecipient => ByteVec,
     ByteVec => Vec<u8>,
     SerializedContractStateKey => ByteVec,
@@ -199,9 +207,9 @@ mod tests {
         assert_eq!(moved.as_ptr(), pointer, "owned: moved, not copied");
     }
 
-    /// The problem `newtype!` solves: the `#[sqlx(transparent)]` derive implements only
+    /// The problem `sqlite_type!` solves: the `#[sqlx(transparent)]` derive implements only
     /// `encode_by_ref`, so encoding an owned value clones its bytes. Should this fail, sqlx has fixed
-    /// the derive and `newtype!` can go.
+    /// the derive and `sqlite_type!` can go.
     #[test]
     fn derived_transparent_encodes_owned_with_a_copy() {
         use sqlx::{Encode, Sqlite, encode::IsNull, sqlite::SqliteArgumentValue};

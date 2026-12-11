@@ -38,57 +38,19 @@ use indexer_common::{
 use indoc::indoc;
 use log::debug;
 use serde::{Deserialize, Serialize};
-use sqlx::{
-    Database, Decode, Encode, QueryBuilder, Sqlite, Type,
-    encode::IsNull,
-    error::BoxDynError,
-    query_builder::Separated,
-    sqlite::{SqliteTypeInfo, SqliteValueRef},
-    types::Json,
-};
+use sqlx::{QueryBuilder, Sqlite, Type, query_builder::Separated, types::Json};
 use std::{collections::HashMap, mem, num::NonZeroUsize, time::SystemTime};
 
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 
-/// Implements `Type`, `Encode` and `Decode` for key types, bound and read as the integers they are
-/// stored as.
-macro_rules! sqlite_keys {
-    ($($key:ty),*) => {$(
-        impl Type<Sqlite> for $key {
-            fn type_info() -> SqliteTypeInfo {
-                <i64 as Type<Sqlite>>::type_info()
-            }
-
-            fn compatible(ty: &SqliteTypeInfo) -> bool {
-                <i64 as Type<Sqlite>>::compatible(ty)
-            }
-        }
-
-        impl<'q> Encode<'q, Sqlite> for $key {
-            fn encode_by_ref(
-                &self,
-                buf: &mut <Sqlite as Database>::ArgumentBuffer<'q>,
-            ) -> Result<IsNull, BoxDynError> {
-                <i64 as Encode<'q, Sqlite>>::encode(i64::from(*self), buf)
-            }
-        }
-
-        impl<'r> Decode<'r, Sqlite> for $key {
-            fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
-                <i64 as Decode<'r, Sqlite>>::decode(value).map(|key| Self(key as u64))
-            }
-        }
-    )*};
+indexer_common::sqlite_type! {
+    BlockId => i64,
+    TransactionId => i64,
+    ContractActionId => i64,
+    BlockEventId => i64,
+    LedgerEventId => i64,
 }
-
-sqlite_keys!(
-    BlockId,
-    TransactionId,
-    ContractActionId,
-    BlockEventId,
-    LedgerEventId
-);
 
 /// Storage implementation on SQLite.
 #[derive(Debug, Clone)]
