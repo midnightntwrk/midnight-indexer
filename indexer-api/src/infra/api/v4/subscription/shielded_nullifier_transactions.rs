@@ -59,7 +59,6 @@ where
     pub block_height: u32,
     /// The hex-encoded matched nullifier.
     pub nullifier: HexEncoded,
-
     #[graphql(skip)]
     _s: PhantomData<S>,
 }

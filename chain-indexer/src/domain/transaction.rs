@@ -85,7 +85,6 @@ pub struct RegularTransaction {
     pub contract_action_count: u32,
     pub paid_fees: u128,
     pub estimated_fees: u128,
-
     // These fields are set after applying the transaction to the ledger state.
     pub transaction_result: TransactionResult,
     #[debug(skip)]
@@ -147,7 +146,6 @@ pub struct SystemTransaction {
     pub protocol_version: ProtocolVersion,
     #[debug(skip)]
     pub raw: SerializedTransaction,
-
     // These fields are set after applying the transaction to the ledger state.
     #[debug(skip)]
     pub created_unshielded_utxos: Vec<UnshieldedUtxo>,

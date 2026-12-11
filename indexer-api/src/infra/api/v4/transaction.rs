@@ -89,73 +89,54 @@ where
 {
     /// The transaction ID.
     id: LegacyId,
-
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
-
     /// The protocol version.
     protocol_version: u32,
-
     /// The hex-encoded serialized transaction content.
     #[debug(skip)]
     raw: HexEncoded,
-
     #[graphql(skip)]
     block_hash: BlockHash,
-
     /// The result of applying this transaction to the ledger state.
     transaction_result: TransactionResult,
-
     /// The hex-encoded serialized transaction identifiers.
     #[debug(skip)]
     identifiers: Vec<HexEncoded>,
-
     /// The hex-encoded serialized zswap state Merkle tree root.
     #[debug(skip)]
     zswap_merkle_tree_root: HexEncoded,
-
     /// The hex-encoded serialized zswap state Merkle tree root.
     #[debug(skip)]
     #[graphql(deprecation = "Use zswapMerkleTreeRoot instead")]
     merkle_tree_root: HexEncoded,
-
     /// The start index into the zswap state.
     zswap_start_index: u64,
-
     /// The start index into the zswap state.
     #[graphql(deprecation = "Use zswapStartIndex instead")]
     start_index: u64,
-
     /// The end index into the zswap state; exclusive, i.e. the next free index.
     zswap_end_index: u64,
-
     /// The end index into the zswap state; exclusive, i.e. the next free index.
     #[graphql(deprecation = "Use zswapEndIndex instead")]
     end_index: u64,
-
     /// The dust commitment tree start index.
     #[graphql(directive = beta::apply())]
     dust_commitment_start_index: u64,
-
     /// The dust commitment tree end index.
     #[graphql(directive = beta::apply())]
     dust_commitment_end_index: u64,
-
     /// The dust generation tree start index.
     #[graphql(directive = beta::apply())]
     dust_generation_start_index: u64,
-
     /// The dust generation tree end index.
     #[graphql(directive = beta::apply())]
     dust_generation_end_index: u64,
-
     /// The fee for this transaction in SPECK (atomic unit of DUST).
     fee: String,
-
     /// Fee information for this transaction.
     #[graphql(deprecation = "Use fee instead")]
     fees: TransactionFees,
-
     #[graphql(skip)]
     #[debug(skip)]
     _s: PhantomData<S>,
@@ -278,20 +259,15 @@ where
 {
     /// The transaction ID.
     id: LegacyId,
-
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
-
     /// The protocol version.
     protocol_version: u32,
-
     /// The hex-encoded serialized transaction content.
     #[debug(skip)]
     raw: HexEncoded,
-
     #[graphql(skip)]
     block_hash: BlockHash,
-
     #[graphql(skip)]
     #[debug(skip)]
     _s: PhantomData<S>,
@@ -377,26 +353,19 @@ where
 {
     /// The transaction ID.
     id: LegacyId,
-
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
-
     /// The protocol version.
     protocol_version: u32,
-
     /// The hex-encoded serialized transaction content.
     #[debug(skip)]
     raw: HexEncoded,
-
     #[graphql(skip)]
     block_hash: BlockHash,
-
     /// The Midnight address the bridged NIGHT is claimed to.
     recipient: HexEncoded,
-
     /// The claimed amount as 16-byte big-endian u128.
     amount: HexEncoded,
-
     #[graphql(skip)]
     #[debug(skip)]
     _s: PhantomData<S>,

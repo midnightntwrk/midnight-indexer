@@ -67,7 +67,6 @@ where
 struct UnshieldedTransactionsProgress {
     /// The highest transaction ID of all currently known transactions for a subscribed address.
     highest_transaction_id: LegacyId,
-
     /// The protocol version at the tip of the chain, i.e. the one currently in effect, not the
     /// one the transactions of this subscription were indexed at. Allows a wallet without any
     /// transactions to observe a protocol upgrade, which it would otherwise only learn about

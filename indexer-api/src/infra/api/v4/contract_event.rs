@@ -233,22 +233,16 @@ where
 {
     /// The ID of this contract event.
     pub id: LegacyId,
-
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
-
     /// The maximum ID of all contract events.
     pub max_id: LegacyId,
-
     /// The protocol version.
     pub protocol_version: u32,
-
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
-
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
-
     /// The ID of the transaction this event was emitted from.
     pub transaction_id: LegacyId,
     /// The hex-encoded nullifier; filterable via `fieldPrefixes`.
@@ -276,22 +270,16 @@ where
 {
     /// The ID of this contract event.
     pub id: LegacyId,
-
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
-
     /// The maximum ID of all contract events.
     pub max_id: LegacyId,
-
     /// The protocol version.
     pub protocol_version: u32,
-
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
-
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
-
     /// The ID of the transaction this event was emitted from.
     pub transaction_id: LegacyId,
     /// The hex-encoded commitment; filterable via `fieldPrefixes`.
@@ -299,7 +287,6 @@ where
     /// The hex-encoded optional ciphertext of the shielded coin receipt, up to 512 bytes;
     /// filterable via `fieldPrefixes`.
     pub ciphertext: Option<HexEncoded>,
-
     /// The hex-encoded receiving contract address; set when received by a contract, null for
     /// user recipients. Named to avoid collision with the emitting `contractAddress`.
     pub receiving_contract_address: Option<HexEncoded>,
@@ -326,29 +313,22 @@ where
 {
     /// The ID of this contract event.
     pub id: LegacyId,
-
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
-
     /// The maximum ID of all contract events.
     pub max_id: LegacyId,
-
     /// The protocol version.
     pub protocol_version: u32,
-
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
-
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
-
     /// The ID of the transaction this event was emitted from.
     pub transaction_id: LegacyId,
     /// The hex-encoded commitment; filterable via `fieldPrefixes`.
     pub commitment: HexEncoded,
     /// The hex-encoded domain separator; filterable via `fieldPrefixes`.
     pub domain_sep: HexEncoded,
-
     /// The optional amount as a decimal string; hidden in some shielded mints.
     pub amount: Option<String>,
     #[graphql(skip)]
@@ -374,22 +354,16 @@ where
 {
     /// The ID of this contract event.
     pub id: LegacyId,
-
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
-
     /// The maximum ID of all contract events.
     pub max_id: LegacyId,
-
     /// The protocol version.
     pub protocol_version: u32,
-
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
-
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
-
     /// The ID of the transaction this event was emitted from.
     pub transaction_id: LegacyId,
     /// The hex-encoded nullifier; filterable via `fieldPrefixes`.
@@ -424,33 +398,24 @@ where
 {
     /// The ID of this contract event.
     pub id: LegacyId,
-
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
-
     /// The maximum ID of all contract events.
     pub max_id: LegacyId,
-
     /// The protocol version.
     pub protocol_version: u32,
-
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
-
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
-
     /// The ID of the transaction this event was emitted from.
     pub transaction_id: LegacyId,
     /// The spending user or contract address; filterable via `fieldPrefixes`.
     pub sender: AddressOrContract,
-
     /// The hex-encoded domain separator; filterable via `fieldPrefixes`.
     pub domain_sep: HexEncoded,
-
     /// The hex-encoded token type; filterable via `fieldPrefixes`.
     pub token_type: HexEncoded,
-
     /// The amount as a decimal string.
     pub amount: String,
     #[graphql(skip)]
@@ -476,33 +441,24 @@ where
 {
     /// The ID of this contract event.
     pub id: LegacyId,
-
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
-
     /// The maximum ID of all contract events.
     pub max_id: LegacyId,
-
     /// The protocol version.
     pub protocol_version: u32,
-
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
-
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
-
     /// The ID of the transaction this event was emitted from.
     pub transaction_id: LegacyId,
     /// The receiving user or contract address; filterable via `fieldPrefixes`.
     pub recipient: AddressOrContract,
-
     /// The hex-encoded domain separator; filterable via `fieldPrefixes`.
     pub domain_sep: HexEncoded,
-
     /// The hex-encoded token type; filterable via `fieldPrefixes`.
     pub token_type: HexEncoded,
-
     /// The amount as a decimal string.
     pub amount: String,
     #[graphql(skip)]
@@ -528,30 +484,22 @@ where
 {
     /// The ID of this contract event.
     pub id: LegacyId,
-
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
-
     /// The maximum ID of all contract events.
     pub max_id: LegacyId,
-
     /// The protocol version.
     pub protocol_version: u32,
-
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
-
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
-
     /// The ID of the transaction this event was emitted from.
     pub transaction_id: LegacyId,
     /// The hex-encoded domain separator; filterable via `fieldPrefixes`.
     pub domain_sep: HexEncoded,
-
     /// The hex-encoded token type; filterable via `fieldPrefixes`.
     pub token_type: HexEncoded,
-
     /// The amount as a decimal string.
     pub amount: String,
     #[graphql(skip)]
@@ -577,30 +525,22 @@ where
 {
     /// The ID of this contract event.
     pub id: LegacyId,
-
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
-
     /// The maximum ID of all contract events.
     pub max_id: LegacyId,
-
     /// The protocol version.
     pub protocol_version: u32,
-
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
-
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
-
     /// The ID of the transaction this event was emitted from.
     pub transaction_id: LegacyId,
     /// The spending user or contract address; filterable via `fieldPrefixes`.
     pub sender: AddressOrContract,
-
     /// The hex-encoded token type; filterable via `fieldPrefixes`.
     pub token_type: HexEncoded,
-
     /// The amount as a decimal string.
     pub amount: String,
     #[graphql(skip)]
@@ -630,22 +570,16 @@ where
 {
     /// The ID of this contract event.
     pub id: LegacyId,
-
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
-
     /// The maximum ID of all contract events.
     pub max_id: LegacyId,
-
     /// The protocol version.
     pub protocol_version: u32,
-
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
-
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
-
     /// The ID of the transaction this event was emitted from.
     pub transaction_id: LegacyId,
     #[graphql(skip)]
@@ -671,22 +605,16 @@ where
 {
     /// The ID of this contract event.
     pub id: LegacyId,
-
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
-
     /// The maximum ID of all contract events.
     pub max_id: LegacyId,
-
     /// The protocol version.
     pub protocol_version: u32,
-
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
-
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
-
     /// The ID of the transaction this event was emitted from.
     pub transaction_id: LegacyId,
     #[graphql(skip)]
@@ -716,27 +644,20 @@ where
 {
     /// The ID of this contract event.
     pub id: LegacyId,
-
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
-
     /// The maximum ID of all contract events.
     pub max_id: LegacyId,
-
     /// The protocol version.
     pub protocol_version: u32,
-
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
-
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
-
     /// The ID of the transaction this event was emitted from.
     pub transaction_id: LegacyId,
     /// The hex-encoded contract-defined event name (32 bytes).
     pub name: HexEncoded,
-
     /// The hex-encoded opaque event payload, up to 256 bytes; consumers decode it with their
     /// contract's descriptor.
     pub payload: HexEncoded,

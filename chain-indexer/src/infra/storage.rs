@@ -1119,7 +1119,6 @@ const SPENT_UNSHIELDED_UTXOS_HEAD: &str = indoc! {"
     SET spending_transaction_id = spent.column1
     FROM (
 "};
-
 /// Matches each spent row on `(intent_hash, output_index)`. The unary `+` keeps
 /// `spending_transaction_id` out of index selection: otherwise SQLite drives the update from
 /// `unshielded_spending_idx` and visits every unspent row, over a second per block on a large

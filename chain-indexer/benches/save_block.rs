@@ -55,14 +55,12 @@ const EMPTY: Shape = Shape {
     ledger_events_per_transaction: 0,
     contract_actions_per_transaction: 0,
 };
-
 const FEW: Shape = Shape {
     transactions: 3,
     utxos_per_transaction: 2,
     ledger_events_per_transaction: 4,
     contract_actions_per_transaction: 1,
 };
-
 const MANY: Shape = Shape {
     transactions: 200,
     utxos_per_transaction: 2,

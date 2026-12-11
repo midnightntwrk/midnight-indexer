@@ -63,7 +63,6 @@ where
     pub block_height: u32,
     /// The hex-encoded block hash (use to query block with ledger parameters).
     pub block_hash: HexEncoded,
-
     #[graphql(skip)]
     _s: PhantomData<S>,
 }

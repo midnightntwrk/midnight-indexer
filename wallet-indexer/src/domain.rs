@@ -32,10 +32,8 @@ pub struct Transaction {
     /// The transaction's key plus one, like the wallets' cursors.
     #[sqlx(try_from = "i64")]
     pub id: u64,
-
     #[sqlx(try_from = "i64")]
     pub protocol_version: ProtocolVersion,
-
     pub raw: SerializedTransaction,
 }
 
