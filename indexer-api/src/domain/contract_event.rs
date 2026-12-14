@@ -15,6 +15,7 @@
 //! plus the `contract_address` envelope column. Used by the `contractEvents`
 //! query and subscription resolvers.
 
+use crate::domain::LedgerEventPosition;
 use indexer_common::domain::{
     ByteVec, LedgerEventAttributes, ProtocolVersion, SerializedLedgerEvent,
     id::{
@@ -27,15 +28,12 @@ use sqlx::prelude::FromRow;
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct ContractEventRow {
     pub id: LedgerEventId,
-
     /// Emitting contract address from `ledger_events.contract_address`.
     /// Required for contract events (grouping = 'Contract').
     pub contract_address: ByteVec,
-
     /// The originating transaction id, surfaced to clients for
     /// `Transaction.contractActions[*]` resolution.
     pub transaction_id: TransactionId,
-
     /// The contract_action_id linking the event to the specific `ContractCall`
     /// that emitted it. `None` when attribution is ambiguous (several calls in
     /// one transaction sharing contract address and entry point) and for rows
@@ -44,14 +42,11 @@ pub struct ContractEventRow {
     /// the top-level `contractEvents` query.
     #[sqlx(default)]
     pub contract_action_id: Option<ContractActionId>,
-
     pub raw: SerializedLedgerEvent,
-
     #[sqlx(json)]
     pub attributes: LedgerEventAttributes,
-
-    pub max_id: LedgerEventId,
-
     #[sqlx(try_from = "i64")]
     pub protocol_version: ProtocolVersion,
+    #[sqlx(flatten)]
+    pub position: LedgerEventPosition,
 }

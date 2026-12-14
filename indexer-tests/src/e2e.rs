@@ -1020,6 +1020,7 @@ async fn test_unshielded_transactions_subscription(
     {
         let variables = unshielded_transactions_subscription::Variables {
             address: unshielded_address.clone(),
+            from: None,
         };
         let unshielded_utxos_updates = graphql_ws_client::subscribe::<
             UnshieldedTransactionsSubscription,
@@ -1036,12 +1037,44 @@ async fn test_unshielded_transactions_subscription(
         .await
         .context("collect unshielded UTXO events")?;
 
-        assert!(unshielded_utxos_updates.iter().any(move |update| {
+        assert!(unshielded_utxos_updates.iter().any(|update| {
             update
                 .created_utxos
                 .iter()
                 .any(|u| u.owner == unshielded_address)
         }));
+
+        // Resuming from a transaction's position starts at that transaction.
+        let transaction = &unshielded_utxos_updates
+            .last()
+            .context("an unshielded transaction")?
+            .transaction;
+        let from = position(&[
+            transaction.block.height as u32,
+            transaction.transaction_index as u32,
+        ]);
+        let variables = unshielded_transactions_subscription::Variables {
+            address: unshielded_address,
+            from: Some(from),
+        };
+        let resumed = graphql_ws_client::subscribe::<UnshieldedTransactionsSubscription>(
+            ws_api_url, variables,
+        )
+        .await
+        .context("subscribe to unshielded UTXOs from a position")?
+        .map_ok(|data| data.unshielded_transactions)
+        .try_filter_map(|event| match event {
+            UnshieldedTransactions::UnshieldedTransaction(t) => ok(Some(t)),
+            _ => ok(None),
+        })
+        .take(1)
+        .try_collect::<Vec<_>>()
+        .await
+        .context("collect unshielded UTXO events from a position")?;
+        assert_eq!(
+            resumed.first().map(|update| &update.transaction.hash),
+            Some(&transaction.hash)
+        );
     }
 
     // An address without any transactions only ever receives progress events. These carry the
@@ -1054,6 +1087,7 @@ async fn test_unshielded_transactions_subscription(
     ));
     let variables = unshielded_transactions_subscription::Variables {
         address: unused_address,
+        from: None,
     };
     let events =
         graphql_ws_client::subscribe::<UnshieldedTransactionsSubscription>(ws_api_url, variables)
@@ -1067,7 +1101,7 @@ async fn test_unshielded_transactions_subscription(
 
     match events.first() {
         Some(UnshieldedTransactions::UnshieldedTransactionsProgress(progress)) => {
-            assert_eq!(progress.highest_transaction_id, 0);
+            assert_eq!(progress.last, None);
             assert!(progress.protocol_version > 0);
         }
         event => panic!("expected an UnshieldedTransactionsProgress event, got: {event:?}"),
@@ -1086,7 +1120,10 @@ async fn test_zswap_ledger_events_subscription(
         .map(|event| event.to_json_value())
         .collect::<Vec<_>>();
 
-    let variables = zswap_ledger_events_subscription::Variables { id: None };
+    let variables = zswap_ledger_events_subscription::Variables {
+        id: None,
+        from: None,
+    };
     let zswap_ledger_events =
         graphql_ws_client::subscribe::<ZswapLedgerEventsSubscription>(ws_api_url, variables)
             .await
@@ -1098,6 +1135,33 @@ async fn test_zswap_ledger_events_subscription(
             .context("collect zswap ledger events from subscription")?;
 
     assert_eq!(zswap_ledger_events, expected_zswap_ledger_events);
+
+    // Resuming from an event's position starts at that event.
+    let resume_at = expected_zswap_ledger_events.len() / 2;
+    let event = &indexer_data.zswap_ledger_events[resume_at];
+    let from = position(&[
+        event.block_height as u32,
+        event.transaction_index as u32,
+        event.event_index as u32,
+    ]);
+    let variables = zswap_ledger_events_subscription::Variables {
+        id: None,
+        from: Some(from),
+    };
+    let zswap_ledger_events =
+        graphql_ws_client::subscribe::<ZswapLedgerEventsSubscription>(ws_api_url, variables)
+            .await
+            .context("subscribe to zswap ledger events from a position")?
+            .take(expected_zswap_ledger_events.len() - resume_at)
+            .map_ok(|data| data.zswap_ledger_events.to_json_value())
+            .try_collect::<Vec<_>>()
+            .await
+            .context("collect zswap ledger events from a position")?;
+
+    assert_eq!(
+        zswap_ledger_events,
+        expected_zswap_ledger_events[resume_at..]
+    );
 
     Ok(())
 }
@@ -1112,23 +1176,57 @@ async fn test_dust_ledger_events_subscription(
         .map(|event| event.to_json_value())
         .collect::<Vec<_>>();
 
-    let variables = dust_ledger_events_subscription::Variables { id: None };
+    let dust_ledger_events = collect_dust_ledger_events(ws_api_url, None).await?;
+    assert_eq!(dust_ledger_events, expected_dust_ledger_events);
+
+    // Resuming from an event's position starts at that event.
+    let resume_at = expected_dust_ledger_events.len() / 2;
+    let event = &indexer_data.dust_ledger_events[resume_at];
+    let from = position(&[
+        event.block_height as u32,
+        event.transaction_index as u32,
+        event.event_index as u32,
+    ]);
+    let dust_ledger_events = collect_dust_ledger_events(ws_api_url, Some(from)).await?;
+    assert_eq!(dust_ledger_events, expected_dust_ledger_events[resume_at..]);
+
+    Ok(())
+}
+
+/// Collect the dust ledger events streamed from `from`, until none arrives for three seconds.
+async fn collect_dust_ledger_events(
+    ws_api_url: &str,
+    from: Option<String>,
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    let variables = dust_ledger_events_subscription::Variables { id: None, from };
     let dust_ledger_events =
         graphql_ws_client::subscribe::<DustLedgerEventsSubscription>(ws_api_url, variables)
             .await
             .context("subscribe to dust ledger events")?
             .map_ok(|data| data.dust_ledger_events.to_json_value());
-    let dust_ledger_events =
-        tokio_stream::StreamExt::timeout(dust_ledger_events, Duration::from_secs(3))
-            .take_while(|timeout_result| ready(timeout_result.is_ok()))
-            .filter_map(|timeout_result| ready(timeout_result.map(Some).unwrap_or(None)))
-            .try_collect::<Vec<_>>()
-            .await
-            .context("collect dust ledger events from subscription")?;
+    tokio_stream::StreamExt::timeout(dust_ledger_events, Duration::from_secs(3))
+        .take_while(|timeout_result| ready(timeout_result.is_ok()))
+        .filter_map(|timeout_result| ready(timeout_result.map(Some).unwrap_or(None)))
+        .try_collect::<Vec<_>>()
+        .await
+        .context("collect dust ledger events from subscription")
+}
 
-    assert_eq!(dust_ledger_events, expected_dust_ledger_events);
-
-    Ok(())
+/// Encode a position as `docs/api/v4/positions.md` specifies: the format version `1`, then each
+/// component as exactly 7 base32hex digits, most significant first.
+fn position(components: &[u32]) -> String {
+    const DIGITS: &[u8; 32] = b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
+    components
+        .iter()
+        .flat_map(|component| {
+            (0..7)
+                .rev()
+                .map(move |digit| (component >> (5 * digit)) & 31)
+        })
+        .fold("1".to_owned(), |mut encoded, digit| {
+            encoded.push(DIGITS[digit as usize] as char);
+            encoded
+        })
 }
 
 /// Test the dustGenerations subscription with a fresh dust address. Uses
@@ -1431,6 +1529,8 @@ mod graphql {
     // A client sends the viewing key as a plain string; the API type deliberately cannot be
     // serialized.
     type ViewingKey = String;
+    type LedgerEventPosition = String;
+    type TransactionPosition = String;
 
     #[derive(GraphQLQuery)]
     #[graphql(
@@ -1599,4 +1699,16 @@ mod graphql {
         response_derives = "Debug, Clone, Serialize"
     )]
     pub struct TermsAndConditionsHistoryQuery;
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::e2e::position;
+
+    #[test]
+    fn position_encodes_as_documented() {
+        assert_eq!(position(&[3_700_000]), "1003GT90");
+        assert_eq!(position(&[3_700_000, 5, 2]), "1003GT9000000050000002");
+        assert_eq!(position(&[u32::MAX]), "13VVVVVV");
+    }
 }

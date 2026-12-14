@@ -822,8 +822,9 @@ async fn index_block(
         .map(|utxo| utxo.owner)
         .collect::<HashSet<_>>();
     let bridge_events = block
-        .bridge_events()
-        .map(|(id, event)| (id, event.clone()))
+        .bridge_events
+        .iter()
+        .map(|(index, event)| (block.event_start.at(*index), *index, event.clone()))
         .collect::<Vec<_>>();
     let stats = metrics.map(|_| {
         BlockStats::new(
@@ -872,11 +873,12 @@ async fn index_block(
     }
 
     // Publish BridgeEventIndexed for each c2m-bridge event.
-    for (id, event) in bridge_events {
+    for (id, event_index, event) in bridge_events {
         publisher
             .publish(&BridgeEventIndexed {
                 id,
                 block_height: height,
+                event_index,
                 event,
             })
             .await

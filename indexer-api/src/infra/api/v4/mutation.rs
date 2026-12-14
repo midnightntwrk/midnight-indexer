@@ -12,10 +12,10 @@
 // limitations under the License.
 
 use crate::{
-    domain::storage::wallet::WalletStorage,
+    domain::{WalletFrom, storage::wallet::WalletStorage},
     infra::api::{
-        ApiResult, ContextExt, OptionExt, ResultExt,
-        v4::{session_id::SessionId, viewing_key::ViewingKey},
+        ApiError, ApiResult, ContextExt, OptionExt, ResultExt,
+        v4::{position::TransactionPosition, session_id::SessionId, viewing_key::ViewingKey},
     },
 };
 use async_graphql::{Context, InputObject, Object, scalar};
@@ -45,23 +45,29 @@ impl<S: WalletStorage> Mutation<S> {
         #[graphql(secret)] viewing_key: ViewingKey,
         options: Option<ConnectOptions>,
     ) -> ApiResult<SessionId> {
+        let from = match options.map(|o| (o.from, o.start_index)) {
+            Some((Some(_), Some(_))) => {
+                return Err(ApiError::client_message(
+                    "`from` and `startIndex` are exclusive",
+                ));
+            }
+            Some((Some(from), None)) => Some(WalletFrom::Position(from.into())),
+            Some((None, Some(start_index))) => Some(WalletFrom::StartIndex(ZswapIndex::from(
+                u64::try_from(start_index)
+                    .ok()
+                    .some_or_client_error(|| "startIndex must not be negative")?,
+            ))),
+            Some((None, None)) | None => None,
+        };
+
         let viewing_key = viewing_key
             .try_into_domain(cx.get_network_id())
             .map_err_into_client_error(|| "invalid viewing key")?;
 
-        let start_index = options
-            .and_then(|o| o.start_index)
-            .map(|i| {
-                u64::try_from(i)
-                    .map(ZswapIndex::from)
-                    .map_err_into_client_error(|| "startIndex must not be negative")
-            })
-            .transpose()?;
-
         let storage = cx.get_wallet_storage::<S>();
 
         let session_id = storage
-            .connect_wallet(&viewing_key, start_index)
+            .connect_wallet(&viewing_key, from)
             .await
             .map_err_into_server_error(|| "connect wallet")?;
 
@@ -112,7 +118,12 @@ pub struct ConnectOptions {
     /// Zswap index to start searching for relevant transactions from (inclusive): the search
     /// starts at the transaction holding that commitment, or at the next transaction indexed if
     /// that commitment is not indexed yet.
+    #[graphql(deprecation = "Use `from`.")]
     start_index: Option<i64>,
+    /// The position to start searching for relevant transactions from, inclusive: the first
+    /// transaction at or after it. A position beyond the tip starts at the next transaction
+    /// indexed, which may come before the position: transactions before it are searched too.
+    from: Option<TransactionPosition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

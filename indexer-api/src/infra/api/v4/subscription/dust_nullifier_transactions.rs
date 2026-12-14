@@ -11,13 +11,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// The deprecated ids (`LegacyId`) and `fromBlock`, served by the deprecated block-based storage
+// functions, are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
-    domain::storage::Storage,
+    domain::{self, NullifierFrom, storage::Storage},
     infra::api::{
-        ApiResult, ContextExt, OptionExt, ResultExt,
+        ApiError, ApiResult, ContextExt, OptionExt, ResultExt,
         v4::{
             HexEncodable, HexEncoded, directives::beta, get_transaction_by_id, legacy_id::Legacy,
-            transaction::Transaction,
+            position::TransactionPosition, transaction::Transaction,
         },
     },
 };
@@ -56,15 +60,38 @@ where
     #[graphql(directive = beta::apply())]
     pub commitment_le_bytes: HexEncoded,
     /// The transaction ID, which follows the chain's transaction order.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,
     /// The block height containing this transaction.
     pub block_height: u32,
+    /// The index of the transaction in its block, in execution order.
+    pub transaction_index: u32,
     /// The hex-encoded block hash (use to query block with ledger parameters).
     pub block_hash: HexEncoded,
     #[graphql(skip)]
     _s: PhantomData<S>,
+}
+
+impl<S> From<crate::domain::DustNullifierTransaction> for DustNullifierTransaction<S>
+where
+    S: Storage,
+{
+    fn from(entry: crate::domain::DustNullifierTransaction) -> Self {
+        Self {
+            nullifier_le_bytes: entry.nullifier_le_bytes.hex_encode(),
+            commitment_le_bytes: entry.commitment_le_bytes.hex_encode(),
+            transaction_id: Legacy(entry.transaction_id),
+            transaction_hash: entry.transaction_hash.hex_encode(),
+            block_height: entry.block_height,
+            transaction_index: entry.transaction_index,
+            block_hash: entry.block_hash.hex_encode(),
+            _s: PhantomData,
+        }
+    }
 }
 
 #[ComplexObject]
@@ -89,13 +116,24 @@ where
     /// starts with one of the provided prefixes. Returns transaction and block references for
     /// the wallet to fetch full data. If `toBlock` is specified, the subscription finishes
     /// after reaching that block.
+    /// An item is one nullifier match, and a transaction can have several: to resume, pass `from`
+    /// the last item's transaction position itself and drop the matches already received.
+    /// With `from`, at most 1024 prefixes are allowed.
     async fn dust_nullifier_transactions<'a>(
         &self,
         cx: &'a Context<'a>,
         nullifier_le_bytes_prefixes: Vec<HexEncoded>,
-        from_block: Option<u64>,
+        #[graphql(deprecation = "Use `from`.")] from_block: Option<u64>,
         to_block: Option<u64>,
-    ) -> impl Stream<Item = ApiResult<DustNullifierTransaction<S>>> {
+        from: Option<TransactionPosition>,
+    ) -> Result<impl Stream<Item = ApiResult<DustNullifierTransaction<S>>> + use<'a, S, B>, ApiError>
+    {
+        if from.is_some() && from_block.is_some() {
+            return Err(ApiError::client_message(
+                "`from` and `fromBlock` are exclusive",
+            ));
+        }
+
         let storage = cx.get_storage::<S>();
         let subscriber = cx.get_subscriber::<B>();
         let batch_size = cx
@@ -107,7 +145,7 @@ where
 
         let block_indexed_stream = subscriber.subscribe::<BlockIndexed>().await;
 
-        try_stream! {
+        let stream = try_stream! {
             let _quota_guard = quotas
                 .try_acquire(per_connection_counter, None)
                 .map_err_into_client_error(|| "subscription limit exceeded")?;
@@ -127,6 +165,63 @@ where
                 .all(|b| !b.is_empty())
                 .then_some(())
                 .some_or_client_error(|| "nullifierLeBytesPrefixes elements must not be empty")?;
+
+            if let Some(from) = from {
+                let to = to_block.unwrap_or(u64::MAX);
+                validate_from(from, to)?;
+                validate_from_prefix_count(prefix_bytes.len())?;
+                // Advanced past each match streamed and, after each read, past the transactions
+                // read, so the live tail neither repeats nor skips a match nor reads a transaction
+                // twice. While the position is beyond the tip, it is resolved again with each
+                // block.
+                let mut from = NullifierFrom::Position(from.into());
+
+                debug!(from:?; "streaming dust nullifier transactions from a position");
+                let mut block_indexed_stream = pin!(block_indexed_stream);
+                loop {
+                    // Read before the matches, so a block indexed meanwhile is read next round,
+                    // and the stream only ends once the matches through `toBlock` were read.
+                    let tip = storage
+                        .get_tip()
+                        .await
+                        .map_err_into_server_error(|| "get tip")?;
+                    let last_round = tip
+                        .zip(to_block)
+                        .is_some_and(|(tip, to_block)| tip.height as u64 >= to_block);
+
+                    let entries = storage
+                        .get_dust_nullifier_transactions_from(&prefix_bytes, from, to, batch_size)
+                        .await;
+                    let mut entries = pin!(entries);
+                    while let Some(entry) = entries
+                        .try_next()
+                        .await
+                        .map_err_into_server_error(|| "get next dust nullifier transaction")?
+                    {
+                        from = NullifierFrom::After {
+                            transaction_id: entry.transaction_id,
+                            nullifier_id: entry.nullifier_id,
+                        };
+                        yield DustNullifierTransaction::from(entry);
+                    }
+                    if last_round {
+                        return;
+                    }
+                    if let Some(tip) = tip {
+                        from = from.past(tip);
+                    }
+
+                    if block_indexed_stream
+                        .try_next()
+                        .await
+                        .map_err_into_server_error(|| "get next BlockIndexed event")?
+                        .is_none()
+                    {
+                        warn!("stream of BlockIndexed events completed unexpectedly");
+                        return;
+                    }
+                }
+            }
 
             let from = from_block.unwrap_or(0);
             let to = to_block.unwrap_or(u64::MAX);
@@ -150,6 +245,7 @@ where
                     transaction_id: Legacy(entry.transaction_id),
                     transaction_hash: entry.transaction_hash.hex_encode(),
                     block_height: entry.block_height,
+                    transaction_index: entry.transaction_index,
                     block_hash: entry.block_hash.hex_encode(),
                     _s: PhantomData,
                 };
@@ -191,6 +287,7 @@ where
                         transaction_id: Legacy(entry.transaction_id),
                         transaction_hash: entry.transaction_hash.hex_encode(),
                         block_height: entry.block_height,
+                        transaction_index: entry.transaction_index,
                         block_hash: entry.block_hash.hex_encode(),
                         _s: PhantomData,
                     };
@@ -211,7 +308,9 @@ where
             }
 
             warn!("stream of BlockIndexed events completed unexpectedly");
-        }
+        };
+
+        Ok(stream)
     }
 }
 
@@ -224,9 +323,33 @@ fn validate_block_range(from: u64, to: u64) -> ApiResult<()> {
         .some_or_client_error(|| "fromBlock must not exceed toBlock")
 }
 
+/// Reject a `from` position in a block beyond `toBlock` with a client error, as
+/// [validate_block_range] does `fromBlock > toBlock`.
+fn validate_from(from: TransactionPosition, to: u64) -> ApiResult<()> {
+    let (height, _) = domain::TransactionPosition::from(from).components();
+    (u64::from(height) <= to)
+        .then_some(())
+        .some_or_client_error(|| "`from` must not be beyond `toBlock`")
+}
+
+/// The most prefixes a subscription `from` a position takes. Each live-tail round reduces them and
+/// matches nullifiers against all of them; a wallet sends one per unspent DUST nullifier.
+const MAX_FROM_PREFIXES: usize = 1024;
+
+/// Reject more than [MAX_FROM_PREFIXES] prefixes on the `from` path with a client error. The
+/// deprecated `fromBlock` path keeps taking any number.
+fn validate_from_prefix_count(count: usize) -> ApiResult<()> {
+    (count <= MAX_FROM_PREFIXES)
+        .then_some(())
+        .some_or_client_error(|| "with `from`, at most 1024 nullifier prefixes are allowed")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::validate_block_range;
+    use super::{
+        MAX_FROM_PREFIXES, validate_block_range, validate_from, validate_from_prefix_count,
+    };
+    use crate::infra::api::v4::position::TransactionPosition;
 
     #[test]
     fn test_validate_block_range_accepts_valid_ranges() {
@@ -240,5 +363,25 @@ mod tests {
         assert!(validate_block_range(1, 0).is_err());
         assert!(validate_block_range(10, 5).is_err());
         assert!(validate_block_range(u64::MAX, 0).is_err());
+    }
+
+    #[test]
+    fn validate_from_rejects_a_position_beyond_to_block() {
+        let transaction = |height| TransactionPosition::Transaction {
+            height,
+            transaction_index: 3,
+        };
+        assert!(validate_from(TransactionPosition::Block { height: 5 }, 5).is_ok());
+        assert!(validate_from(transaction(5), 5).is_ok());
+        assert!(validate_from(transaction(5), u64::MAX).is_ok());
+        assert!(validate_from(TransactionPosition::Block { height: 6 }, 5).is_err());
+        assert!(validate_from(transaction(6), 5).is_err());
+    }
+
+    #[test]
+    fn validate_from_prefix_count_rejects_more_than_the_maximum() {
+        assert!(validate_from_prefix_count(1).is_ok());
+        assert!(validate_from_prefix_count(MAX_FROM_PREFIXES).is_ok());
+        assert!(validate_from_prefix_count(MAX_FROM_PREFIXES + 1).is_err());
     }
 }

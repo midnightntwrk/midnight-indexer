@@ -38,6 +38,8 @@ pub struct BridgeEvent {
     pub recipient: Option<BridgeRecipient>,
     pub midnight_tx_hash: MidnightTxHash,
     pub count: Option<u32>,
+    /// The index of the event in its block's `System.Events`.
+    pub event_index: u32,
 }
 
 /// The bridge-claim payload of a regular `ClaimRewardsTransaction` with `ClaimKind::CardanoBridge`,

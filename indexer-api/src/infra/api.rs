@@ -689,6 +689,11 @@ pub enum ApiError {
 }
 
 impl ApiError {
+    /// A client error without an underlying error, such as for arguments that conflict.
+    fn client_message(message: impl ToString) -> Self {
+        Self::Client(InnerApiError(message.to_string(), None))
+    }
+
     fn client(message: impl ToString, error: impl StdError + Send + Sync + 'static) -> Self {
         Self::Client(InnerApiError(message.to_string(), Some(Arc::new(error))))
     }

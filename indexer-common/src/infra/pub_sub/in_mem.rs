@@ -163,6 +163,7 @@ mod tests {
                     let event = BridgeEventIndexed {
                         id: BridgeEventId::nth(7),
                         block_height: 42,
+                        event_index: 3,
                         event: BridgeEvent::ReserveTransfer {
                             mc_tx_hash: [1u8; 32].into(),
                             amount: 1_000_000,

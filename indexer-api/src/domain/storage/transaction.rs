@@ -11,7 +11,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::domain::{RegularTransaction, Transaction, storage::NoopStorage};
+use crate::domain::{
+    Last, RegularTransaction, Transaction, TransactionFrom, TransactionPosition,
+    storage::NoopStorage,
+};
 use futures::{Stream, stream};
 use indexer_common::domain::{
     SerializedTransactionIdentifier, TransactionHash, UnshieldedAddress, ZswapIndex,
@@ -64,19 +67,21 @@ where
     ) -> impl Stream<Item = Result<RegularTransaction, sqlx::Error>> + Send;
 
     /// Get a stream of transactions which create or spend unshielded UTXOs for the given address,
-    /// ordered by transaction ID.
+    /// from the given start on, in chain order. Empty if no transaction is at or after a start
+    /// position yet.
     fn get_transactions_by_unshielded_address(
         &self,
         address: UnshieldedAddress,
-        from_transaction_id: TransactionId,
+        from: TransactionFrom,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<Transaction, sqlx::Error>> + Send;
 
-    /// Get the highest transaction ID for the given unshielded address.
-    async fn get_highest_transaction_id_for_unshielded_address(
+    /// Get the last transaction which creates or spends unshielded UTXOs for the given address:
+    /// its position, and its identifier as the deprecated highest transaction ID.
+    async fn get_last_transaction_for_unshielded_address(
         &self,
         address: UnshieldedAddress,
-    ) -> Result<Option<TransactionId>, sqlx::Error>;
+    ) -> Result<Option<Last<TransactionPosition>>, sqlx::Error>;
 
     /// Get a tuple of end indices, for the wallet identified by the given wallet ID:
     /// - the highest zswap state end index for all transactions,
@@ -132,16 +137,16 @@ impl TransactionStorage for NoopStorage {
     fn get_transactions_by_unshielded_address(
         &self,
         address: UnshieldedAddress,
-        from_transaction_id: TransactionId,
+        from: TransactionFrom,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<Transaction, sqlx::Error>> + Send {
         stream::empty()
     }
 
-    async fn get_highest_transaction_id_for_unshielded_address(
+    async fn get_last_transaction_for_unshielded_address(
         &self,
         address: UnshieldedAddress,
-    ) -> Result<Option<TransactionId>, sqlx::Error> {
+    ) -> Result<Option<Last<TransactionPosition>>, sqlx::Error> {
         unimplemented!()
     }
 

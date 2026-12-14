@@ -11,13 +11,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// The deprecated ids (`LegacyId`) and `fromBlock`, served by the deprecated block-based storage
+// functions, are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
-    domain::storage::Storage,
+    domain::{self, NullifierFrom, storage::Storage},
     infra::api::{
-        ApiResult, ContextExt, OptionExt, ResultExt,
+        ApiError, ApiResult, ContextExt, OptionExt, ResultExt,
         v4::{
             HexEncodable, HexEncoded, directives::beta, get_transaction_by_id, legacy_id::Legacy,
-            transaction::Transaction,
+            position::TransactionPosition, transaction::Transaction,
         },
     },
 };
@@ -50,6 +54,9 @@ where
     S: Storage,
 {
     /// The transaction ID, which follows the chain's transaction order.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,
@@ -57,6 +64,8 @@ where
     pub block_hash: HexEncoded,
     /// The block height containing this transaction.
     pub block_height: u32,
+    /// The index of the transaction in its block, in execution order.
+    pub transaction_index: u32,
     /// The hex-encoded matched nullifier.
     pub nullifier: HexEncoded,
     #[graphql(skip)]
@@ -73,6 +82,7 @@ where
             transaction_hash: t.transaction_hash.hex_encode(),
             block_hash: t.block_hash.hex_encode(),
             block_height: t.block_height,
+            transaction_index: t.transaction_index,
             nullifier: t.nullifier.hex_encode(),
             _s: PhantomData,
         }
@@ -100,13 +110,25 @@ where
     /// Subscribe to transactions containing shielded (zswap) nullifiers matching the provided
     /// prefixes. Returns transaction and block references for wallet to fetch full data.
     /// If `toBlock` is specified, the subscription finishes after reaching that block.
+    /// An item is one nullifier match, and a transaction can have several: to resume, pass `from`
+    /// the last item's transaction position itself and drop the matches already received.
     async fn shielded_nullifier_transactions<'a>(
         &self,
         cx: &'a Context<'a>,
         nullifier_prefixes: Vec<HexEncoded>,
-        from_block: Option<u64>,
+        #[graphql(deprecation = "Use `from`.")] from_block: Option<u64>,
         to_block: Option<u64>,
-    ) -> impl Stream<Item = ApiResult<ShieldedNullifierTransaction<S>>> {
+        from: Option<TransactionPosition>,
+    ) -> Result<
+        impl Stream<Item = ApiResult<ShieldedNullifierTransaction<S>>> + use<'a, S, B>,
+        ApiError,
+    > {
+        if from.is_some() && from_block.is_some() {
+            return Err(ApiError::client_message(
+                "`from` and `fromBlock` are exclusive",
+            ));
+        }
+
         let storage = cx.get_storage::<S>();
         let subscriber = cx.get_subscriber::<B>();
         let batch_size = cx
@@ -118,7 +140,7 @@ where
 
         let block_indexed_stream = subscriber.subscribe::<BlockIndexed>().await;
 
-        try_stream! {
+        let stream = try_stream! {
             let _quota_guard = quotas
                 .try_acquire(per_connection_counter, None)
                 .map_err_into_client_error(|| "subscription limit exceeded")?;
@@ -142,6 +164,62 @@ where
                 .all(|b| !b.is_empty())
                 .then_some(())
                 .some_or_client_error(|| "nullifierPrefixes elements must not be empty")?;
+
+            if let Some(from) = from {
+                let to = to_block.unwrap_or(u64::MAX);
+                validate_from(from, to)?;
+                // Advanced past each match streamed and, after each read, past the transactions
+                // read, so the live tail neither repeats nor skips a match nor reads a transaction
+                // twice. While the position is beyond the tip, it is resolved again with each
+                // block.
+                let mut from = NullifierFrom::Position(from.into());
+
+                debug!(from:?; "streaming shielded nullifier transactions from a position");
+                let mut block_indexed_stream = pin!(block_indexed_stream);
+                loop {
+                    // Read before the matches, so a block indexed meanwhile is read next round,
+                    // and the stream only ends once the matches through `toBlock` were read.
+                    let tip = storage
+                        .get_tip()
+                        .await
+                        .map_err_into_server_error(|| "get tip")?;
+                    let last_round = tip
+                        .zip(to_block)
+                        .is_some_and(|(tip, to_block)| tip.height as u64 >= to_block);
+
+                    let entries = storage
+                        .get_shielded_nullifier_transactions_from(&prefix_bytes, from, to, batch_size)
+                        .await;
+                    let mut entries = pin!(entries);
+                    while let Some(entry) = entries
+                        .try_next()
+                        .await
+                        .map_err_into_server_error(|| "get next shielded nullifier transaction")?
+                    {
+                        from = NullifierFrom::After {
+                            transaction_id: entry.transaction_id,
+                            nullifier_id: entry.nullifier_id,
+                        };
+                        yield entry.into();
+                    }
+                    if last_round {
+                        return;
+                    }
+                    if let Some(tip) = tip {
+                        from = from.past(tip);
+                    }
+
+                    if block_indexed_stream
+                        .try_next()
+                        .await
+                        .map_err_into_server_error(|| "get next BlockIndexed event")?
+                        .is_none()
+                    {
+                        warn!("stream of BlockIndexed events completed unexpectedly");
+                        return;
+                    }
+                }
+            }
 
             let from = from_block.unwrap_or(0);
             let to = to_block.unwrap_or(u64::MAX);
@@ -210,7 +288,9 @@ where
             }
 
             warn!("stream of BlockIndexed events completed unexpectedly");
-        }
+        };
+
+        Ok(stream)
     }
 }
 
@@ -223,9 +303,19 @@ fn validate_block_range(from: u64, to: u64) -> ApiResult<()> {
         .some_or_client_error(|| "fromBlock must not exceed toBlock")
 }
 
+/// Reject a `from` position in a block beyond `toBlock` with a client error, as
+/// [validate_block_range] does `fromBlock > toBlock`.
+fn validate_from(from: TransactionPosition, to: u64) -> ApiResult<()> {
+    let (height, _) = domain::TransactionPosition::from(from).components();
+    (u64::from(height) <= to)
+        .then_some(())
+        .some_or_client_error(|| "`from` must not be beyond `toBlock`")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::validate_block_range;
+    use super::{validate_block_range, validate_from};
+    use crate::infra::api::v4::position::TransactionPosition;
 
     #[test]
     fn test_validate_block_range_accepts_valid_ranges() {
@@ -239,5 +329,18 @@ mod tests {
         assert!(validate_block_range(1, 0).is_err());
         assert!(validate_block_range(10, 5).is_err());
         assert!(validate_block_range(u64::MAX, 0).is_err());
+    }
+
+    #[test]
+    fn validate_from_rejects_a_position_beyond_to_block() {
+        let transaction = |height| TransactionPosition::Transaction {
+            height,
+            transaction_index: 3,
+        };
+        assert!(validate_from(TransactionPosition::Block { height: 5 }, 5).is_ok());
+        assert!(validate_from(transaction(5), 5).is_ok());
+        assert!(validate_from(transaction(5), u64::MAX).is_ok());
+        assert!(validate_from(TransactionPosition::Block { height: 6 }, 5).is_err());
+        assert!(validate_from(transaction(6), 5).is_err());
     }
 }

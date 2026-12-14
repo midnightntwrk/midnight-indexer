@@ -173,20 +173,32 @@ impl<S: Storage> ContractEventsByContractActionIdLoader<S> {
 }
 
 impl<S: Storage> Loader<ContractActionId> for ContractEventsByContractActionIdLoader<S> {
-    type Value = Vec<domain::ContractEventRow>;
+    type Value = Vec<(
+        domain::ContractEventRow,
+        domain::Last<domain::LedgerEventPosition>,
+    )>;
     type Error = Arc<sqlx::Error>;
 
     async fn load(
         &self,
         keys: &[ContractActionId],
-    ) -> Result<HashMap<ContractActionId, Vec<domain::ContractEventRow>>, Arc<sqlx::Error>> {
-        let events = self
+    ) -> Result<HashMap<ContractActionId, Self::Value>, Arc<sqlx::Error>> {
+        let (rows, last) = self
             .get_contract_events_by_contract_action_ids(keys)
             .await
-            .map_err(Arc::new)?
-            .into_iter()
-            .into_group_map();
+            .map_err(Arc::new)?;
+        if rows.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let last = last.ok_or_else(|| {
+            Arc::new(sqlx::Error::Protocol(
+                "contract events without the last one".to_owned(),
+            ))
+        })?;
 
-        Ok(events)
+        Ok(rows
+            .into_iter()
+            .map(|(key, row)| (key, (row, last)))
+            .into_group_map())
     }
 }

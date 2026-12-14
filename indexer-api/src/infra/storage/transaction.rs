@@ -13,8 +13,8 @@
 
 use crate::{
     domain::{
-        RegularTransaction, SystemTransaction, Transaction, bridge::BridgeClaim,
-        storage::transaction::TransactionStorage,
+        Last, RegularTransaction, SystemTransaction, Transaction, TransactionFrom,
+        TransactionPosition, bridge::BridgeClaim, storage::transaction::TransactionStorage,
     },
     infra::storage::Storage,
 };
@@ -30,8 +30,7 @@ use indexer_common::{
     stream::flatten_chunks,
 };
 use indoc::indoc;
-use sqlx::Sqlite;
-use sqlx::{FromRow, QueryBuilder, Row, types::Uuid};
+use sqlx::{FromRow, QueryBuilder, Row, Sqlite, types::Uuid};
 use std::{collections::HashMap, num::NonZeroU32};
 
 type Db = sqlx::Sqlite;
@@ -120,6 +119,7 @@ impl TransactionStorage for Storage {
                     transactions.protocol_version,
                     transactions.raw,
                     blocks.hash AS block_hash,
+                    transactions.transaction_index,
                     regular_transactions.transaction_result,
                     regular_transactions.zswap_merkle_tree_root,
                     regular_transactions.zswap_start_index,
@@ -142,6 +142,7 @@ impl TransactionStorage for Storage {
                     transactions.protocol_version,
                     transactions.raw,
                     blocks.hash AS block_hash,
+                    transactions.transaction_index,
                     NULL AS transaction_result,
                     NULL AS zswap_merkle_tree_root,
                     NULL AS zswap_start_index,
@@ -204,6 +205,7 @@ impl TransactionStorage for Storage {
                 transactions.protocol_version,
                 transactions.raw,
                 blocks.hash AS block_hash,
+                transactions.transaction_index,
                 regular_transactions.transaction_result,
                 regular_transactions.zswap_merkle_tree_root,
                 regular_transactions.zswap_start_index,
@@ -228,6 +230,7 @@ impl TransactionStorage for Storage {
                 transactions.protocol_version,
                 transactions.raw,
                 blocks.hash AS block_hash,
+                transactions.transaction_index,
                 NULL AS transaction_result,
                 NULL AS zswap_merkle_tree_root,
                 NULL AS zswap_start_index,
@@ -278,6 +281,7 @@ impl TransactionStorage for Storage {
                 transactions.protocol_version,
                 transactions.raw,
                 blocks.hash AS block_hash,
+                transactions.transaction_index,
                 regular_transactions.transaction_result,
                 regular_transactions.zswap_merkle_tree_root,
                 regular_transactions.zswap_start_index,
@@ -348,17 +352,18 @@ impl TransactionStorage for Storage {
     fn get_transactions_by_unshielded_address(
         &self,
         address: UnshieldedAddress,
-        mut transaction_id: TransactionId,
+        from: TransactionFrom,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<Transaction, sqlx::Error>> + Send {
         let chunks = try_stream! {
+            let mut from = from;
             loop {
                 let transactions = self
-                    .get_transactions_by_unshielded_address(address, transaction_id, batch_size)
+                    .get_transactions_by_unshielded_address(address, from, batch_size)
                     .await?;
 
                 match transactions.last() {
-                    Some(transaction) => transaction_id = transaction.id().after(),
+                    Some(transaction) => from = TransactionFrom::Id(transaction.id().after()),
                     None => break,
                 };
 
@@ -370,34 +375,46 @@ impl TransactionStorage for Storage {
     }
 
     #[trace(properties = { "address": "{address}" })]
-    async fn get_highest_transaction_id_for_unshielded_address(
+    async fn get_last_transaction_for_unshielded_address(
         &self,
         address: UnshieldedAddress,
-    ) -> Result<Option<TransactionId>, sqlx::Error> {
-        // Highest transaction id across both link columns for the owner. Each
-        // inner MAX is a top-1 reverse probe of unshielded_utxos(owner, <link>);
-        // aggregate MAX ignores NULLs (unspent rows, absent owner), so no
-        // IS NOT NULL guards are needed.
+    ) -> Result<Option<Last<TransactionPosition>>, sqlx::Error> {
+        // Highest transaction identifier across both link columns for the owner. Each inner MAX is a
+        // top-1 reverse probe of unshielded_utxos(owner, <link>); aggregate MAX ignores NULLs
+        // (unspent rows, absent owner), so no IS NOT NULL guards are needed.
         let query = indoc! {"
-            SELECT MAX(tx_id) FROM (
-                SELECT MAX(creating_transaction_id) AS tx_id
-                FROM unshielded_utxos
-                WHERE owner = $1
+            SELECT
+                -- A block's key is its height.
+                block_id AS block_height,
+                transaction_index,
+                id AS max_id
+            FROM transactions
+            WHERE id = (
+                SELECT MAX(tx_id) FROM (
+                    SELECT MAX(creating_transaction_id) AS tx_id
+                    FROM unshielded_utxos
+                    WHERE owner = $1
 
-                UNION ALL
+                    UNION ALL
 
-                SELECT MAX(spending_transaction_id)
-                FROM unshielded_utxos
-                WHERE owner = $1
-            ) AS t
+                    SELECT MAX(spending_transaction_id)
+                    FROM unshielded_utxos
+                    WHERE owner = $1
+                ) AS t
+            )
         "};
 
-        let (id,) = sqlx::query_as::<_, (Option<TransactionId>,)>(query)
+        sqlx::query(query)
             .bind(address.as_ref())
-            .fetch_one(&*self.pool)
-            .await?;
-
-        Ok(id)
+            .fetch_optional(&*self.pool)
+            .await?
+            .map(|row| {
+                Ok(Last {
+                    position: TransactionPosition::from_row(&row)?,
+                    max_id: row.try_get::<i64, _>("max_id")? as u64,
+                })
+            })
+            .transpose()
     }
 
     #[allow(clippy::type_complexity)]
@@ -475,6 +492,7 @@ impl Storage {
                 transactions.protocol_version,
                 transactions.raw,
                 blocks.hash AS block_hash,
+                transactions.transaction_index,
                 regular_transactions.transaction_result,
                 regular_transactions.zswap_merkle_tree_root,
                 regular_transactions.zswap_start_index,
@@ -517,20 +535,25 @@ impl Storage {
 
     #[trace(properties = {
         "address": "{address}",
-        "transaction_id": "{transaction_id}",
+        "from": "{from:?}",
         "batch_size": "{batch_size}"
     })]
     async fn get_transactions_by_unshielded_address(
         &self,
         address: UnshieldedAddress,
-        transaction_id: TransactionId,
+        from: TransactionFrom,
         batch_size: NonZeroU32,
     ) -> Result<Vec<Transaction>, sqlx::Error> {
         // Collect matching tx ids in a deduplicated UNION subquery (replacing
         // the old SELECT DISTINCT), then probe transactions by primary key.
         // LEFT JOIN regular_transactions: the chain-indexer writes exactly one
         // such row per Regular tx (atomically), so NULLs occur exactly for System.
-        let query = indoc! {"
+        let mut query = QueryBuilder::<Sqlite>::new("");
+        if let TransactionFrom::Position(position) = from {
+            query.push("WITH ");
+            push_transaction_start(&mut query, position);
+        }
+        query.push(indoc! {"
             SELECT
                 transactions.id,
                 transactions.variant,
@@ -538,6 +561,7 @@ impl Storage {
                 transactions.protocol_version,
                 transactions.raw,
                 blocks.hash AS block_hash,
+                transactions.transaction_index,
                 regular_transactions.transaction_result,
                 regular_transactions.zswap_merkle_tree_root,
                 regular_transactions.zswap_start_index,
@@ -554,25 +578,31 @@ impl Storage {
             WHERE transactions.id IN (
                 SELECT creating_transaction_id
                 FROM unshielded_utxos
-                WHERE owner = $1
-                AND creating_transaction_id >= $2
+                WHERE owner =
+        "});
+        query
+            .push_bind(address.as_ref())
+            .push(" AND creating_transaction_id >= ");
+        push_from_id(&mut query, from);
+        query.push(indoc! {"
 
                 UNION
 
                 SELECT spending_transaction_id
                 FROM unshielded_utxos
-                WHERE owner = $1
-                AND spending_transaction_id IS NOT NULL
-                AND spending_transaction_id >= $2
-            )
-            ORDER BY transactions.id
-            LIMIT $3
-        "};
+                WHERE spending_transaction_id IS NOT NULL
+                AND owner =
+        "});
+        query
+            .push_bind(address.as_ref())
+            .push(" AND spending_transaction_id >= ");
+        push_from_id(&mut query, from);
+        query
+            .push(") ORDER BY transactions.id LIMIT ")
+            .push_bind(batch_size.get() as i64);
 
-        let mut transactions = sqlx::query(query)
-            .bind(address.as_ref())
-            .bind(transaction_id)
-            .bind(batch_size.get() as i64)
+        let mut transactions = query
+            .build()
             .fetch(&*self.pool)
             .map_ok(make_transaction)
             .map(|result| result.flatten())
@@ -615,6 +645,7 @@ impl Storage {
                 transactions.protocol_version,
                 transactions.raw,
                 blocks.hash AS block_hash,
+                transactions.transaction_index,
                 regular_transactions.transaction_result,
                 regular_transactions.zswap_merkle_tree_root,
                 regular_transactions.zswap_start_index,
@@ -639,6 +670,7 @@ impl Storage {
                 transactions.protocol_version,
                 transactions.raw,
                 blocks.hash AS block_hash,
+                transactions.transaction_index,
                 NULL AS transaction_result,
                 NULL AS zswap_merkle_tree_root,
                 NULL AS zswap_start_index,
@@ -673,6 +705,56 @@ impl Storage {
 
         Ok(transactions)
     }
+}
+
+/// Push the first identifier a stream of transactions takes: the given identifier, or the identifier
+/// in the common table expression `start`.
+fn push_from_id(query: &mut QueryBuilder<'_, Sqlite>, from: TransactionFrom) {
+    match from {
+        TransactionFrom::Id(id) => query.push_bind(id),
+        TransactionFrom::Position(_) => query.push("(SELECT id FROM start)"),
+    };
+}
+
+/// Push the common table expression `start`: the identifier of the first transaction at or after the
+/// given position, or `NULL` if there is none yet. That is the position's transaction if there is
+/// one; else the next transaction in its block; else the first of a later block. Identifiers rise in
+/// chain order, so the transactions at or after the position are those with this identifier or a
+/// higher one. Each lookup seeks the unique position index.
+pub(super) fn push_transaction_start(
+    query: &mut QueryBuilder<'_, Sqlite>,
+    position: TransactionPosition,
+) {
+    let (height, transaction_index) = position.components();
+    query
+        .push(indoc! {"
+            start AS (
+                SELECT COALESCE(
+                    (
+                        SELECT id
+                        FROM transactions
+                        WHERE block_id =
+        "})
+        .push_bind(height as i64)
+        .push(" AND transaction_index >= ")
+        .push_bind(transaction_index as i64)
+        .push(indoc! {"
+                        ORDER BY transaction_index
+                        LIMIT 1
+                    ),
+                    (
+                        SELECT id
+                        FROM transactions
+                        WHERE block_id >
+        "})
+        .push_bind(height as i64)
+        .push(indoc! {"
+                        ORDER BY block_id, transaction_index
+                        LIMIT 1
+                    )
+                ) AS id
+            )
+        "});
 }
 
 fn make_transaction(row: sqlx::sqlite::SqliteRow) -> Result<Transaction, sqlx::Error> {

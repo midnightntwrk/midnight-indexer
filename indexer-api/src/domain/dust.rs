@@ -142,9 +142,12 @@ pub struct DustGenerationDtimeUpdateEntry {
 /// A dust nullifier transaction for the subscription stream.
 #[derive(Debug, Clone)]
 pub struct DustNullifierTransaction {
+    /// The key of the nullifier's row: matches resume after it, within its transaction.
+    pub nullifier_id: u64,
     pub nullifier_le_bytes: ByteVec,
     pub commitment_le_bytes: ByteVec,
     pub transaction_id: TransactionId,
+    pub transaction_index: u32,
     pub transaction_hash: TransactionHash,
     pub block_height: u32,
     pub block_hash: ByteVec,

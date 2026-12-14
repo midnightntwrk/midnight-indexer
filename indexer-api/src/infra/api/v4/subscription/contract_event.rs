@@ -13,23 +13,27 @@
 
 //! Subscription resolver for `contractEvents` (ticket #1161).
 //!
-//! Starting cursor: either the `id` argument (resume from a previous event) or
-//! `filter.fromBlock` (start from the first event in that block); if both are set, the
-//! effective cursor is the later of the two. Pattern follows `dustLedgerEvents` /
-//! `zswapLedgerEvents` for the id-cursor path.
+//! Starting cursor: the `from` position, or either the deprecated `id` argument (resume from a
+//! previous event) or `filter.fromBlock` (start from the first event in that block); if both of
+//! those are set, the effective cursor is the later of the two. Pattern follows
+//! `dustLedgerEvents` / `zswapLedgerEvents` for the id-cursor path.
 //!
 //! `filter.toBlock`, if set, completes the stream once the chain has reached that block,
 //! matching the bounded-subscription pattern of `dust_nullifier_transactions` /
 //! `shielded_nullifier_transactions`.
 
+// The deprecated ids (`LegacyId`) are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
-    domain::{ContractEventRow, storage::Storage},
+    domain::{ContractEventRow, Last, LedgerEventFrom, LedgerEventPosition, storage::Storage},
     infra::api::{
         ApiError, ApiResult, ContextExt, ResultExt,
         v4::{
             contract_event::{ContractEvent, ContractEventFilter},
             directives::beta,
             legacy_id::LegacyId,
+            position,
         },
     },
 };
@@ -61,27 +65,42 @@ where
     S: Storage,
     B: Subscriber,
 {
-    /// Subscribe to contract events matching the given filter, starting at the given event ID
-    /// (inclusive) and returning events in monotonic ID order; completes once the chain has
-    /// reached `filter.toBlock` if that is set.
+    /// Subscribe to contract events matching the given filter, from the given position on, or
+    /// starting at the given event ID (inclusive), in chain order; completes once the chain has
+    /// reached `filter.toBlock` if that is set. `from` excludes both `id` and `filter.fromBlock`.
     #[graphql(directive = beta::apply())]
     async fn contract_events<'a>(
         &self,
         cx: &'a Context<'a>,
         filter: ContractEventFilter,
-        id: Option<LegacyId>,
+        #[graphql(deprecation = "Use `from`.")] id: Option<LegacyId>,
+        from: Option<position::LedgerEventPosition>,
     ) -> Result<impl Stream<Item = ApiResult<ContractEvent<S>>> + use<'a, S, B>, ApiError> {
         let filter = filter
             .into_domain()
             .map_err(|error| ApiError::client("invalid contract event filter", error))?;
 
-        // From the given event on, or from the start; an identifier from here on.
-        let id = id
-            .and_then(Option::<LedgerEventId>::from)
-            .unwrap_or_default();
-        // Identifiers are i64 in the database; reject ones beyond that range up front instead of
-        // letting the SQL bind wrap negative and replay the full history.
-        i64::try_from(u64::from(id)).map_err_into_client_error(|| "id out of range")?;
+        let from = match (from, id) {
+            (Some(_), Some(_)) => {
+                return Err(ApiError::client_message("`from` and `id` are exclusive"));
+            }
+            (Some(_), None) if filter.from_block.is_some() => {
+                return Err(ApiError::client_message(
+                    "`from` and `filter.fromBlock` are exclusive",
+                ));
+            }
+            (Some(from), None) => LedgerEventFrom::Position(from.into()),
+            (None, id) => {
+                // From the given event on, or from the start.
+                let id = id
+                    .and_then(Option::<LedgerEventId>::from)
+                    .unwrap_or_default();
+                // Identifiers are i64 in the database; reject ones beyond that range up front
+                // instead of letting the SQL bind wrap negative and replay the full history.
+                i64::try_from(u64::from(id)).map_err_into_client_error(|| "id out of range")?;
+                LedgerEventFrom::Id(id)
+            }
+        };
 
         let quota_guard = cx
             .get_subscription_quotas()
@@ -101,24 +120,21 @@ where
 
         let contract_events = try_stream! {
             let _hold = quota_guard;
-            let mut id = id;
+            // Until an event is streamed, a position is resolved again with each block: it may
+            // be past the tip.
+            let mut from = from;
 
             // Stream existing contract events.
             let last_round = reached_to_block(storage, to_block).await?;
-            debug!(id:% = LegacyId::from(id); "streaming existing contract events");
-            let rows = storage.get_contract_events_from_id(&filter, id, batch_size).await;
+            debug!(from:?; "streaming existing contract events");
+            let rows = storage.get_contract_events_from(&filter, from, batch_size).await;
             let mut rows = pin!(rows);
             while let Some(row) = get_next_row(&mut rows)
                 .await
-                .map_err_into_server_error(|| {
-                    format!(
-                        "get next contract event at id {}",
-                        LegacyId::from(id)
-                    )
-                })?
+                .map_err_into_server_error(|| format!("get next contract event from {from:?}"))?
             {
-                let event_id = row.id;
-                id = event_id.after();
+                let event_id = row.0.id;
+                from = LedgerEventFrom::Id(event_id.after());
                 yield ContractEvent::try_from(row).map_err_into_server_error(|| {
                     format!("unexpected contract event row at id {}", LegacyId::from(event_id))
                 })?;
@@ -129,7 +145,7 @@ where
             }
 
             // Stream live contract events.
-            debug!(id:% = LegacyId::from(id); "streaming live contract events");
+            debug!(from:?; "streaming live contract events");
             let mut block_indexed_stream = pin!(block_indexed_stream);
             while let Some(BlockIndexed { height, .. }) = block_indexed_stream
                 .try_next()
@@ -139,16 +155,16 @@ where
                 let last_round =
                     to_block.is_some_and(|to_block| height >= to_block);
 
-                let rows = storage.get_contract_events_from_id(&filter, id, batch_size).await;
+                let rows = storage.get_contract_events_from(&filter, from, batch_size).await;
                 let mut rows = pin!(rows);
                 while let Some(row) = get_next_row(&mut rows)
                     .await
                     .map_err_into_server_error(|| {
-                        format!("get next contract event at id {}", LegacyId::from(id))
+                        format!("get next contract event from {from:?}")
                     })?
                 {
-                    let event_id = row.id;
-                    id = event_id.after();
+                    let event_id = row.0.id;
+                    from = LedgerEventFrom::Id(event_id.after());
                     yield ContractEvent::try_from(row).map_err_into_server_error(|| {
                         format!("unexpected contract event row at id {}", LegacyId::from(event_id))
                     })?;
@@ -168,8 +184,8 @@ where
 }
 
 async fn get_next_row<E>(
-    rows: &mut (impl Stream<Item = Result<ContractEventRow, E>> + Unpin),
-) -> Result<Option<ContractEventRow>, E> {
+    rows: &mut (impl Stream<Item = Result<(ContractEventRow, Last<LedgerEventPosition>), E>> + Unpin),
+) -> Result<Option<(ContractEventRow, Last<LedgerEventPosition>)>, E> {
     rows.try_next()
         .in_span(Span::root(
             "subscription.contract-events.get-next-row",

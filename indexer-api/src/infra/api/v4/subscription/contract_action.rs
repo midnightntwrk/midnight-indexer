@@ -11,6 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// The deprecated ids (`LegacyId`) name items in this module's messages, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
     domain::{self, storage::Storage},
     infra::api::{

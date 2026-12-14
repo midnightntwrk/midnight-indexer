@@ -11,11 +11,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Resuming each id-cursor subscription from a cursor naming a stored item, through the schema as
-//! a client does: `bridgeEvents` resumes after the item its `from` names, the others at the item
-//! their cursor names. Three items of each kind are stored, each cursor names the second, and one
-//! item per batch makes each stream cross batches. Once live, a stream continues after the last
-//! item it sent, so new blocks do not send it again.
+//! Resuming each cursor subscription from a cursor naming a stored item, through the schema as a
+//! client does: each resumes at the item its cursor names, an id or, for `bridgeEvents`, a
+//! position. Three items of each kind are stored, each cursor names the second, and one item per
+//! batch makes each stream cross batches. Once live, a stream continues after the last item it
+//! sent, so new blocks do not send it again.
 
 use crate::{
     domain::storage::NoopStorage,
@@ -99,12 +99,13 @@ async fn unshielded_transactions_resume_at_the_cursor() {
 }
 
 #[tokio::test]
-async fn bridge_events_resume_after_the_cursor() {
+async fn bridge_events_resume_at_the_position() {
+    // The second event: block 0, event 1.
     let ids = stream(
-        "subscription { bridgeEvents(from: 2) { id } }",
+        r#"subscription { bridgeEvents(from: "100000000000001") { id } }"#,
         "/bridgeEvents/id",
     );
-    assert_eq!(ids.await, [3]);
+    assert_eq!(ids.await, [2, 3]);
 }
 
 #[tokio::test]

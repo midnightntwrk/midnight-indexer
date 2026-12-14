@@ -12,6 +12,7 @@
 // limitations under the License.
 
 use crate::domain::{
+    NullifierFrom,
     dust::{
         DustGenerationDtimeUpdateEntry, DustGenerationEntry, DustGenerations,
         DustNullifierTransaction,
@@ -72,10 +73,22 @@ where
 
     /// Get transactions containing dust nullifiers matching one of the given prefixes. Empty
     /// prefixes match nothing.
+    #[deprecated = "use `get_dust_nullifier_transactions_from`"]
     async fn get_dust_nullifier_transactions(
         &self,
         nullifier_prefixes: &[Vec<u8>],
         from_block: u64,
+        to_block: u64,
+        batch_size: NonZeroU32,
+    ) -> impl Stream<Item = Result<DustNullifierTransaction, sqlx::Error>> + Send;
+
+    /// Get the matches of dust nullifiers to one of the given prefixes, from the given start on
+    /// and up to the given block, in chain order: by transaction, then by nullifier. Empty
+    /// prefixes match nothing. Empty if no match is at or after a start position yet.
+    async fn get_dust_nullifier_transactions_from(
+        &self,
+        nullifier_prefixes: &[Vec<u8>],
+        from: NullifierFrom,
         to_block: u64,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<DustNullifierTransaction, sqlx::Error>> + Send;
@@ -118,6 +131,16 @@ impl DustGenerationsStorage for NoopStorage {
         &self,
         nullifier_prefixes: &[Vec<u8>],
         from_block: u64,
+        to_block: u64,
+        batch_size: NonZeroU32,
+    ) -> impl Stream<Item = Result<DustNullifierTransaction, sqlx::Error>> + Send {
+        stream::empty()
+    }
+
+    async fn get_dust_nullifier_transactions_from(
+        &self,
+        nullifier_prefixes: &[Vec<u8>],
+        from: NullifierFrom,
         to_block: u64,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<DustNullifierTransaction, sqlx::Error>> + Send {

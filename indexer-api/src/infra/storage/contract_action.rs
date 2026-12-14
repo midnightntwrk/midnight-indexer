@@ -539,24 +539,19 @@ impl ContractActionStorage for Storage {
         block_height: u32,
     ) -> Result<ContractActionId, sqlx::Error> {
         // The cursor a `contractActions` stream starts at: it then reads actions with `id >=` it.
-        // - No action from the height on, e.g. a stream starting at a tip without actions: the
-        //   identifier after the highest, so nothing is replayed and the next action indexed is
-        //   still delivered.
-        // - No actions at all: `0`.
-        // One statement, so `max(id)` comes from the same snapshot as the lookup; split in two, an
-        // action indexed in between would fall below the cursor and be skipped.
+        // The first action identifier of a block is the end of the block before it, a block's
+        // identifier being its height: one seek, whether or not the block has actions. Past the tip
+        // it is the tip's end, the identifier of the next action indexed, so nothing is replayed or
+        // skipped; with no blocks it is `0`.
         let query = indoc! {"
             SELECT COALESCE(
                 (
-                    SELECT contract_actions.id
-                    FROM contract_actions
-                    JOIN transactions ON transactions.id = transaction_id
-                    JOIN blocks ON blocks.id = transactions.block_id
-                    WHERE blocks.height >= $1
-                    ORDER BY contract_actions.id
+                    SELECT contract_action_total
+                    FROM blocks
+                    WHERE id < $1
+                    ORDER BY id DESC
                     LIMIT 1
                 ),
-                (SELECT max(id) + 1 FROM contract_actions),
                 0
             )
         "};
@@ -749,23 +744,29 @@ mod tests {
         .expect("insert contract action")
     }
 
-    /// With no action at or after the height, the start id is one past the highest; `0` on an empty
-    /// table.
+    /// The start id of a height is the end of the block before it: the first action key of the
+    /// height, one past every action if there is none at or after it, and `0` with no blocks.
     #[tokio::test]
-    async fn start_id_is_first_action_at_or_after_height_else_past_every_action() {
+    async fn start_id_is_the_end_of_the_block_before() {
         let (_dir, pool, storage) = storage().await;
-        assert_eq!(start_id(&storage, 0).await, 0, "empty table");
+        assert_eq!(start_id(&storage, 0).await, 0, "no blocks");
 
         insert_block(&pool, 0, 1_000_000).await;
         let block_1 = insert_block(&pool, 1, 1_000_000).await;
         insert_block(&pool, 2, 1_000_000).await;
         insert_block(&pool, 3, 1_000_000).await;
         let transaction = insert_transaction(&pool, block_1).await;
-        let first = insert_contract_action(&pool, transaction, &[1; 32], None).await as u64;
-        let last = insert_contract_action(&pool, transaction, &[2; 32], None).await as u64;
+        insert_contract_action(&pool, transaction, &[1; 32], None).await;
+        let last = insert_contract_action(&pool, transaction, &[2; 32], None).await;
+        sqlx::query("UPDATE blocks SET contract_action_total = $1 WHERE id >= 1")
+            .bind(last + 1)
+            .execute(&*pool)
+            .await
+            .expect("set ends");
+        let last = last as u64;
 
-        assert_eq!(start_id(&storage, 0).await, first);
-        assert_eq!(start_id(&storage, 1).await, first);
+        assert_eq!(start_id(&storage, 0).await, 0);
+        assert_eq!(start_id(&storage, 1).await, 0, "block 0 has no action");
         assert_eq!(
             start_id(&storage, 2).await,
             last + 1,

@@ -560,9 +560,15 @@ subscription BlockSubscription($block_offset: BlockOffset) {
             }
             zswapLedgerEvents {
                 id
+                blockHeight
+                transactionIndex
+                eventIndex
             }
             dustLedgerEvents {
                 id
+                blockHeight
+                transactionIndex
+                eventIndex
                 __typename
                 ... on DustInitialUtxo {
                     output {
@@ -661,12 +667,19 @@ subscription ShieldedTransactionsSubscription($sessionId: HexEncoded!) {
     }
 }
 
-subscription UnshieldedTransactionsSubscription($address: UnshieldedAddress!) {
-    unshieldedTransactions(address: $address) {
+subscription UnshieldedTransactionsSubscription(
+    $address: UnshieldedAddress!
+    $from: TransactionPosition
+) {
+    unshieldedTransactions(address: $address, from: $from) {
         __typename
         ... on UnshieldedTransaction {
             transaction {
                 hash
+                transactionIndex
+                block {
+                    height
+                }
                 __typename
                 ... on RegularTransaction {
                     transactionResult {
@@ -754,21 +767,27 @@ subscription UnshieldedTransactionsSubscription($address: UnshieldedAddress!) {
         }
         __typename
         ... on UnshieldedTransactionsProgress {
-            highestTransactionId
+            last
             protocolVersion
         }
     }
 }
 
-subscription ZswapLedgerEventsSubscription($id: Int) {
-    zswapLedgerEvents(id: $id) {
+subscription ZswapLedgerEventsSubscription($id: Int, $from: LedgerEventPosition) {
+    zswapLedgerEvents(id: $id, from: $from) {
         id
+        blockHeight
+        transactionIndex
+        eventIndex
     }
 }
 
-subscription DustLedgerEventsSubscription($id: Int) {
-    dustLedgerEvents(id: $id) {
+subscription DustLedgerEventsSubscription($id: Int, $from: LedgerEventPosition) {
+    dustLedgerEvents(id: $id, from: $from) {
         id
+        blockHeight
+        transactionIndex
+        eventIndex
         __typename
         ... on DustInitialUtxo {
             output {

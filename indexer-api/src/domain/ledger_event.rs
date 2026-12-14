@@ -11,6 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::domain::LedgerEventPosition;
 use indexer_common::domain::{
     LedgerEventAttributes, ProtocolVersion, SerializedLedgerEvent, id::LedgerEvent as LedgerEventId,
 };
@@ -19,14 +20,11 @@ use sqlx::prelude::FromRow;
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct LedgerEvent {
     pub id: LedgerEventId,
-
     pub raw: SerializedLedgerEvent,
-
     #[sqlx(json)]
     pub attributes: LedgerEventAttributes,
-
-    pub max_id: LedgerEventId,
-
     #[sqlx(try_from = "i64")]
     pub protocol_version: ProtocolVersion,
+    #[sqlx(flatten)]
+    pub position: LedgerEventPosition,
 }

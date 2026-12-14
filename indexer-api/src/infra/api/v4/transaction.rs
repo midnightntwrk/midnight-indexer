@@ -11,8 +11,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// The deprecated ids (`LegacyId`) are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
-    domain::{self, storage::Storage},
+    domain::{self, storage::Storage, with_last},
     infra::api::{
         ApiResult, ContextExt, OptionExt, ResultExt,
         v4::{
@@ -35,10 +38,15 @@ use std::marker::PhantomData;
 #[derive(Debug, Clone, Interface)]
 #[allow(clippy::duplicated_attributes)]
 #[graphql(
-    field(name = "id", ty = "&Legacy<TransactionId>"),
+    field(
+        name = "id",
+        ty = "&Legacy<TransactionId>",
+        deprecation = "Use `block.height` and `transactionIndex`, the transaction's position."
+    ),
     field(name = "hash", ty = "&HexEncoded"),
     field(name = "protocol_version", ty = "&u32"),
     field(name = "raw", ty = "&HexEncoded"),
+    field(name = "transaction_index", ty = "&u32"),
     field(name = "block", ty = "ApiResult<Block<S>>"),
     field(name = "contract_actions", ty = "ApiResult<Vec<ContractAction<S>>>"),
     field(
@@ -88,6 +96,9 @@ where
     S: Storage,
 {
     /// The transaction ID.
+    #[graphql(
+        deprecation = "Use `block.height` and `transactionIndex`, the transaction's position."
+    )]
     id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
@@ -98,6 +109,8 @@ where
     raw: HexEncoded,
     #[graphql(skip)]
     block_hash: BlockHash,
+    /// The index of the transaction in its block, in execution order.
+    transaction_index: u32,
     /// The result of applying this transaction to the ledger state.
     transaction_result: TransactionResult,
     /// The hex-encoded serialized transaction identifiers.
@@ -195,6 +208,7 @@ where
             protocol_version,
             raw,
             block_hash,
+            transaction_index,
             transaction_result,
             identifiers,
             zswap_merkle_tree_root,
@@ -228,6 +242,7 @@ where
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),
             block_hash,
+            transaction_index,
             transaction_result: transaction_result.into(),
             fee,
             fees,
@@ -258,6 +273,9 @@ where
     S: Storage,
 {
     /// The transaction ID.
+    #[graphql(
+        deprecation = "Use `block.height` and `transactionIndex`, the transaction's position."
+    )]
     id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
@@ -268,6 +286,8 @@ where
     raw: HexEncoded,
     #[graphql(skip)]
     block_hash: BlockHash,
+    /// The index of the transaction in its block, in execution order.
+    transaction_index: u32,
     #[graphql(skip)]
     #[debug(skip)]
     _s: PhantomData<S>,
@@ -329,6 +349,7 @@ where
             protocol_version,
             raw,
             block_hash,
+            transaction_index,
         } = transaction;
 
         Self {
@@ -337,6 +358,7 @@ where
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),
             block_hash,
+            transaction_index,
             _s: PhantomData,
         }
     }
@@ -352,6 +374,9 @@ where
     S: Storage,
 {
     /// The transaction ID.
+    #[graphql(
+        deprecation = "Use `block.height` and `transactionIndex`, the transaction's position."
+    )]
     id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
@@ -362,6 +387,8 @@ where
     raw: HexEncoded,
     #[graphql(skip)]
     block_hash: BlockHash,
+    /// The index of the transaction in its block, in execution order.
+    transaction_index: u32,
     /// The Midnight address the bridged NIGHT is claimed to.
     recipient: HexEncoded,
     /// The claimed amount as 16-byte big-endian u128.
@@ -426,6 +453,7 @@ where
             protocol_version,
             raw,
             block_hash,
+            transaction_index,
             bridge_claim,
             ..
         } = transaction;
@@ -439,6 +467,7 @@ where
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),
             block_hash,
+            transaction_index,
             recipient: claim.recipient.hex_encode(),
             amount: claim.amount.to_be_bytes().hex_encode(),
             _s: PhantomData,
@@ -633,7 +662,9 @@ where
                 "cannot get zswap ledger events for transaction with ID {}",
                 LegacyId::from(id)
             )
-        })?
+        })?;
+    let zswap_ledger_events = with_last(zswap_ledger_events)
+        .some_or_server_error(|| "zswap ledger events without the last one")?
         .into_iter()
         .map(|event| {
             event
@@ -661,7 +692,9 @@ where
                 "cannot get dust ledger events for transaction with ID {}",
                 LegacyId::from(id)
             )
-        })?
+        })?;
+    let dust_ledger_events = with_last(dust_ledger_events)
+        .some_or_server_error(|| "dust ledger events without the last one")?
         .into_iter()
         .map(|event| {
             event

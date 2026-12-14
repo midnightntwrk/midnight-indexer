@@ -11,11 +11,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::domain::{ContractEventRow, storage::NoopStorage};
+use crate::domain::{
+    ContractEventRow, Last, LedgerEventFrom, LedgerEventPosition, Page, storage::NoopStorage,
+};
 use futures::{Stream, stream};
 use indexer_common::domain::{
-    ByteVec, SerializedContractAddress, TransactionHash,
-    id::{ContractAction as ContractActionId, LedgerEvent as LedgerEventId},
+    ByteVec, SerializedContractAddress, TransactionHash, id::ContractAction as ContractActionId,
 };
 use std::num::NonZeroU32;
 
@@ -66,16 +67,17 @@ where
         filter: &ContractEventFilter,
         limit: u32,
         offset: u32,
-    ) -> Result<Vec<ContractEventRow>, sqlx::Error>;
+    ) -> Result<Page<ContractEventRow, LedgerEventPosition>, sqlx::Error>;
 
-    /// Get a stream of contract events matching the filter, starting at the given event ID
-    /// (inclusive), ordered by ID.
-    async fn get_contract_events_from_id(
+    /// Get a stream of contract events matching the filter from the given start on, in chain
+    /// order, each with the last event matching the filter when its page was read. Empty if no
+    /// event is at or after a start position yet.
+    async fn get_contract_events_from(
         &self,
         filter: &ContractEventFilter,
-        id: LedgerEventId,
+        from: LedgerEventFrom,
         batch_size: NonZeroU32,
-    ) -> impl Stream<Item = Result<ContractEventRow, sqlx::Error>> + Send;
+    ) -> impl Stream<Item = Result<(ContractEventRow, Last<LedgerEventPosition>), sqlx::Error>> + Send;
 
     /// Batched lookup keyed on `contract_action_id` for the `ContractCall.contractEvents`
     /// nested field DataLoader (#1162). Returns `(contract_action_id, ContractEventRow)` pairs
@@ -83,7 +85,7 @@ where
     async fn get_contract_events_by_contract_action_ids(
         &self,
         ids: &[ContractActionId],
-    ) -> Result<Vec<(ContractActionId, ContractEventRow)>, sqlx::Error>;
+    ) -> Result<Page<(ContractActionId, ContractEventRow), LedgerEventPosition>, sqlx::Error>;
 }
 
 #[allow(unused_variables)]
@@ -93,23 +95,24 @@ impl ContractEventStorage for NoopStorage {
         filter: &ContractEventFilter,
         limit: u32,
         offset: u32,
-    ) -> Result<Vec<ContractEventRow>, sqlx::Error> {
-        Ok(vec![])
+    ) -> Result<Page<ContractEventRow, LedgerEventPosition>, sqlx::Error> {
+        Ok((vec![], None))
     }
 
-    async fn get_contract_events_from_id(
+    async fn get_contract_events_from(
         &self,
         filter: &ContractEventFilter,
-        id: LedgerEventId,
+        from: LedgerEventFrom,
         batch_size: NonZeroU32,
-    ) -> impl Stream<Item = Result<ContractEventRow, sqlx::Error>> + Send {
+    ) -> impl Stream<Item = Result<(ContractEventRow, Last<LedgerEventPosition>), sqlx::Error>> + Send
+    {
         stream::empty()
     }
 
     async fn get_contract_events_by_contract_action_ids(
         &self,
         ids: &[ContractActionId],
-    ) -> Result<Vec<(ContractActionId, ContractEventRow)>, sqlx::Error> {
-        Ok(vec![])
+    ) -> Result<Page<(ContractActionId, ContractEventRow), LedgerEventPosition>, sqlx::Error> {
+        Ok((vec![], None))
     }
 }

@@ -22,6 +22,7 @@ use crate::{
         ledger_events::LedgerEventStorage,
         transaction::TransactionStorage,
     },
+    domain::{BlockEventFrom, LedgerEventFrom, TransactionFrom},
     infra::storage::Storage,
 };
 use futures::TryStreamExt;
@@ -171,7 +172,7 @@ async fn first_transaction_is_streamed_by_unshielded_address() {
     let transactions = storage
         .get_transactions_by_unshielded_address(
             ByteArray(OWNER),
-            TransactionId::default(),
+            TransactionFrom::Id(TransactionId::default()),
             batch_size(),
         )
         .try_collect::<Vec<_>>()
@@ -191,7 +192,7 @@ async fn first_ledger_event_is_streamed() {
     let ledger_events = storage
         .get_ledger_events(
             LedgerEventGrouping::Dust,
-            LedgerEventId::default(),
+            LedgerEventFrom::Id(LedgerEventId::default()),
             batch_size(),
         )
         .await
@@ -200,7 +201,7 @@ async fn first_ledger_event_is_streamed() {
         .expect("get ledger events");
 
     assert_eq!(
-        ledger_events.iter().map(|e| e.id).collect::<Vec<_>>(),
+        ledger_events.iter().map(|(e, _)| e.id).collect::<Vec<_>>(),
         [LedgerEventId::nth(0)]
     );
 }
@@ -237,7 +238,7 @@ async fn first_bridge_event_is_streamed() {
     let (_dir, storage) = storage().await;
 
     let filter = BridgeEventFilter {
-        id_from: Some(BridgeEventId::default()),
+        from: Some(BlockEventFrom::Id(BridgeEventId::default())),
         ..Default::default()
     };
     let events = storage

@@ -13,6 +13,7 @@
 
 use crate::{
     domain::{
+        BlockEventFrom, BlockEventPosition,
         bridge::{
             BridgeBalance, BridgeEvent, BridgePoolSummary, BridgeTreasuryAggregate, TreasuryReason,
         },
@@ -37,7 +38,7 @@ type Db = sqlx::Sqlite;
 /// SQL fragment selecting all `bridge_events` columns plus the joined block height.
 const SELECT_EVENT_FRAGMENT: &str = "SELECT \
     bpe.id, b.height, bpe.transaction_id, bpe.variant, \
-    bpe.mc_tx_hash, bpe.amount, bpe.recipient, bpe.midnight_tx_hash, bpe.count \
+    bpe.mc_tx_hash, bpe.amount, bpe.recipient, bpe.midnight_tx_hash, bpe.count, bpe.event_index \
     FROM protocol_bridge_events bpe \
     JOIN blocks b ON b.id = bpe.block_id ";
 
@@ -58,6 +59,7 @@ fn map_event_row(row: &<Db as sqlx::Database>::Row) -> Result<BridgeEvent, sqlx:
     let recipient: Option<Vec<u8>> = row.try_get(6)?;
     let midnight_tx_hash: Vec<u8> = row.try_get(7)?;
     let count: Option<i32> = row.try_get(8)?;
+    let event_index: i64 = row.try_get(9)?;
 
     let mc_tx_hash = mc_tx_hash
         .map(|b| McTxHash::try_from(b).map_err(|e| sqlx::Error::Decode(Box::new(e))))
@@ -78,7 +80,46 @@ fn map_event_row(row: &<Db as sqlx::Database>::Row) -> Result<BridgeEvent, sqlx:
         recipient,
         midnight_tx_hash,
         count: count.map(|c| c as u32),
+        event_index: event_index as u32,
     })
+}
+
+/// Push the common table expression `start`: the identifier of the first bridge event at or after
+/// the given position, or `NULL` if there is none yet. That is the position's event if there is
+/// one; else the next bridge event in its block; else the first of a later block. Identifiers rise
+/// in chain order, so the events at or after the position are those with this identifier or a
+/// higher one. Each lookup seeks the unique position index.
+fn push_start(builder: &mut QueryBuilder<'_, Db>, position: BlockEventPosition) {
+    let (height, event_index) = position.components();
+    builder
+        .push(indoc! {"
+            start AS (
+                SELECT COALESCE(
+                    (
+                        SELECT id
+                        FROM protocol_bridge_events
+                        WHERE block_id =
+        "})
+        .push_bind(height as i64)
+        .push(" AND event_index >= ")
+        .push_bind(event_index as i64)
+        .push(indoc! {"
+                        ORDER BY event_index
+                        LIMIT 1
+                    ),
+                    (
+                        SELECT id
+                        FROM protocol_bridge_events
+                        WHERE block_id >
+        "})
+        .push_bind(height as i64)
+        .push(indoc! {"
+                        ORDER BY block_id, event_index
+                        LIMIT 1
+                    )
+                ) AS id
+            )
+        "});
 }
 
 fn push_filter<'a>(builder: &mut QueryBuilder<'a, Db>, filter: &'a BridgeEventFilter) -> bool {
@@ -115,9 +156,16 @@ fn push_filter<'a>(builder: &mut QueryBuilder<'a, Db>, filter: &'a BridgeEventFi
         push_clause(builder, &mut started);
         builder.push("b.height <= ").push_bind(to as i64);
     }
-    if let Some(id_from) = filter.id_from {
-        push_clause(builder, &mut started);
-        builder.push("bpe.id >= ").push_bind(id_from);
+    match filter.from {
+        Some(BlockEventFrom::Id(id)) => {
+            push_clause(builder, &mut started);
+            builder.push("bpe.id >= ").push_bind(id);
+        }
+        Some(BlockEventFrom::Position(_)) => {
+            push_clause(builder, &mut started);
+            builder.push("bpe.id >= (SELECT id FROM start)");
+        }
+        None => {}
     }
 
     started
@@ -131,7 +179,12 @@ impl BridgeStorage for Storage {
         offset: u64,
         limit: u64,
     ) -> Result<Vec<BridgeEvent>, sqlx::Error> {
-        let mut builder: QueryBuilder<'_, Db> = QueryBuilder::new(SELECT_EVENT_FRAGMENT);
+        let mut builder: QueryBuilder<'_, Db> = QueryBuilder::new("");
+        if let Some(BlockEventFrom::Position(position)) = filter.from {
+            builder.push("WITH ");
+            push_start(&mut builder, position);
+        }
+        builder.push(SELECT_EVENT_FRAGMENT);
         push_filter(&mut builder, filter);
         builder
             .push(" ORDER BY bpe.id LIMIT ")

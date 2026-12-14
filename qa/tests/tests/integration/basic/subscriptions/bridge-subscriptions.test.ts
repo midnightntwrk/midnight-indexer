@@ -17,7 +17,7 @@
 // bridgeBalance (#942).
 //
 // Subscription mechanics: bridgeEvents backfills-then-live-tails — it replays
-// matching historical events from the optional `from` cursor (an event id) and
+// matching historical events from the optional `from` position (inclusive) and
 // then streams new ones; there is no progress sentinel and no toBlock bound.
 // bridgeBalance(address) emits the current balance immediately on connect, then
 // re-emits on every relevant event. A claim is a BridgeClaimTransaction surfaced
@@ -43,6 +43,7 @@ import {
   BridgeBalanceSubscriptionResponse,
 } from '@utils/indexer/websocket-client';
 import type { BridgeUserTransfer } from '@utils/indexer/indexer-types';
+import { blockEventPosition } from '@utils/indexer/positions';
 
 const EMPTY_RECIPIENT = '0'.repeat(64);
 const ZERO_U128 = '0'.repeat(32);
@@ -52,16 +53,19 @@ const ZERO_U128 = '0'.repeat(32);
 // on every variant and recipient on both recipient-bearing variants. `from` is a
 // separate operation because the client picks the query by presence of `from`.
 const SUB_ALL_FIELDS_FROM = `
-subscription BridgeEventsFromAll($FROM: Int, $RECIPIENT: HexEncoded, $VARIANT: BridgeEventVariant) {
+subscription BridgeEventsFromAll($FROM: BlockEventPosition, $RECIPIENT: HexEncoded, $VARIANT: BridgeEventVariant) {
   bridgeEvents(from: $FROM, recipient: $RECIPIENT, variant: $VARIANT) {
     __typename
-    ... on BridgeUserTransfer { id blockHeight recipient }
-    ... on BridgeReserveTransfer { id blockHeight }
-    ... on BridgeInvalidTransfer { id blockHeight }
-    ... on BridgeUnapprovedTransfer { id blockHeight recipient }
-    ... on BridgeSubminimalFlushTransfer { id blockHeight }
+    ... on BridgeUserTransfer { id blockHeight eventIndex recipient }
+    ... on BridgeReserveTransfer { id blockHeight eventIndex }
+    ... on BridgeInvalidTransfer { id blockHeight eventIndex }
+    ... on BridgeUnapprovedTransfer { id blockHeight eventIndex recipient }
+    ... on BridgeSubminimalFlushTransfer { id blockHeight eventIndex }
   }
 }`;
+
+// The start of the chain, from which every event is replayed.
+const FROM_START = blockEventPosition(0);
 
 let surfacePresent = false;
 let sampleUserTransfer: BridgeUserTransfer | null = null;
@@ -85,7 +89,7 @@ function safeUnsubscribe(unsubscribe: () => void): void {
  */
 function collectBridgeEventFrames(
   wsClient: IndexerWsClient,
-  opts: { from?: number; recipient?: string; variant?: string },
+  opts: { from?: string; recipient?: string; variant?: string },
   queryOverride?: string,
   timing: { idleMs: number; hardMs: number } = { idleMs: 5_000, hardMs: 30_000 },
 ): Promise<BridgeEventSubscriptionResponse[]> {
@@ -156,7 +160,7 @@ async function probeBridgeSurface(): Promise<{
   const query = `query {
     bridgeEvents(variant: USER_TRANSFER, limit: 1) {
       __typename
-      ... on BridgeUserTransfer { id blockHeight midnightTxHash cardanoTxHash amount recipient }
+      ... on BridgeUserTransfer { id blockHeight eventIndex midnightTxHash cardanoTxHash amount recipient }
     }
   }`;
   try {
@@ -207,15 +211,19 @@ describe.skipIf(env.isUndeployedEnv())('bridge subscriptions', () => {
   describe('bridgeEvents', () => {
     /**
      * @given an environment with at least one indexed BridgeUserTransfer
-     * @when a bridgeEvents subscription is opened with from = <sampleId - 1>
-     * @then the known UserTransfer is replayed with id >= sampleId in ascending order
+     * @when a bridgeEvents subscription is opened from the sample's position
+     * @then the known UserTransfer is replayed first, then later events in ascending order
      */
-    test('should replay historical events from the given cursor id', async (ctx: TestContext) => {
+    test('should replay historical events from the given position', async (ctx: TestContext) => {
       ctx.task!.meta.custom = { labels: ['Subscription', 'Bridge', 'UserTransfer'] };
       if (!surfacePresent) return ctx.skip();
       if (!sampleUserTransfer) return ctx.skip(true, 'no BridgeUserTransfer data on this env');
 
-      const fromCursor = Math.max(0, sampleUserTransfer.id - 1);
+      // A position is inclusive: the stream starts at the sample itself.
+      const fromPosition = blockEventPosition(
+        sampleUserTransfer.blockHeight,
+        sampleUserTransfer.eventIndex,
+      );
       const received: BridgeEventSubscriptionResponse[] = [];
 
       await new Promise<void>((resolve, reject) => {
@@ -257,7 +265,7 @@ describe.skipIf(env.isUndeployedEnv())('bridge subscriptions', () => {
               settle(() => reject(new Error(`Subscription error: ${JSON.stringify(error)}`)));
             },
           },
-          { from: fromCursor },
+          { from: fromPosition },
         );
         unsubscribe = subscription.unsubscribe;
       });
@@ -265,7 +273,7 @@ describe.skipIf(env.isUndeployedEnv())('bridge subscriptions', () => {
       const events = received.map((r) => r.data!.bridgeEvents);
       expect(events.length).toBeGreaterThan(0);
       const ids = events.map((e) => e.id!).filter((id) => id !== undefined);
-      expect(ids).toContain(sampleUserTransfer.id);
+      expect(ids[0]).toBe(sampleUserTransfer.id);
       expect([...ids]).toEqual([...ids].sort((a, b) => a - b));
     }, 60_000);
 
@@ -282,7 +290,7 @@ describe.skipIf(env.isUndeployedEnv())('bridge subscriptions', () => {
       const recipient = sampleUserTransfer.recipient;
       const frames = await collectBridgeEventFrames(
         wsClient,
-        { from: 0, recipient },
+        { from: FROM_START, recipient },
         SUB_ALL_FIELDS_FROM,
       );
 
@@ -304,7 +312,7 @@ describe.skipIf(env.isUndeployedEnv())('bridge subscriptions', () => {
       if (!sampleUserTransfer) return ctx.skip(true, 'no BridgeUserTransfer data on this env');
 
       const frames = await collectBridgeEventFrames(wsClient, {
-        from: 0,
+        from: FROM_START,
         variant: 'USER_TRANSFER',
       });
 
@@ -316,8 +324,8 @@ describe.skipIf(env.isUndeployedEnv())('bridge subscriptions', () => {
     }, 60_000);
 
     /**
-     * @given the ordered ids of all events replayed from a from:0 subscription
-     * @when a second subscription resumes from a mid-stream cursor id
+     * @given the ordered ids of all events replayed from the start of the chain
+     * @when a second subscription resumes from a mid-stream event's position
      * @then the resumed ids are a contiguous tail of the full order — ascending,
      *       de-duplicated (no duplication) and gap-free
      */
@@ -325,17 +333,26 @@ describe.skipIf(env.isUndeployedEnv())('bridge subscriptions', () => {
       ctx.task!.meta.custom = { labels: ['Subscription', 'Bridge', 'Resume'] };
       if (!surfacePresent) return ctx.skip();
 
-      const allFrames = await collectBridgeEventFrames(wsClient, { from: 0 }, SUB_ALL_FIELDS_FROM);
-      const allIds = sortedUniqueIds(framesToEvents(allFrames));
+      const allFrames = await collectBridgeEventFrames(
+        wsClient,
+        { from: FROM_START },
+        SUB_ALL_FIELDS_FROM,
+      );
+      const allEvents = framesToEvents(allFrames);
+      const allIds = sortedUniqueIds(allEvents);
       if (allIds.length < 3) {
         return ctx.skip(true, `need >= 3 replayable events to resume, found ${allIds.length}`);
       }
 
-      // Resume from a mid-stream cursor so the tail is a strict subset.
-      const cursor = allIds[1];
+      // Resume from a mid-stream event's position, inclusive, so the tail is a strict subset
+      // starting at that event.
+      const resumeAt = allEvents.find((e) => e.id === allIds[2]);
+      if (resumeAt?.blockHeight === undefined || resumeAt.eventIndex === undefined) {
+        return ctx.skip(true, 'the resume event carries no position');
+      }
       const resumedFrames = await collectBridgeEventFrames(
         wsClient,
-        { from: cursor },
+        { from: blockEventPosition(resumeAt.blockHeight, resumeAt.eventIndex) },
         SUB_ALL_FIELDS_FROM,
       );
       const resumedIds = sortedUniqueIds(framesToEvents(resumedFrames));
@@ -347,8 +364,8 @@ describe.skipIf(env.isUndeployedEnv())('bridge subscriptions', () => {
         .map((e) => e.id)
         .filter((id): id is number => id !== undefined);
       expect(rawResumedIds).toHaveLength(resumedIds.length);
-      // Gap-free contiguous tail of the full ordered id list.
-      expect(resumedIds).toEqual(allIds.slice(allIds.length - resumedIds.length));
+      // Gap-free contiguous tail of the full ordered id list, from the resume event on.
+      expect(resumedIds).toEqual(allIds.slice(2));
       // Actually resumed partway, so it is shorter than the full replay.
       expect(resumedIds.length).toBeLessThan(allIds.length);
     }, 90_000);
@@ -366,7 +383,11 @@ describe.skipIf(env.isUndeployedEnv())('bridge subscriptions', () => {
       ctx.task!.meta.custom = { labels: ['Subscription', 'Bridge', 'Unapproved'] };
       if (!surfacePresent) return ctx.skip();
 
-      const frames = await collectBridgeEventFrames(wsClient, { from: 0 }, SUB_ALL_FIELDS_FROM);
+      const frames = await collectBridgeEventFrames(
+        wsClient,
+        { from: FROM_START },
+        SUB_ALL_FIELDS_FROM,
+      );
       const events = framesToEvents(frames);
       const hasUnapproved = events.some((e) => e.__typename === 'BridgeUnapprovedTransfer');
       if (!hasUnapproved) {

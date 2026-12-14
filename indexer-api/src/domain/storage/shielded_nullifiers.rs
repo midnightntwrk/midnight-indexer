@@ -11,7 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::domain::{shielded_nullifier::ShieldedNullifierTransaction, storage::NoopStorage};
+use crate::domain::{
+    NullifierFrom, shielded_nullifier::ShieldedNullifierTransaction, storage::NoopStorage,
+};
 use futures::{Stream, stream};
 use std::num::NonZeroU32;
 
@@ -23,10 +25,22 @@ where
 {
     /// Get transactions containing zswap nullifiers matching one of the given prefixes. Empty
     /// prefixes match nothing.
+    #[deprecated = "use `get_shielded_nullifier_transactions_from`"]
     async fn get_shielded_nullifier_transactions(
         &self,
         nullifier_prefixes: &[Vec<u8>],
         from_block: u64,
+        to_block: u64,
+        batch_size: NonZeroU32,
+    ) -> impl Stream<Item = Result<ShieldedNullifierTransaction, sqlx::Error>> + Send;
+
+    /// Get the matches of zswap nullifiers to one of the given prefixes, from the given start on
+    /// and up to the given block, in chain order: by transaction, then by nullifier. Empty
+    /// prefixes match nothing. Empty if no match is at or after a start position yet.
+    async fn get_shielded_nullifier_transactions_from(
+        &self,
+        nullifier_prefixes: &[Vec<u8>],
+        from: NullifierFrom,
         to_block: u64,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<ShieldedNullifierTransaction, sqlx::Error>> + Send;
@@ -38,6 +52,16 @@ impl ShieldedNullifiersStorage for NoopStorage {
         &self,
         nullifier_prefixes: &[Vec<u8>],
         from_block: u64,
+        to_block: u64,
+        batch_size: NonZeroU32,
+    ) -> impl Stream<Item = Result<ShieldedNullifierTransaction, sqlx::Error>> + Send {
+        stream::empty()
+    }
+
+    async fn get_shielded_nullifier_transactions_from(
+        &self,
+        nullifier_prefixes: &[Vec<u8>],
+        from: NullifierFrom,
         to_block: u64,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<ShieldedNullifierTransaction, sqlx::Error>> + Send {
