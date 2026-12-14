@@ -11,12 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::domain::{LedgerEvent, storage::NoopStorage};
+use crate::domain::{LedgerEvent, LedgerEventStart, storage::NoopStorage};
 use futures::{Stream, stream};
-use indexer_common::domain::{
-    LedgerEventGrouping,
-    id::{LedgerEvent as LedgerEventId, Transaction as TransactionId},
-};
+use indexer_common::domain::{LedgerEventGrouping, id::Transaction as TransactionId};
 use std::num::NonZeroU32;
 
 #[trait_variant::make(Send)]
@@ -24,12 +21,12 @@ pub trait LedgerEventStorage
 where
     Self: Clone + Send + Sync + 'static,
 {
-    /// Get a stream of ledger events for the given grouping starting at the given ID, ordered by
-    /// ID.
+    /// Get a stream of ledger events for the given grouping from the given start on, in chain
+    /// order. Empty if no event is at or after a start point yet.
     async fn get_ledger_events(
         &self,
         grouping: LedgerEventGrouping,
-        id: LedgerEventId,
+        start: LedgerEventStart,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<LedgerEvent, sqlx::Error>> + Send;
 
@@ -46,7 +43,7 @@ impl LedgerEventStorage for NoopStorage {
     async fn get_ledger_events(
         &self,
         grouping: LedgerEventGrouping,
-        id: LedgerEventId,
+        start: LedgerEventStart,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<LedgerEvent, sqlx::Error>> + Send {
         stream::empty()

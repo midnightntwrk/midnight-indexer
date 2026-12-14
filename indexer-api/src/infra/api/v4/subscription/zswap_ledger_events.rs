@@ -12,10 +12,10 @@
 // limitations under the License.
 
 use crate::{
-    domain::{LedgerEvent, storage::Storage},
+    domain::{LedgerEvent, LedgerEventStart, storage::Storage},
     infra::api::{
-        ApiResult, ContextExt, ResultExt,
-        v4::{ledger_events::ZswapLedgerEvent, legacy_id::LegacyId},
+        ApiError, ApiResult, ContextExt, ResultExt,
+        v4::{ledger_events::ZswapLedgerEvent, legacy_id::LegacyId, position::LedgerEventPosition},
     },
 };
 use async_graphql::{Context, Subscription};
@@ -46,14 +46,21 @@ where
     S: Storage,
     B: Subscriber,
 {
-    /// Subscribe to zswap ledger events starting at the given ID or at the very start if omitted.
+    /// Subscribe to zswap ledger events from the given position on, or from the given ID on, or
+    /// from the very start if both are omitted. `from` and `id` are exclusive.
     async fn zswap_ledger_events<'a>(
         &self,
         cx: &'a Context<'a>,
         id: Option<LegacyId>,
-    ) -> impl Stream<Item = ApiResult<ZswapLedgerEvent>> {
-        // From the given event on, or from the start; an identifier from here on.
-        let mut id = id.and_then(Option::from).unwrap_or_default();
+        from: Option<LedgerEventPosition>,
+    ) -> Result<impl Stream<Item = ApiResult<ZswapLedgerEvent>> + use<'a, S, B>, ApiError> {
+        let mut start = match (from, id) {
+            (Some(_), Some(_)) => {
+                return Err(ApiError::client_message("`from` and `id` are exclusive"));
+            }
+            (Some(from), None) => LedgerEventStart::Point(from.into()),
+            (None, id) => LedgerEventStart::Id(id.and_then(Option::from).unwrap_or_default()),
+        };
         let storage = cx.get_storage::<S>();
         let subscriber = cx.get_subscriber::<B>();
         let batch_size = cx.get_subscription_config().zswap_ledger_events.batch_size;
@@ -62,37 +69,33 @@ where
 
         let block_indexed_stream = subscriber.subscribe::<BlockIndexed>().await;
 
-        try_stream! {
+        let ledger_events = try_stream! {
             let _quota_guard = quotas
                 .try_acquire(per_connection_counter, None)
                 .map_err_into_client_error(|| "subscription limit exceeded")?;
 
-            debug!(id:% = LegacyId::from(id); "streaming existing events");
-
+            debug!(start:?; "streaming existing events");
             let ledger_events = storage
-                .get_ledger_events(LedgerEventGrouping::Zswap, id, batch_size)
+                .get_ledger_events(LedgerEventGrouping::Zswap, start, batch_size)
                 .await;
             let mut ledger_events = pin!(ledger_events);
             while let Some(ledger_event) = get_next_ledger_event(&mut ledger_events)
                 .await
-                .map_err_into_server_error(|| {
-                    format!(
-                        "get next ledger event at id {}",
-                        LegacyId::from(id)
-                    )
-                })?
+                .map_err_into_server_error(|| format!("get next ledger event from {start:?}"))?
             {
                 let ledger_event_id = ledger_event.id;
-                id = ledger_event_id.after();
+                start = LedgerEventStart::Id(ledger_event_id.after());
                 yield ledger_event.try_into().map_err_into_server_error(|| {
                     format!(
                         "unexpected zswap ledger event with ID {}",
                         LegacyId::from(ledger_event_id)
                     )
-                })?
+                })?;
             }
 
-            debug!(id:% = LegacyId::from(id); "streaming live events");
+            // Until an event is streamed, a start point is resolved again with each block: it may
+            // be past the tip.
+            debug!(start:?; "streaming live events");
             let mut block_indexed_stream = pin!(block_indexed_stream);
             while block_indexed_stream
                 .try_next()
@@ -100,34 +103,31 @@ where
                 .map_err_into_server_error(|| "get next BlockIndexed event")?
                 .is_some()
             {
-                debug!(id:% = LegacyId::from(id); "streaming next events");
+                debug!(start:?; "streaming next events");
 
                 let ledger_events = storage
-                    .get_ledger_events(LedgerEventGrouping::Zswap, id, batch_size)
+                    .get_ledger_events(LedgerEventGrouping::Zswap, start, batch_size)
                     .await;
                 let mut ledger_events = pin!(ledger_events);
                 while let Some(ledger_event) = get_next_ledger_event(&mut ledger_events)
                     .await
-                    .map_err_into_server_error(|| {
-                        format!(
-                            "get next ledger event at id {}",
-                            LegacyId::from(id)
-                        )
-                    })?
+                    .map_err_into_server_error(|| format!("get next ledger event from {start:?}"))?
                 {
                     let ledger_event_id = ledger_event.id;
-                    id = ledger_event_id.after();
+                    start = LedgerEventStart::Id(ledger_event_id.after());
                     yield ledger_event.try_into().map_err_into_server_error(|| {
                         format!(
                             "unexpected zswap ledger event with ID {}",
                             LegacyId::from(ledger_event_id)
                         )
-                    })?
+                    })?;
                 }
             }
 
             warn!("stream of BlockIndexed events completed unexpectedly");
-        }
+        };
+
+        Ok(ledger_events)
     }
 }
 

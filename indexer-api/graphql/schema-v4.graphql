@@ -606,6 +606,7 @@ interface ContractEvent {
 	blockHeight: Int!
 	transactionIndex: Int!
 	eventIndex: Int!
+	last: LedgerEventPosition!
 	version: Int!
 	contractAddress: HexEncoded!
 	transactionId: Int!
@@ -843,6 +844,10 @@ type DustGenerationDtimeUpdate implements DustLedgerEvent {
 	indexed.
 	"""
 	eventIndex: Int!
+	"""
+	The position of the last event of this grouping: the tip of a stream of them.
+	"""
+	last: LedgerEventPosition!
 }
 
 """
@@ -1040,6 +1045,10 @@ type DustInitialUtxo implements DustLedgerEvent {
 	"""
 	eventIndex: Int!
 	"""
+	The position of the last event of this grouping: the tip of a stream of them.
+	"""
+	last: LedgerEventPosition!
+	"""
 	The dust output.
 	"""
 	output: DustOutput!
@@ -1056,6 +1065,7 @@ interface DustLedgerEvent {
 	blockHeight: Int!
 	transactionIndex: Int!
 	eventIndex: Int!
+	last: LedgerEventPosition!
 }
 
 """
@@ -1174,6 +1184,10 @@ type DustSpendProcessed implements DustLedgerEvent {
 	indexed.
 	"""
 	eventIndex: Int!
+	"""
+	The position of the last event of this grouping: the tip of a stream of them.
+	"""
+	last: LedgerEventPosition!
 }
 
 """
@@ -1224,6 +1238,11 @@ type FirstValidEpoch {
 }
 
 scalar HexEncoded
+
+"""
+A position in the order of ledger events: the start of a block, or a ledger event. Opaque, but positions sort in chain order as strings.
+"""
+scalar LedgerEventPosition @specifiedBy(url: "https://github.com/midnightntwrk/midnight-indexer/blob/main/docs/api/v4/positions.md")
 
 """
 A Merkle tree collapsed update between two indices.
@@ -1277,6 +1296,11 @@ type MiscContractEvent implements ContractEvent @beta {
 	indexed.
 	"""
 	eventIndex: Int!
+	"""
+	The position of the last contract event matching the query or stream: its tip. Nested
+	under a transaction or contract action, the last of all contract events.
+	"""
+	last: LedgerEventPosition!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -1345,6 +1369,10 @@ type ParamChange implements DustLedgerEvent {
 	indexed.
 	"""
 	eventIndex: Int!
+	"""
+	The position of the last event of this grouping: the tip of a stream of them.
+	"""
+	last: LedgerEventPosition!
 }
 
 type PausedEvent implements ContractEvent @beta {
@@ -1377,6 +1405,11 @@ type PausedEvent implements ContractEvent @beta {
 	indexed.
 	"""
 	eventIndex: Int!
+	"""
+	The position of the last contract event matching the query or stream: its tip. Nested
+	under a transaction or contract action, the last of all contract events.
+	"""
+	last: LedgerEventPosition!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -1789,6 +1822,11 @@ type ShieldedBurnEvent implements ContractEvent @beta {
 	"""
 	eventIndex: Int!
 	"""
+	The position of the last contract event matching the query or stream: its tip. Nested
+	under a transaction or contract action, the last of all contract events.
+	"""
+	last: LedgerEventPosition!
+	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
 	version: Int!
@@ -1844,6 +1882,11 @@ type ShieldedMintEvent implements ContractEvent @beta {
 	indexed.
 	"""
 	eventIndex: Int!
+	"""
+	The position of the last contract event matching the query or stream: its tip. Nested
+	under a transaction or contract action, the last of all contract events.
+	"""
+	last: LedgerEventPosition!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -1939,6 +1982,11 @@ type ShieldedReceiveEvent implements ContractEvent @beta {
 	"""
 	eventIndex: Int!
 	"""
+	The position of the last contract event matching the query or stream: its tip. Nested
+	under a transaction or contract action, the last of all contract events.
+	"""
+	last: LedgerEventPosition!
+	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
 	version: Int!
@@ -2000,6 +2048,11 @@ type ShieldedSpendEvent implements ContractEvent @beta {
 	indexed.
 	"""
 	eventIndex: Int!
+	"""
+	The position of the last contract event matching the query or stream: its tip. Nested
+	under a transaction or contract action, the last of all contract events.
+	"""
+	last: LedgerEventPosition!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -2208,11 +2261,11 @@ type Subscription {
 	"""
 	contractActions(address: HexEncoded!, offset: BlockOffset): ContractAction!
 	"""
-	Subscribe to contract events matching the given filter, starting at the given event ID
-	(inclusive) and returning events in monotonic ID order; completes once the chain has
-	reached `filter.toBlock` if that is set.
+	Subscribe to contract events matching the given filter, from the given position on, or
+	starting at the given event ID (inclusive), in chain order; completes once the chain has
+	reached `filter.toBlock` if that is set. `from` excludes both `id` and `filter.fromBlock`.
 	"""
-	contractEvents(filter: ContractEventFilter!, id: Int): ContractEvent! @beta
+	contractEvents(filter: ContractEventFilter!, id: Int, from: LedgerEventPosition): ContractEvent! @beta
 	"""
 	Subscribe to a dust address's generations as a consistent snapshot at `blockHash`. The
 	wallet's owned generation entries, interleaved with collapsed Merkle tree updates for the
@@ -2224,9 +2277,10 @@ type Subscription {
 	"""
 	dustGenerations(dustAddress: DustAddress!, blockHash: HexEncoded!, dtimeCutoffHeight: Int!): DustGenerationsEvent! @beta
 	"""
-	Subscribe to dust ledger events starting at the given ID or at the very start if omitted.
+	Subscribe to dust ledger events from the given position on, or from the given ID on, or
+	from the very start if both are omitted. `from` and `id` are exclusive.
 	"""
-	dustLedgerEvents(id: Int): DustLedgerEvent!
+	dustLedgerEvents(id: Int, from: LedgerEventPosition): DustLedgerEvent!
 	"""
 	Subscribe to transactions containing dust nullifiers whose 32-byte little-endian form
 	starts with one of the provided prefixes. Returns transaction and block references for
@@ -2251,9 +2305,10 @@ type Subscription {
 	"""
 	unshieldedTransactions(address: UnshieldedAddress!, transactionId: Int): UnshieldedTransactionsEvent!
 	"""
-	Subscribe to zswap ledger events starting at the given ID or at the very start if omitted.
+	Subscribe to zswap ledger events from the given position on, or from the given ID on, or
+	from the very start if both are omitted. `from` and `id` are exclusive.
 	"""
-	zswapLedgerEvents(id: Int): ZswapLedgerEvent!
+	zswapLedgerEvents(id: Int, from: LedgerEventPosition): ZswapLedgerEvent!
 }
 
 """
@@ -2456,6 +2511,11 @@ type UnpausedEvent implements ContractEvent @beta {
 	"""
 	eventIndex: Int!
 	"""
+	The position of the last contract event matching the query or stream: its tip. Nested
+	under a transaction or contract action, the last of all contract events.
+	"""
+	last: LedgerEventPosition!
+	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
 	version: Int!
@@ -2505,6 +2565,11 @@ type UnshieldedBurnEvent implements ContractEvent @beta {
 	indexed.
 	"""
 	eventIndex: Int!
+	"""
+	The position of the last contract event matching the query or stream: its tip. Nested
+	under a transaction or contract action, the last of all contract events.
+	"""
+	last: LedgerEventPosition!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -2566,6 +2631,11 @@ type UnshieldedMintEvent implements ContractEvent @beta {
 	"""
 	eventIndex: Int!
 	"""
+	The position of the last contract event matching the query or stream: its tip. Nested
+	under a transaction or contract action, the last of all contract events.
+	"""
+	last: LedgerEventPosition!
+	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
 	version: Int!
@@ -2625,6 +2695,11 @@ type UnshieldedReceiveEvent implements ContractEvent @beta {
 	indexed.
 	"""
 	eventIndex: Int!
+	"""
+	The position of the last contract event matching the query or stream: its tip. Nested
+	under a transaction or contract action, the last of all contract events.
+	"""
+	last: LedgerEventPosition!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -2689,6 +2764,11 @@ type UnshieldedSpendEvent implements ContractEvent @beta {
 	indexed.
 	"""
 	eventIndex: Int!
+	"""
+	The position of the last contract event matching the query or stream: its tip. Nested
+	under a transaction or contract action, the last of all contract events.
+	"""
+	last: LedgerEventPosition!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -2850,6 +2930,10 @@ type ZswapLedgerEvent {
 	indexed.
 	"""
 	eventIndex: Int!
+	"""
+	The position of the last event of this grouping: the tip of a stream of them.
+	"""
+	last: LedgerEventPosition!
 }
 
 """
@@ -2877,6 +2961,10 @@ directive @oneOf on INPUT_OBJECT
 Directs the executor to skip this field or fragment when the `if` argument is true.
 """
 directive @skip(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
+"""
+Provides a scalar specification URL for specifying the behavior of custom scalar types.
+"""
+directive @specifiedBy(url: String!) on SCALAR
 schema {
 	query: Query
 	mutation: Mutation

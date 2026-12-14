@@ -32,7 +32,7 @@ use crate::{
         ApiResult,
         v4::{
             HexDecodeError, HexEncodable, HexEncoded, directives::beta, get_transaction_by_id,
-            legacy_id::Legacy, transaction::Transaction,
+            legacy_id::Legacy, position::LedgerEventPosition, transaction::Transaction,
         },
     },
 };
@@ -178,6 +178,7 @@ pub struct ContractEventFilter {
     field(name = "block_height", ty = "&u32"),
     field(name = "transaction_index", ty = "&u32"),
     field(name = "event_index", ty = "&u32"),
+    field(name = "last", ty = "&LedgerEventPosition"),
     field(name = "version", ty = "&u32"),
     field(name = "contract_address", ty = "&HexEncoded"),
     field(name = "transaction_id", ty = "&Legacy<TransactionId>"),
@@ -210,6 +211,7 @@ struct Base {
     block_height: u32,
     transaction_index: u32,
     event_index: u32,
+    last: LedgerEventPosition,
     contract_address: HexEncoded,
     transaction_id: Legacy<TransactionId>,
 }
@@ -224,6 +226,7 @@ impl Base {
             block_height: row.block_height,
             transaction_index: row.transaction_index,
             event_index: row.event_index,
+            last: row.last().into(),
             version,
             contract_address: row.contract_address.hex_encode(),
             transaction_id: Legacy(row.transaction_id),
@@ -256,6 +259,9 @@ where
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     pub event_index: u32,
+    /// The position of the last contract event matching the query or stream: its tip. Nested
+    /// under a transaction or contract action, the last of all contract events.
+    pub last: LedgerEventPosition,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -300,6 +306,9 @@ where
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     pub event_index: u32,
+    /// The position of the last contract event matching the query or stream: its tip. Nested
+    /// under a transaction or contract action, the last of all contract events.
+    pub last: LedgerEventPosition,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -350,6 +359,9 @@ where
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     pub event_index: u32,
+    /// The position of the last contract event matching the query or stream: its tip. Nested
+    /// under a transaction or contract action, the last of all contract events.
+    pub last: LedgerEventPosition,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -398,6 +410,9 @@ where
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     pub event_index: u32,
+    /// The position of the last contract event matching the query or stream: its tip. Nested
+    /// under a transaction or contract action, the last of all contract events.
+    pub last: LedgerEventPosition,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -449,6 +464,9 @@ where
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     pub event_index: u32,
+    /// The position of the last contract event matching the query or stream: its tip. Nested
+    /// under a transaction or contract action, the last of all contract events.
+    pub last: LedgerEventPosition,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -499,6 +517,9 @@ where
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     pub event_index: u32,
+    /// The position of the last contract event matching the query or stream: its tip. Nested
+    /// under a transaction or contract action, the last of all contract events.
+    pub last: LedgerEventPosition,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -549,6 +570,9 @@ where
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     pub event_index: u32,
+    /// The position of the last contract event matching the query or stream: its tip. Nested
+    /// under a transaction or contract action, the last of all contract events.
+    pub last: LedgerEventPosition,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -597,6 +621,9 @@ where
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     pub event_index: u32,
+    /// The position of the last contract event matching the query or stream: its tip. Nested
+    /// under a transaction or contract action, the last of all contract events.
+    pub last: LedgerEventPosition,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -649,6 +676,9 @@ where
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     pub event_index: u32,
+    /// The position of the last contract event matching the query or stream: its tip. Nested
+    /// under a transaction or contract action, the last of all contract events.
+    pub last: LedgerEventPosition,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -691,6 +721,9 @@ where
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     pub event_index: u32,
+    /// The position of the last contract event matching the query or stream: its tip. Nested
+    /// under a transaction or contract action, the last of all contract events.
+    pub last: LedgerEventPosition,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -737,6 +770,9 @@ where
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     pub event_index: u32,
+    /// The position of the last contract event matching the query or stream: its tip. Nested
+    /// under a transaction or contract action, the last of all contract events.
+    pub last: LedgerEventPosition,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -787,6 +823,7 @@ where
                     block_height: base.block_height,
                     transaction_index: base.transaction_index,
                     event_index: base.event_index,
+                    last: base.last,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -811,6 +848,7 @@ where
                     block_height: base.block_height,
                     transaction_index: base.transaction_index,
                     event_index: base.event_index,
+                    last: base.last,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -839,6 +877,7 @@ where
                     block_height: base.block_height,
                     transaction_index: base.transaction_index,
                     event_index: base.event_index,
+                    last: base.last,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -864,6 +903,7 @@ where
                     block_height: base.block_height,
                     transaction_index: base.transaction_index,
                     event_index: base.event_index,
+                    last: base.last,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -890,6 +930,7 @@ where
                     block_height: base.block_height,
                     transaction_index: base.transaction_index,
                     event_index: base.event_index,
+                    last: base.last,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -918,6 +959,7 @@ where
                     block_height: base.block_height,
                     transaction_index: base.transaction_index,
                     event_index: base.event_index,
+                    last: base.last,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -945,6 +987,7 @@ where
                     block_height: base.block_height,
                     transaction_index: base.transaction_index,
                     event_index: base.event_index,
+                    last: base.last,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -971,6 +1014,7 @@ where
                     block_height: base.block_height,
                     transaction_index: base.transaction_index,
                     event_index: base.event_index,
+                    last: base.last,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -991,6 +1035,7 @@ where
                     block_height: base.block_height,
                     transaction_index: base.transaction_index,
                     event_index: base.event_index,
+                    last: base.last,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -1008,6 +1053,7 @@ where
                     block_height: base.block_height,
                     transaction_index: base.transaction_index,
                     event_index: base.event_index,
+                    last: base.last,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -1030,6 +1076,7 @@ where
                     block_height: base.block_height,
                     transaction_index: base.transaction_index,
                     event_index: base.event_index,
+                    last: base.last,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -1201,6 +1248,9 @@ mod tests {
             block_height: 3,
             transaction_index: 1,
             event_index: 2,
+            last_block_height: 9,
+            last_transaction_index: 0,
+            last_event_index: 0,
         }
     }
 
@@ -1431,6 +1481,9 @@ mod more_tests {
             block_height: 1,
             transaction_index: 0,
             event_index: 0,
+            last_block_height: 9,
+            last_transaction_index: 0,
+            last_event_index: 0,
         }
     }
 

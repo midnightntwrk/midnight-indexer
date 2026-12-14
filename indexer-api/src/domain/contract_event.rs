@@ -15,6 +15,7 @@
 //! plus the `contract_address` envelope column. Used by the `contractEvents`
 //! query and subscription resolvers.
 
+use crate::domain::LedgerEventPoint;
 use indexer_common::domain::{
     ByteVec, LedgerEventAttributes, ProtocolVersion, SerializedLedgerEvent,
     id::{
@@ -63,4 +64,24 @@ pub struct ContractEventRow {
     /// The index of the event in its transaction's ledger events.
     #[sqlx(try_from = "i64")]
     pub event_index: u32,
+    /// The block height of the last event matching the query or stream, its tip.
+    #[sqlx(try_from = "i64")]
+    pub last_block_height: u32,
+    /// The transaction index of the tip.
+    #[sqlx(try_from = "i64")]
+    pub last_transaction_index: u32,
+    /// The event index of the tip.
+    #[sqlx(try_from = "i64")]
+    pub last_event_index: u32,
+}
+
+impl ContractEventRow {
+    /// The point of the last event matching the query or stream, its tip.
+    pub fn last(&self) -> LedgerEventPoint {
+        LedgerEventPoint {
+            height: self.last_block_height,
+            transaction_index: self.last_transaction_index,
+            event_index: self.last_event_index,
+        }
+    }
 }

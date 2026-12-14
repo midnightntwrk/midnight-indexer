@@ -16,9 +16,10 @@
 
 use crate::{
     domain::{
-        Transaction,
+        LedgerEventPoint, LedgerEventStart, Transaction,
         storage::{
             bridge::{BridgeEventFilter, BridgeStorage},
+            contract_event::{ContractEventFilter, ContractEventStorage},
             dust_generations::DustGenerationsStorage,
             ledger_events::LedgerEventStorage,
             shielded_nullifiers::ShieldedNullifiersStorage,
@@ -30,7 +31,7 @@ use crate::{
 use futures::TryStreamExt;
 use indexer_common::{
     domain::{
-        LedgerEventGrouping, ProtocolVersion,
+        LedgerEventAttributes, LedgerEventGrouping, ProtocolVersion,
         id::{LedgerEvent as LedgerEventId, Transaction as TransactionId},
     },
     infra::{
@@ -47,8 +48,10 @@ fn batch_size() -> NonZeroU32 {
     NonZeroU32::new(10).unwrap()
 }
 
-/// Block 3 with transactions 10 and 11 at indices 0 and 1; transaction 11 with ledger events at
-/// indices 0 and 2, a zswap and a DUST nullifier; and a bridge event at Substrate event index 5.
+/// Block 3 with transactions 10 and 11 at indices 0 and 1; transaction 11 with zswap events at
+/// indices 0 and 2 and a DUST event at index 1 between them, a zswap and a DUST nullifier; and a
+/// bridge event at Substrate event index 5. No block 4. Block 5 with transaction 12 at index 0,
+/// with a zswap event at index 1 and contract events of contracts A and B at indices 2 and 3.
 async fn storage() -> (impl Sized, Storage) {
     let dir = tempfile::tempdir().expect("create tempdir");
     let url = dir.path().join("indexer.sqlite").display().to_string();
@@ -111,6 +114,7 @@ async fn seed(pool: &SqlitePool) {
         )
         VALUES
             (20, 11, 0, 'ZswapOutput', 'Zswap', X'00', '\"ZswapOutput\"'),
+            (21, 11, 1, 'ParamChange', 'Dust', X'00', '\"ParamChange\"'),
             (22, 11, 2, 'ZswapOutput', 'Zswap', X'00', '\"ZswapOutput\"');
 
         INSERT INTO zswap_nullifiers (nullifier, transaction_id, block_id)
@@ -127,6 +131,216 @@ async fn seed(pool: &SqlitePool) {
     .execute(&**pool)
     .await
     .expect("seed items");
+
+    let protocol_version = PROTOCOL_VERSION.into_i64();
+    sqlx::raw_sql(&format!(
+        indoc! {"
+            INSERT INTO blocks (
+                id, hash, height, protocol_version, parent_hash, timestamp,
+                zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+                transaction_total, contract_action_total, block_event_total, ledger_event_total
+            )
+            VALUES (5, X'05', 5, {0}, zeroblob(32), 0, X'00', X'00', X'00', 13, 0, 6, 27);
+
+            INSERT INTO transactions (
+                id, block_id, transaction_index, variant, hash, protocol_version, raw
+            )
+            VALUES (12, 5, 0, 'Regular', zeroblob(32), {0}, X'00');
+
+            INSERT INTO ledger_events (
+                id, transaction_id, event_index, variant, grouping, raw, attributes
+            )
+            VALUES (23, 12, 1, 'ZswapOutput', 'Zswap', X'00', '\"ZswapOutput\"');
+        "},
+        protocol_version
+    ))
+    .execute(&**pool)
+    .await
+    .expect("seed block 5");
+
+    for (id, index, address) in [(24, 2, CONTRACT_A), (25, 3, CONTRACT_B)] {
+        let attributes = LedgerEventAttributes::ContractMisc {
+            version: 1,
+            entry_point: vec![1].into(),
+            name: vec![2].into(),
+            payload: vec![3].into(),
+        };
+        sqlx::query(indoc! {"
+            INSERT INTO ledger_events (
+                id, transaction_id, event_index, variant, grouping, raw, attributes,
+                contract_address
+            )
+            VALUES ($1, 12, $2, 'Misc', 'Contract', X'00', $3, $4)
+        "})
+        .bind(id)
+        .bind(index)
+        .bind(serde_json::to_string(&attributes).expect("serialize attributes"))
+        .bind(address.as_slice())
+        .execute(&**pool)
+        .await
+        .expect("seed contract event");
+    }
+}
+
+const CONTRACT_A: [u8; 32] = [0xa; 32];
+const CONTRACT_B: [u8; 32] = [0xb; 32];
+
+fn point(height: u32, transaction_index: u32, event_index: u32) -> LedgerEventStart {
+    LedgerEventStart::Point(LedgerEventPoint {
+        height,
+        transaction_index,
+        event_index,
+    })
+}
+
+async fn ledger_event_ids(
+    storage: &Storage,
+    grouping: LedgerEventGrouping,
+    start: LedgerEventStart,
+) -> Vec<u64> {
+    storage
+        .get_ledger_events(grouping, start, NonZeroU32::MIN)
+        .await
+        .map_ok(|event| u64::from(event.id))
+        .try_collect()
+        .await
+        .expect("get ledger events")
+}
+
+/// A stream from a point starts at the first event of its grouping at or after the point: the
+/// point's own event, or the next one if there is none or it is of another grouping. An event index
+/// past the end of a transaction, or a transaction without events, moves on to event 0 of the next
+/// transaction; a missing block to the next block; and a point past the tip gives nothing yet.
+#[tokio::test]
+async fn ledger_events_start_at_or_after_a_point() {
+    let (_dir, storage) = storage().await;
+    let zswap = |start| ledger_event_ids(&storage, LedgerEventGrouping::Zswap, start);
+
+    assert_eq!(
+        zswap(point(3, 1, 0)).await,
+        [20, 22, 23],
+        "the point's event"
+    );
+    assert_eq!(
+        zswap(point(3, 1, 1)).await,
+        [22, 23],
+        "another grouping's event"
+    );
+    assert_eq!(
+        zswap(point(3, 1, 3)).await,
+        [23],
+        "past the transaction's last event"
+    );
+    assert_eq!(
+        zswap(point(3, 0, 5)).await,
+        [20, 22, 23],
+        "a transaction without events"
+    );
+    assert_eq!(
+        zswap(point(3, 0, 0)).await,
+        [20, 22, 23],
+        "the start of a block"
+    );
+    assert_eq!(
+        zswap(point(4, 0, 0)).await,
+        [23],
+        "a block without transactions"
+    );
+    assert_eq!(zswap(point(6, 0, 0)).await, [] as [u64; 0], "past the tip");
+    assert_eq!(
+        zswap(LedgerEventStart::Id(LedgerEventId::nth(0))).await,
+        [20, 22, 23],
+        "from the start"
+    );
+
+    let dust = |start| ledger_event_ids(&storage, LedgerEventGrouping::Dust, start);
+    assert_eq!(dust(point(3, 1, 1)).await, [21]);
+    assert_eq!(dust(point(3, 1, 2)).await, [] as [u64; 0]);
+}
+
+/// Every event carries the position of the last event of its grouping, also nested under a
+/// transaction.
+#[tokio::test]
+async fn ledger_events_carry_the_tip_of_their_grouping() {
+    let (_dir, storage) = storage().await;
+
+    let streamed = storage
+        .get_ledger_events(LedgerEventGrouping::Zswap, point(3, 1, 0), batch_size())
+        .await
+        .try_collect::<Vec<_>>()
+        .await
+        .expect("get ledger events");
+    let nested = storage
+        .get_ledger_events_by_transaction_id(LedgerEventGrouping::Zswap, TransactionId::nth(11))
+        .await
+        .expect("get ledger events by transaction");
+
+    let tip = LedgerEventPoint {
+        height: 5,
+        transaction_index: 0,
+        event_index: 1,
+    };
+    for event in streamed.iter().chain(&nested) {
+        assert_eq!(event.last(), tip);
+        assert_eq!(event.max_id, LedgerEventId::nth(23));
+    }
+    assert_eq!(nested.len(), 2);
+}
+
+/// Contract events start at a point too, and carry the last event matching the filter: contract
+/// A's, not B's, which comes after it.
+#[tokio::test]
+async fn contract_events_start_at_a_point_and_carry_the_tip_of_their_filter() {
+    let (_dir, storage) = storage().await;
+    let filter = ContractEventFilter {
+        contract_address: CONTRACT_A.to_vec().into(),
+        variants: vec![],
+        field_prefixes: vec![],
+        from_block: None,
+        to_block: None,
+        transaction_hash: None,
+    };
+
+    let rows = storage
+        .get_contract_events_from(&filter, point(4, 0, 0), batch_size())
+        .await
+        .try_collect::<Vec<_>>()
+        .await
+        .expect("get contract events");
+    assert_eq!(
+        rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [LedgerEventId::nth(24)]
+    );
+    assert_eq!(
+        rows[0].last(),
+        LedgerEventPoint {
+            height: 5,
+            transaction_index: 0,
+            event_index: 2,
+        }
+    );
+    assert_eq!(
+        rows[0].max_id,
+        LedgerEventId::nth(25),
+        "the deprecated maxId is of all contract events"
+    );
+
+    let page = storage
+        .get_contract_events(&filter, 10, 0)
+        .await
+        .expect("get contract events");
+    assert_eq!(
+        page.iter().map(|row| row.last()).collect::<Vec<_>>(),
+        [rows[0].last()]
+    );
+
+    let past = storage
+        .get_contract_events_from(&filter, point(5, 0, 3), batch_size())
+        .await
+        .try_collect::<Vec<_>>()
+        .await
+        .expect("get contract events");
+    assert!(past.is_empty(), "contract B's event does not match");
 }
 
 #[tokio::test]
@@ -136,7 +350,7 @@ async fn ledger_events_carry_their_position() {
     let events = storage
         .get_ledger_events(
             LedgerEventGrouping::Zswap,
-            LedgerEventId::nth(0),
+            LedgerEventStart::Id(LedgerEventId::nth(0)),
             batch_size(),
         )
         .await
@@ -149,7 +363,7 @@ async fn ledger_events_carry_their_position() {
             .iter()
             .map(|e| (e.block_height, e.transaction_index, e.event_index))
             .collect::<Vec<_>>(),
-        [(3, 1, 0), (3, 1, 2)]
+        [(3, 1, 0), (3, 1, 2), (5, 0, 1)]
     );
 }
 

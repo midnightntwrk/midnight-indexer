@@ -23,13 +23,14 @@
 //! `shielded_nullifier_transactions`.
 
 use crate::{
-    domain::{ContractEventRow, storage::Storage},
+    domain::{ContractEventRow, LedgerEventStart, storage::Storage},
     infra::api::{
         ApiError, ApiResult, ContextExt, ResultExt,
         v4::{
             contract_event::{ContractEvent, ContractEventFilter},
             directives::beta,
             legacy_id::LegacyId,
+            position::LedgerEventPosition,
         },
     },
 };
@@ -61,27 +62,42 @@ where
     S: Storage,
     B: Subscriber,
 {
-    /// Subscribe to contract events matching the given filter, starting at the given event ID
-    /// (inclusive) and returning events in monotonic ID order; completes once the chain has
-    /// reached `filter.toBlock` if that is set.
+    /// Subscribe to contract events matching the given filter, from the given position on, or
+    /// starting at the given event ID (inclusive), in chain order; completes once the chain has
+    /// reached `filter.toBlock` if that is set. `from` excludes both `id` and `filter.fromBlock`.
     #[graphql(directive = beta::apply())]
     async fn contract_events<'a>(
         &self,
         cx: &'a Context<'a>,
         filter: ContractEventFilter,
         id: Option<LegacyId>,
+        from: Option<LedgerEventPosition>,
     ) -> Result<impl Stream<Item = ApiResult<ContractEvent<S>>> + use<'a, S, B>, ApiError> {
         let filter = filter
             .into_domain()
             .map_err(|error| ApiError::client("invalid contract event filter", error))?;
 
-        // From the given event on, or from the start; an identifier from here on.
-        let id = id
-            .and_then(Option::<LedgerEventId>::from)
-            .unwrap_or_default();
-        // Identifiers are i64 in the database; reject ones beyond that range up front instead of
-        // letting the SQL bind wrap negative and replay the full history.
-        i64::try_from(u64::from(id)).map_err_into_client_error(|| "id out of range")?;
+        let start = match (from, id) {
+            (Some(_), Some(_)) => {
+                return Err(ApiError::client_message("`from` and `id` are exclusive"));
+            }
+            (Some(_), None) if filter.from_block.is_some() => {
+                return Err(ApiError::client_message(
+                    "`from` and `filter.fromBlock` are exclusive",
+                ));
+            }
+            (Some(from), None) => LedgerEventStart::Point(from.into()),
+            (None, id) => {
+                // From the given event on, or from the start.
+                let id = id
+                    .and_then(Option::<LedgerEventId>::from)
+                    .unwrap_or_default();
+                // Identifiers are i64 in the database; reject ones beyond that range up front
+                // instead of letting the SQL bind wrap negative and replay the full history.
+                i64::try_from(u64::from(id)).map_err_into_client_error(|| "id out of range")?;
+                LedgerEventStart::Id(id)
+            }
+        };
 
         let quota_guard = cx
             .get_subscription_quotas()
@@ -101,24 +117,21 @@ where
 
         let contract_events = try_stream! {
             let _hold = quota_guard;
-            let mut id = id;
+            // Until an event is streamed, a start point is resolved again with each block: it may
+            // be past the tip.
+            let mut start = start;
 
             // Stream existing contract events.
             let last_round = reached_to_block(storage, to_block).await?;
-            debug!(id:% = LegacyId::from(id); "streaming existing contract events");
-            let rows = storage.get_contract_events_from_id(&filter, id, batch_size).await;
+            debug!(start:?; "streaming existing contract events");
+            let rows = storage.get_contract_events_from(&filter, start, batch_size).await;
             let mut rows = pin!(rows);
             while let Some(row) = get_next_row(&mut rows)
                 .await
-                .map_err_into_server_error(|| {
-                    format!(
-                        "get next contract event at id {}",
-                        LegacyId::from(id)
-                    )
-                })?
+                .map_err_into_server_error(|| format!("get next contract event from {start:?}"))?
             {
                 let event_id = row.id;
-                id = event_id.after();
+                start = LedgerEventStart::Id(event_id.after());
                 yield ContractEvent::try_from(row).map_err_into_server_error(|| {
                     format!("unexpected contract event row at id {}", LegacyId::from(event_id))
                 })?;
@@ -129,7 +142,7 @@ where
             }
 
             // Stream live contract events.
-            debug!(id:% = LegacyId::from(id); "streaming live contract events");
+            debug!(start:?; "streaming live contract events");
             let mut block_indexed_stream = pin!(block_indexed_stream);
             while let Some(BlockIndexed { height, .. }) = block_indexed_stream
                 .try_next()
@@ -139,16 +152,16 @@ where
                 let last_round =
                     to_block.is_some_and(|to_block| height >= to_block);
 
-                let rows = storage.get_contract_events_from_id(&filter, id, batch_size).await;
+                let rows = storage.get_contract_events_from(&filter, start, batch_size).await;
                 let mut rows = pin!(rows);
                 while let Some(row) = get_next_row(&mut rows)
                     .await
                     .map_err_into_server_error(|| {
-                        format!("get next contract event at id {}", LegacyId::from(id))
+                        format!("get next contract event from {start:?}")
                     })?
                 {
                     let event_id = row.id;
-                    id = event_id.after();
+                    start = LedgerEventStart::Id(event_id.after());
                     yield ContractEvent::try_from(row).map_err_into_server_error(|| {
                         format!("unexpected contract event row at id {}", LegacyId::from(event_id))
                     })?;

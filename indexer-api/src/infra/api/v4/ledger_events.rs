@@ -13,7 +13,7 @@
 
 use crate::{
     domain::LedgerEvent,
-    infra::api::v4::{HexEncodable, HexEncoded, legacy_id::Legacy},
+    infra::api::v4::{HexEncodable, HexEncoded, legacy_id::Legacy, position::LedgerEventPosition},
 };
 use async_graphql::{Interface, SimpleObject};
 use indexer_common::domain::{LedgerEventAttributes, id::LedgerEvent as LedgerEventId};
@@ -37,12 +37,15 @@ pub struct ZswapLedgerEvent {
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     event_index: u32,
+    /// The position of the last event of this grouping: the tip of a stream of them.
+    last: LedgerEventPosition,
 }
 
 impl TryFrom<LedgerEvent> for ZswapLedgerEvent {
     type Error = UnexpectedLedgerEvent;
 
     fn try_from(ledger_event: LedgerEvent) -> Result<Self, Self::Error> {
+        let last = LedgerEventPosition::from(ledger_event.last());
         match ledger_event.attributes {
             LedgerEventAttributes::ZswapInput { .. } | LedgerEventAttributes::ZswapOutput => {
                 Ok(Self {
@@ -53,6 +56,7 @@ impl TryFrom<LedgerEvent> for ZswapLedgerEvent {
                     block_height: ledger_event.block_height,
                     transaction_index: ledger_event.transaction_index,
                     event_index: ledger_event.event_index,
+                    last,
                 })
             }
 
@@ -71,7 +75,8 @@ impl TryFrom<LedgerEvent> for ZswapLedgerEvent {
     field(name = "protocol_version", ty = "&u32"),
     field(name = "block_height", ty = "&u32"),
     field(name = "transaction_index", ty = "&u32"),
-    field(name = "event_index", ty = "&u32")
+    field(name = "event_index", ty = "&u32"),
+    field(name = "last", ty = "&LedgerEventPosition")
 )]
 pub enum DustLedgerEvent {
     // A general parameter change; possibly conveys modified dust related parameters like
@@ -92,6 +97,7 @@ impl TryFrom<LedgerEvent> for DustLedgerEvent {
     type Error = UnexpectedLedgerEvent;
 
     fn try_from(ledger_event: LedgerEvent) -> Result<Self, Self::Error> {
+        let last = LedgerEventPosition::from(ledger_event.last());
         match ledger_event.attributes {
             LedgerEventAttributes::ParamChange => Ok(DustLedgerEvent::ParamChange(ParamChange {
                 id: Legacy(ledger_event.id),
@@ -101,6 +107,7 @@ impl TryFrom<LedgerEvent> for DustLedgerEvent {
                 block_height: ledger_event.block_height,
                 transaction_index: ledger_event.transaction_index,
                 event_index: ledger_event.event_index,
+                last,
             })),
 
             LedgerEventAttributes::DustInitialUtxo { output, .. } => {
@@ -112,6 +119,7 @@ impl TryFrom<LedgerEvent> for DustLedgerEvent {
                     block_height: ledger_event.block_height,
                     transaction_index: ledger_event.transaction_index,
                     event_index: ledger_event.event_index,
+                    last,
                     output: DustOutput {
                         nonce: output.nonce.hex_encode(),
                     },
@@ -127,6 +135,7 @@ impl TryFrom<LedgerEvent> for DustLedgerEvent {
                     block_height: ledger_event.block_height,
                     transaction_index: ledger_event.transaction_index,
                     event_index: ledger_event.event_index,
+                    last,
                 }),
             ),
 
@@ -139,6 +148,7 @@ impl TryFrom<LedgerEvent> for DustLedgerEvent {
                     block_height: ledger_event.block_height,
                     transaction_index: ledger_event.transaction_index,
                     event_index: ledger_event.event_index,
+                    last,
                 }))
             }
 
@@ -170,6 +180,8 @@ pub struct ParamChange {
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     event_index: u32,
+    /// The position of the last event of this grouping: the tip of a stream of them.
+    last: LedgerEventPosition,
 }
 
 // An initial dust UTXO.
@@ -190,6 +202,8 @@ pub struct DustInitialUtxo {
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     event_index: u32,
+    /// The position of the last event of this grouping: the tip of a stream of them.
+    last: LedgerEventPosition,
     /// The dust output.
     output: DustOutput,
 }
@@ -212,6 +226,8 @@ pub struct DustGenerationDtimeUpdate {
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     event_index: u32,
+    /// The position of the last event of this grouping: the tip of a stream of them.
+    last: LedgerEventPosition,
 }
 
 // A processed dust spend.
@@ -232,6 +248,8 @@ pub struct DustSpendProcessed {
     /// The index of the event in its transaction's ledger events, counting the variants not
     /// indexed.
     event_index: u32,
+    /// The position of the last event of this grouping: the tip of a stream of them.
+    last: LedgerEventPosition,
 }
 
 /// A dust output.

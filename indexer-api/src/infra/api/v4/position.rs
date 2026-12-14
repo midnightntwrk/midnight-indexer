@@ -16,6 +16,7 @@
 //! gives the variant. As every digit has a fixed width and the alphabet sorts like the values, the
 //! strings sort in chain order, and a block's position is a prefix of the positions in it.
 
+use crate::domain::LedgerEventPoint;
 use async_graphql::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
 use thiserror::Error;
 
@@ -151,6 +152,38 @@ impl Position for LedgerEventPosition {
                 event_index,
             }),
             _ => None,
+        }
+    }
+}
+
+impl From<LedgerEventPosition> for LedgerEventPoint {
+    fn from(position: LedgerEventPosition) -> Self {
+        match position {
+            // The start of a block is the point before its first event.
+            LedgerEventPosition::Block { height } => Self {
+                height,
+                transaction_index: 0,
+                event_index: 0,
+            },
+            LedgerEventPosition::Event {
+                height,
+                transaction_index,
+                event_index,
+            } => Self {
+                height,
+                transaction_index,
+                event_index,
+            },
+        }
+    }
+}
+
+impl From<LedgerEventPoint> for LedgerEventPosition {
+    fn from(point: LedgerEventPoint) -> Self {
+        Self::Event {
+            height: point.height,
+            transaction_index: point.transaction_index,
+            event_index: point.event_index,
         }
     }
 }

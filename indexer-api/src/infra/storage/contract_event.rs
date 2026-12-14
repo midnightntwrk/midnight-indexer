@@ -17,18 +17,21 @@
 
 use crate::{
     domain::{
-        ContractEventRow,
+        ContractEventRow, LedgerEventPoint, LedgerEventStart,
         storage::contract_event::{ContractEventFilter, ContractEventStorage},
     },
-    infra::storage::Storage,
+    infra::storage::{
+        Storage,
+        ledger_events::{push_last, push_start},
+    },
 };
 use async_stream::try_stream;
 use fastrace::trace;
 use futures::Stream;
-use indexer_common::domain::id::{
-    ContractAction as ContractActionId, LedgerEvent as LedgerEventId,
+use indexer_common::{
+    domain::{LedgerEventGrouping, id::ContractAction as ContractActionId},
+    stream::flatten_chunks,
 };
-use indexer_common::stream::flatten_chunks;
 use indoc::indoc;
 use std::num::NonZeroU32;
 
@@ -45,7 +48,7 @@ impl ContractEventStorage for Storage {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<ContractEventRow>, sqlx::Error> {
-        let mut query_builder = base_query_builder(filter);
+        let mut query_builder = base_query_builder(filter, None);
         query_builder
             .push(" ORDER BY ledger_events.id LIMIT ")
             .push_bind(limit as i64)
@@ -58,18 +61,19 @@ impl ContractEventStorage for Storage {
             .await
     }
 
-    async fn get_contract_events_from_id(
+    async fn get_contract_events_from(
         &self,
         filter: &ContractEventFilter,
-        mut id: LedgerEventId,
+        start: LedgerEventStart,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<ContractEventRow, sqlx::Error>> + Send {
         let chunks = try_stream! {
+            let mut start = start;
             loop {
-                let rows = self.get_contract_events_chunk(filter, id, batch_size).await?;
+                let rows = self.get_contract_events_chunk(filter, start, batch_size).await?;
 
                 match rows.last() {
-                    Some(last) => id = last.id.after(),
+                    Some(last) => start = LedgerEventStart::Id(last.id.after()),
                     None => break,
                 }
 
@@ -90,22 +94,11 @@ impl ContractEventStorage for Storage {
         }
 
         let rows = {
-            let mut query_builder = sqlx::QueryBuilder::<Db>::new(indoc! {"
-                SELECT
-                    ledger_events.id,
-                    ledger_events.contract_address,
-                    ledger_events.transaction_id,
-                    ledger_events.contract_action_id,
-                    ledger_events.raw,
-                    ledger_events.attributes,
-                    (SELECT MAX(id) FROM ledger_events WHERE grouping = 'Contract') AS max_id,
-                    transactions.protocol_version,
-                    -- A block's key is its height.
-                    transactions.block_id AS block_height,
-                    transactions.transaction_index,
-                    ledger_events.event_index
-                FROM ledger_events
-                INNER JOIN transactions ON transactions.id = ledger_events.transaction_id
+            // Nested under a contract action, events carry the tip of all contract events.
+            let mut query_builder = sqlx::QueryBuilder::<Db>::new("WITH ");
+            push_last(&mut query_builder, LedgerEventGrouping::Contract);
+            query_builder.push(SELECT_CONTRACT_EVENTS);
+            query_builder.push(indoc! {"
                 WHERE ledger_events.grouping = 'Contract'
                 AND ledger_events.contract_action_id IN (
             "});
@@ -131,19 +124,29 @@ impl ContractEventStorage for Storage {
 
 impl Storage {
     #[trace(properties = {
-        "id": "{id}",
+        "start": "{start:?}",
         "batch_size": "{batch_size}"
     })]
     async fn get_contract_events_chunk(
         &self,
         filter: &ContractEventFilter,
-        id: LedgerEventId,
+        start: LedgerEventStart,
         batch_size: NonZeroU32,
     ) -> Result<Vec<ContractEventRow>, sqlx::Error> {
-        let mut query_builder = base_query_builder(filter);
+        let point = match start {
+            LedgerEventStart::Point(point) => Some(point),
+            LedgerEventStart::Id(_) => None,
+        };
+        let mut query_builder = base_query_builder(filter, point);
+        match start {
+            LedgerEventStart::Id(id) => query_builder
+                .push(" AND ledger_events.id >= ")
+                .push_bind(id),
+            LedgerEventStart::Point(_) => {
+                query_builder.push(" AND ledger_events.id >= (SELECT id FROM start)")
+            }
+        };
         query_builder
-            .push(" AND ledger_events.id >= ")
-            .push_bind(id)
             .push(" ORDER BY ledger_events.id LIMIT ")
             .push_bind(batch_size.get() as i64);
 
@@ -154,29 +157,74 @@ impl Storage {
     }
 }
 
+/// Contract events with their transaction's protocol version, their position and the position of
+/// the common table expression `last`; the deprecated `max_id` is the highest contract event
+/// identifier.
+const SELECT_CONTRACT_EVENTS: &str = indoc! {"
+    SELECT
+        ledger_events.id,
+        ledger_events.contract_address,
+        ledger_events.transaction_id,
+        ledger_events.contract_action_id,
+        ledger_events.raw,
+        ledger_events.attributes,
+        (SELECT MAX(id) FROM ledger_events WHERE grouping = 'Contract') AS max_id,
+        transactions.protocol_version,
+        -- A block's identifier is its height.
+        transactions.block_id AS block_height,
+        transactions.transaction_index,
+        ledger_events.event_index,
+        last.last_block_height,
+        last.last_transaction_index,
+        last.last_event_index
+    FROM ledger_events
+    INNER JOIN transactions ON transactions.id = ledger_events.transaction_id
+    CROSS JOIN last
+"};
+
 /// Shared SELECT + WHERE construction for both the query and subscription paths; the caller
-/// appends ORDER/LIMIT/OFFSET as appropriate.
-fn base_query_builder<'a>(filter: &'a ContractEventFilter) -> sqlx::QueryBuilder<'a, Db> {
-    let mut query_builder = sqlx::QueryBuilder::<Db>::new(indoc! {"
-        SELECT
-            ledger_events.id,
-            ledger_events.contract_address,
-            ledger_events.transaction_id,
-            ledger_events.contract_action_id,
-            ledger_events.raw,
-            ledger_events.attributes,
-            (SELECT MAX(id) FROM ledger_events WHERE grouping = 'Contract') AS max_id,
-            transactions.protocol_version,
-            -- A block's key is its height.
-            transactions.block_id AS block_height,
-            transactions.transaction_index,
-            ledger_events.event_index
-        FROM ledger_events
-        INNER JOIN transactions ON transactions.id = ledger_events.transaction_id
+/// appends ORDER/LIMIT/OFFSET as appropriate. Every row carries the position of the last event
+/// matching the filter, `last`, computed in the same statement. With a start point, the common
+/// table expression `start` holds the identifier it resolves to.
+fn base_query_builder<'a>(
+    filter: &'a ContractEventFilter,
+    start: Option<LedgerEventPoint>,
+) -> sqlx::QueryBuilder<'a, Db> {
+    let mut query_builder = sqlx::QueryBuilder::<Db>::new("WITH ");
+    if let Some(point) = start {
+        push_start(&mut query_builder, point);
+        query_builder.push(", ");
+    }
+
+    query_builder.push(indoc! {"
+        last AS (
+            SELECT
+                transactions.block_id AS last_block_height,
+                transactions.transaction_index AS last_transaction_index,
+                ledger_events.event_index AS last_event_index
+            FROM ledger_events
+            INNER JOIN transactions ON transactions.id = ledger_events.transaction_id
+            INNER JOIN blocks ON blocks.id = transactions.block_id
+            WHERE ledger_events.grouping = 'Contract'
+    "});
+    push_filter(&mut query_builder, filter);
+    query_builder.push(" ORDER BY ledger_events.id DESC LIMIT 1) ");
+
+    query_builder.push(SELECT_CONTRACT_EVENTS);
+    query_builder.push(indoc! {"
         INNER JOIN blocks ON blocks.id = transactions.block_id
         WHERE ledger_events.grouping = 'Contract'
     "});
+    push_filter(&mut query_builder, filter);
 
+    query_builder
+}
+
+/// Push the conditions of the given filter, each starting with `AND`.
+fn push_filter<'a>(
+    query_builder: &mut sqlx::QueryBuilder<'a, Db>,
+    filter: &'a ContractEventFilter,
+) {
     query_builder
         .push(" AND ledger_events.contract_address = ")
         .push_bind(filter.contract_address.as_ref());
@@ -227,6 +275,4 @@ fn base_query_builder<'a>(filter: &'a ContractEventFilter) -> sqlx::QueryBuilder
             .push_bind(field_prefix.prefix.as_ref())
             .push(") ");
     }
-
-    query_builder
 }

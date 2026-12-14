@@ -732,6 +732,70 @@ mod tests {
         });
     }
 
+    /// A subscription's `from` excludes its deprecated cursor and, for contract events, the
+    /// filter's `fromBlock`; and a position is only taken in its canonical form.
+    #[tokio::test]
+    async fn test_from_conflicts_and_invalid_positions_are_client_errors() {
+        let schema = schema_builder::<NoopStorage, NoopStorage, NoopSubscriber>()
+            .data(NoopStorage)
+            .data(Metrics::default())
+            .data(NetworkId::try_from("undeployed").expect("network ID is valid"))
+            .finish();
+        let address = "00".repeat(32);
+
+        let cases = [
+            (
+                r#"subscription { dustLedgerEvents(id: 1, from: "1003GT90") { __typename } }"#
+                    .to_owned(),
+                "`from` and `id` are exclusive",
+            ),
+            (
+                r#"subscription { zswapLedgerEvents(id: 1, from: "1003GT90") { __typename } }"#
+                    .to_owned(),
+                "`from` and `id` are exclusive",
+            ),
+            (
+                format!(
+                    r#"subscription {{ contractEvents(filter: {{ contractAddress: "{address}" }}, id: 1, from: "1003GT90") {{ __typename }} }}"#
+                ),
+                "`from` and `id` are exclusive",
+            ),
+            (
+                format!(
+                    r#"subscription {{ contractEvents(filter: {{ contractAddress: "{address}", fromBlock: 3 }}, from: "1003GT90") {{ __typename }} }}"#
+                ),
+                "`from` and `filter.fromBlock` are exclusive",
+            ),
+            (
+                r#"subscription { dustLedgerEvents(from: "1003gt90") { __typename } }"#.to_owned(),
+                "invalid position digit",
+            ),
+            (
+                r#"subscription { zswapLedgerEvents(from: "100000000000005") { __typename } }"#
+                    .to_owned(),
+                "is not one this argument takes",
+            ),
+        ];
+
+        for (query, expected) in cases {
+            let response = schema
+                .execute_stream(Request::new(&query).data(PerConnectionCounter::default()))
+                .next()
+                .await
+                .expect("subscription yields a response");
+
+            let messages = response
+                .errors
+                .iter()
+                .map(|error| error.message.as_str())
+                .collect::<Vec<_>>();
+            assert!(
+                messages.iter().any(|message| message.contains(expected)),
+                "{query}: {messages:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn test_unknown_session_does_not_consume_quota() {
         let quota_config = QuotaConfig {

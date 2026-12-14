@@ -16,6 +16,7 @@
 //! given no cursor, and expects that first item.
 
 use crate::{
+    domain::LedgerEventStart,
     domain::storage::{
         bridge::{BridgeEventFilter, BridgeStorage},
         dust_generations::DustGenerationsStorage,
@@ -191,7 +192,7 @@ async fn first_ledger_event_is_streamed() {
     let ledger_events = storage
         .get_ledger_events(
             LedgerEventGrouping::Dust,
-            LedgerEventId::default(),
+            LedgerEventStart::Id(LedgerEventId::default()),
             batch_size(),
         )
         .await
