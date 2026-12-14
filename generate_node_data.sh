@@ -43,7 +43,7 @@ readonly node_dir="$(pwd)/.node/$node_version"
 #   v8     | 1.x                         | 0.30.0      | 0.15.0
 #   v9     | 2.1.0-beta.1 to 2.1.0       | 0.33.0-rc.2 | 0.18.0-rc.1
 #   v9     | 2.1.100+                    | 0.35.0      | 0.20.0
-#   v10    | 3.0.0-alpha.1+              | 0.37.0      | ledger 10 build
+#   v10    | 3.0.*                       | 0.37.0      | ledger 10 build
 #
 # The default follows node_version per the table above; set COMPACTC_VERSION
 # to override it. Ledger tokens token-issuer mints go to whichever wallet its

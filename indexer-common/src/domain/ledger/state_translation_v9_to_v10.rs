@@ -17,7 +17,7 @@
 //!
 //! The translation table is the ledger team's
 //! [`v9_to_v10_state_translation::StateTranslationTable`], pinned by commit to the
-//! exact crate `node-3.0.0-alpha.1` migrates with. Only the
+//! exact crate `node-3.0.0-beta.1` migrates with. Only the
 //! [`translate_ledger_state`] driver below is ours. The node drives the same
 //! table in `ledger/src/host_api/migration_9_to_10.rs::migrate_state_v9_to_v10`
 //! over the pallet's serialized arena root; the indexer already holds the typed
@@ -28,7 +28,7 @@
 //! At the fork boundary the indexer re-derives the ledger state and compares its
 //! key against the node's `StateKey`, so both must translate with the same table
 //! compiled against the same ledger crates. Every ledger crate in the workspace is
-//! pinned to the version and tag `node-3.0.0-alpha.1` resolves, and both pin this
+//! pinned to the version and tag `node-3.0.0-beta.1` resolves, and both pin this
 //! crate at the same commit.
 //!
 //! The v9 side reads through `midnight-storage` 3.x and the v10 side through 4.x.

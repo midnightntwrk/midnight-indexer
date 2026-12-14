@@ -29,7 +29,7 @@ unused_workspace_dependencies = "deny"
 # v8 and v9 come from crates.io; the ledger 10 release candidates resolve through the
 # `[patch.crates-io]` tags at the bottom of this file.
 #
-# These pins match midnight-node `node-3.0.0-alpha.1` crate for crate, and each carries
+# These pins match midnight-node `node-3.0.0-beta.1` crate for crate, and each carries
 # an `=` pin. Where the node declares a caret req, the pin holds the version the
 # node resolves to. The state translation crates build on these exact types, and
 # the fork-boundary block compares the arena root the indexer derives against the
@@ -146,7 +146,7 @@ walkdir                     = { version = "2.5", default-features = false }
 debug-assertions = false
 
 # Ledger 10 release candidate (ledger-10.1.0.0-rc.0), one isolate tag per crate, exactly as
-# midnight-node `node-3.0.0-alpha.1` patches them in. Only the ledger 10 majors match these,
+# midnight-node `node-3.0.0-beta.1` patches them in. Only the ledger 10 majors match these,
 # except `midnight-storage-core` 1.3.0, the one arena every ledger generation shares.
 [patch.crates-io]
 midnight-coin-structure   = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "coin-structure-4.0.0-rc.0" }
