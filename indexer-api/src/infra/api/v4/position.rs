@@ -70,13 +70,10 @@ fn decode(encoded: &str) -> Result<Vec<u32>, PositionError> {
 pub enum PositionError {
     #[error("unsupported position format version, expected {VERSION}")]
     Version,
-
     #[error("a position of {0} characters is not one this argument takes")]
     Length(usize),
-
     #[error("invalid position digit {0:?}, expected one of 0-9 and A-V")]
     Digit(char),
-
     #[error("position component {0} exceeds the maximum of {max}", max = u32::MAX)]
     Range(u64),
 }

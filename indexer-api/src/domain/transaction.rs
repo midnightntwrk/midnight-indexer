@@ -41,52 +41,36 @@ impl Transaction {
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct RegularTransaction {
     pub id: TransactionId,
-
     pub hash: TransactionHash,
-
     #[sqlx(try_from = "i64")]
     pub protocol_version: ProtocolVersion,
-
     #[debug(skip)]
     pub raw: SerializedTransaction,
-
     pub block_hash: BlockHash,
-
     /// The index of the transaction in its block, in execution order.
     #[sqlx(try_from = "i64")]
     pub transaction_index: u32,
     #[sqlx(json)]
     pub transaction_result: TransactionResult,
-
     #[debug(skip)]
     #[sqlx(skip)]
     pub identifiers: Vec<SerializedTransactionIdentifier>,
-
     #[debug(skip)]
     pub zswap_merkle_tree_root: SerializedZswapMerkleTreeRoot,
-
     pub zswap_start_index: ZswapIndex,
-
     pub zswap_end_index: ZswapIndex, // Exclusive, i.e. the next free index.
-
     #[sqlx(try_from = "i64")]
     pub dust_commitment_start_index: u64,
-
     #[sqlx(try_from = "i64")]
     pub dust_commitment_end_index: u64,
-
     #[sqlx(try_from = "i64")]
     pub dust_generation_start_index: u64,
-
     #[sqlx(try_from = "i64")]
     pub dust_generation_end_index: u64,
-
     #[sqlx(try_from = "SqlxOption<U128BeBytes>")]
     pub paid_fees: Option<u128>,
-
     #[sqlx(try_from = "SqlxOption<U128BeBytes>")]
     pub estimated_fees: Option<u128>,
-
     /// Set after the row is read, by looking up `bridge_claims` for this transaction. `Some` when
     /// the transaction is a `ClaimRewards` with `ClaimKind::CardanoBridge`, which the API surfaces
     /// as a `BridgeClaimTransaction` rather than a `RegularTransaction`. Boxed because it is
@@ -98,15 +82,11 @@ pub struct RegularTransaction {
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct SystemTransaction {
     pub id: TransactionId,
-
     pub hash: TransactionHash,
-
     #[sqlx(try_from = "i64")]
     pub protocol_version: ProtocolVersion,
-
     #[debug(skip)]
     pub raw: SerializedTransaction,
-
     pub block_hash: BlockHash,
     /// The index of the transaction in its block, in execution order.
     #[sqlx(try_from = "i64")]
