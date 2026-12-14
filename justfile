@@ -117,11 +117,14 @@ run-node node_version=latest_node_version:
     cp -r ./.node/{{node_version}}/ $node_dir
     # SIDECHAIN_BLOCK_BENEFICIARY specifies the wallet that receives block rewards and transaction fees (DUST).
     # This hex value is a public key that matches the one used in toolkit-e2e.sh.
+    # Docker Desktop for Mac's VirtioFS bind mounts make the node's Landlock sandbox deny writes to
+    # its own base path (midnightntwrk/midnight-node#2600).
     docker run \
         --name node \
         -p 9944:9944 \
         -e SHOW_CONFIG=false \
         -e CFG_PRESET=dev \
         -e SIDECHAIN_BLOCK_BENEFICIARY="04bcf7ad3be7a5c790460be82a713af570f22e0f801f6659ab8e84a52be6969e" \
+        {{ if os() == "macos" { "-e LANDLOCK=false" } else { "" } }} \
         -v $node_dir:/node \
         {{node_image}}:{{node_version}}

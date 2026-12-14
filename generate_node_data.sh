@@ -185,6 +185,8 @@ docker run \
 rm -rf "$token_issuer_build_dir"
 
 # Start the node container.
+# Docker Desktop for Mac's VirtioFS bind mounts make the node's Landlock sandbox deny writes to its
+# own base path (midnightntwrk/midnight-node#2600).
 docker run \
     -d \
     --name node \
@@ -193,6 +195,7 @@ docker run \
     -e CFG_PRESET=dev \
     -e SIDECHAIN_BLOCK_BENEFICIARY="04bcf7ad3be7a5c790460be82a713af570f22e0f801f6659ab8e84a52be6969e" \
     -e THRESHOLD=0 \
+    $([[ "$(uname -s)" == Darwin ]] && echo "-e LANDLOCK=false") \
     -v $node_dir:/node \
     $node_image
 

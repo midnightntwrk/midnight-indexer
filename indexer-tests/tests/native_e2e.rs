@@ -377,14 +377,20 @@ async fn start_node() -> anyhow::Result<NodeHandle> {
         .display()
         .to_string();
 
-    let node_container = GenericImage::new(NODE_IMAGE.as_str(), LATEST_NODE_VERSION.trim())
+    let node_image = GenericImage::new(NODE_IMAGE.as_str(), LATEST_NODE_VERSION.trim())
         .with_wait_for(WaitFor::message_on_stderr("9944"))
         .with_mount(Mount::bind_mount(node_path, "/node"))
         .with_env_var("SHOW_CONFIG", "false")
-        .with_env_var("CFG_PRESET", "dev")
-        .start()
-        .await
-        .context("start node container")?;
+        .with_env_var("CFG_PRESET", "dev");
+    // Docker Desktop for Mac's VirtioFS bind mounts make the node's Landlock sandbox deny writes
+    // to its own base path (midnightntwrk/midnight-node#2600).
+    let node_image = if cfg!(target_os = "macos") {
+        node_image.with_env_var("LANDLOCK", "false")
+    } else {
+        node_image
+    };
+
+    let node_container = node_image.start().await.context("start node container")?;
 
     let node_port = node_container
         .get_host_port_ipv4(9944)
