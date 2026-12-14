@@ -12,7 +12,10 @@
 // limitations under the License.
 
 use crate::{
-    domain::{LedgerEvent, storage::ledger_events::LedgerEventStorage},
+    domain::{
+        LedgerEvent,
+        storage::ledger_events::{LedgerEventPhase, LedgerEventStorage},
+    },
     infra::storage::Storage,
 };
 use async_stream::try_stream;
@@ -28,10 +31,11 @@ impl LedgerEventStorage for Storage {
         grouping: LedgerEventGrouping,
         mut id: u64,
         batch_size: NonZeroU32,
+        phase: LedgerEventPhase,
     ) -> impl Stream<Item = Result<LedgerEvent, sqlx::Error>> + Send {
         let chunks = try_stream! {
             loop {
-                let ledger_events = self.get_ledger_events(grouping, id, batch_size).await?;
+                let ledger_events = self.ledger_event_page(grouping, id, batch_size, phase).await?;
 
                 match ledger_events.last() {
                     Some(ledger_event) => id = ledger_event.id + 1,
@@ -78,11 +82,12 @@ impl Storage {
         "id": "{id}",
         "batch_size": "{batch_size}"
     })]
-    async fn get_ledger_events(
+    async fn ledger_event_page(
         &self,
         grouping: LedgerEventGrouping,
         id: u64,
         batch_size: NonZeroU32,
+        phase: LedgerEventPhase,
     ) -> Result<Vec<LedgerEvent>, sqlx::Error> {
         let query = indoc! {"
             SELECT
@@ -99,11 +104,14 @@ impl Storage {
             LIMIT $3
         "};
 
-        sqlx::query_as(query)
+        let page = sqlx::query_as(query)
             .bind(grouping)
             .bind(id as i64)
-            .bind(batch_size.get() as i64)
-            .fetch_all(&*self.pool)
-            .await
+            .bind(batch_size.get() as i64);
+
+        match phase {
+            LedgerEventPhase::CatchUp => self.fetch_replay_page(page).await,
+            LedgerEventPhase::Live => page.fetch_all(&*self.pool).await,
+        }
     }
 }

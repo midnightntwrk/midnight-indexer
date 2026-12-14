@@ -16,6 +16,13 @@ use futures::{Stream, stream};
 use indexer_common::domain::LedgerEventGrouping;
 use std::num::NonZeroU32;
 
+/// Initial replay and live reads share a cursor format but have different concurrency limits.
+#[derive(Clone, Copy, Debug)]
+pub enum LedgerEventPhase {
+    CatchUp,
+    Live,
+}
+
 #[trait_variant::make(Send)]
 pub trait LedgerEventStorage
 where
@@ -28,6 +35,7 @@ where
         grouping: LedgerEventGrouping,
         id: u64,
         batch_size: NonZeroU32,
+        phase: LedgerEventPhase,
     ) -> impl Stream<Item = Result<LedgerEvent, sqlx::Error>> + Send;
 
     /// Get the ledger events for the given grouping and transaction ID.
@@ -45,6 +53,7 @@ impl LedgerEventStorage for NoopStorage {
         grouping: LedgerEventGrouping,
         id: u64,
         batch_size: NonZeroU32,
+        phase: LedgerEventPhase,
     ) -> impl Stream<Item = Result<LedgerEvent, sqlx::Error>> + Send {
         stream::empty()
     }

@@ -12,7 +12,10 @@
 // limitations under the License.
 
 use crate::{
-    domain::{LedgerEvent, storage::Storage},
+    domain::{
+        LedgerEvent,
+        storage::{Storage, ledger_events::LedgerEventPhase},
+    },
     infra::api::{ApiResult, ContextExt, ResultExt, v4::ledger_events::DustLedgerEvent},
 };
 use async_graphql::{Context, Subscription};
@@ -66,7 +69,7 @@ where
             debug!(id; "streaming existing events");
 
             let ledger_events = storage
-                .get_ledger_events(LedgerEventGrouping::Dust, id, batch_size)
+                .get_ledger_events(LedgerEventGrouping::Dust, id, batch_size, LedgerEventPhase::CatchUp)
                 .await;
             let mut ledger_events = pin!(ledger_events);
             while let Some(ledger_event) = get_next_ledger_event(&mut ledger_events)
@@ -91,7 +94,7 @@ where
                 debug!(id; "streaming next events");
 
                 let ledger_events = storage
-                    .get_ledger_events(LedgerEventGrouping::Dust, id, batch_size)
+                    .get_ledger_events(LedgerEventGrouping::Dust, id, batch_size, LedgerEventPhase::Live)
                     .await;
                 let mut ledger_events = pin!(ledger_events);
                 while let Some(ledger_event) = get_next_ledger_event(&mut ledger_events)

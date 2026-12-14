@@ -200,11 +200,12 @@ impl DustGenerationsStorage for Storage {
                     break;
                 };
 
+                let last_page = entries.len() < batch_size.get() as usize;
                 for entry in entries {
                     yield entry;
                 }
 
-                if last_index >= end_index {
+                if last_page || last_index >= end_index {
                     break;
                 }
                 start_index = last_index + 1;
@@ -221,7 +222,6 @@ impl DustGenerationsStorage for Storage {
         batch_size: NonZeroU32,
         ledger_version: LedgerVersion,
     ) -> impl Stream<Item = Result<DustGenerationDtimeUpdateEntry, sqlx::Error>> + Send {
-        let pool = self.pool.clone();
         let dust_address = dust_address.to_vec();
         let dust_epoch = ledger_version.dust_epoch();
 
@@ -277,20 +277,21 @@ impl DustGenerationsStorage for Storage {
                     LIMIT $4
                 "};
 
-                let rows = sqlx::query_as::<_, DtimeUpdateRow>(query)
+                let page = sqlx::query_as::<_, DtimeUpdateRow>(query)
                     .bind(cutoff_block_id as i64)
-                    .bind(&dust_address[..])
+                    .bind(dust_address.clone())
                     .bind(after_event_id as i64)
                     .bind(batch_size.get() as i64)
                     .bind(upper_block_id as i64)
-                    .bind(dust_epoch)
-                    .fetch_all(&*pool)
-                    .await?;
+                    .bind(dust_epoch);
+                let rows = self.fetch_replay_page(page).await?;
 
                 let Some(last_event_id) = rows.last().map(|row| row.ledger_event_id) else {
                     break;
                 };
 
+                // The upper block is fixed. A short page already proves the delta is complete.
+                let last_page = rows.len() < batch_size.get() as usize;
                 for row in rows {
                     let DtimeUpdateRow {
                         ledger_event_id,
@@ -327,6 +328,9 @@ impl DustGenerationsStorage for Storage {
                     };
                 }
 
+                if last_page {
+                    break;
+                }
                 after_event_id = last_event_id as u64;
             }
         }

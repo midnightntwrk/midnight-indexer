@@ -35,7 +35,16 @@ mod transaction_identifier;
 use crate::domain;
 use chacha20poly1305::ChaCha20Poly1305;
 use indexer_common::infra::pool::sqlite::SqlitePool;
-use sqlx::QueryBuilder;
+use sqlx::{
+    FromRow, QueryBuilder,
+    query::QueryAs,
+    sqlite::{SqliteArguments, SqliteRow},
+};
+use std::sync::Arc;
+use tokio::{
+    sync::Semaphore,
+    time::{Instant, timeout_at},
+};
 
 type Db = sqlx::Sqlite;
 
@@ -43,11 +52,52 @@ type Db = sqlx::Sqlite;
 #[derive(Clone)]
 pub struct Storage {
     pool: SqlitePool,
+    replay_reads: Arc<Semaphore>,
 }
 
 impl Storage {
     pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+        // A reconnect starts with a fresh WebSocket quota. Share the replay budget across
+        // connections. Leave at least half the API pool for other queries when
+        // possible, but keep replay working with a single connection.
+        let permits = (pool.options().get_max_connections() / 2).max(1);
+        Self {
+            pool,
+            replay_reads: Arc::new(Semaphore::new(permits as usize)),
+        }
+    }
+
+    /// Wait for a replay slot before joining the SQLite pool queue. Both waits share
+    /// the pool's acquisition deadline. Live reads skip this queue.
+    async fn fetch_replay_page<T>(
+        &self,
+        page: QueryAs<'static, Db, T, SqliteArguments<'static>>,
+    ) -> Result<Vec<T>, sqlx::Error>
+    where
+        T: for<'r> FromRow<'r, SqliteRow> + Send + Unpin + 'static,
+    {
+        let deadline = Instant::now() + self.pool.options().get_acquire_timeout();
+        let permit = timeout_at(deadline, self.replay_reads.clone().acquire_owned())
+            .await
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "timed out waiting for a subscription replay slot",
+                )
+            })?
+            .expect("replay semaphore is never closed");
+        let mut connection = timeout_at(deadline, self.pool.acquire())
+            .await
+            .map_err(|_| sqlx::Error::PoolTimedOut)??;
+
+        // A disconnect cancels queued work, but SQLite can keep executing a started
+        // query. Keep its slot until this page finishes, even if the caller goes away.
+        tokio::spawn(async move {
+            let _permit = permit;
+            page.fetch_all(&mut *connection).await
+        })
+        .await
+        .map_err(|_| sqlx::Error::WorkerCrashed)?
     }
 }
 
