@@ -301,7 +301,11 @@ async fn start_node_without_archive_methods() -> anyhow::Result<String> {
                 let Ok(mut socket) = accept_async(stream).await else {
                     return;
                 };
-                while let Some(Ok(Message::Text(text))) = socket.next().await {
+                while let Some(Ok(message)) = socket.next().await {
+                    // The client pings as soon as it connects, and tungstenite queues the pong.
+                    let Message::Text(text) = message else {
+                        continue;
+                    };
                     let Ok(request) = serde_json::from_str::<Value>(&text) else {
                         return;
                     };
