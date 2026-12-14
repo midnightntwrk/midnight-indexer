@@ -792,6 +792,19 @@ mod tests {
             ),
         ];
 
+        let response = schema
+            .execute(
+                r#"mutation { connect(viewingKey: "x", options: { startIndex: 1, from: "1003GT90" }) }"#,
+            )
+            .await;
+        assert!(
+            response.errors.iter().any(|error| error
+                .message
+                .contains("`from` and `startIndex` are exclusive")),
+            "{:?}",
+            response.errors
+        );
+
         for (query, expected) in cases {
             let response = schema
                 .execute_stream(Request::new(&query).data(PerConnectionCounter::default()))

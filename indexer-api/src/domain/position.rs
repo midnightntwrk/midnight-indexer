@@ -14,7 +14,7 @@
 //! Positions in the chain's order of items of one kind, as the API takes and returns them.
 
 use indexer_common::domain::{
-    BlockNumber,
+    BlockNumber, ZswapIndex,
     id::{BlockEvent as BlockEventId, LedgerEvent as LedgerEventId, Transaction as TransactionId},
 };
 use sqlx::{ColumnIndex, Decode, FromRow, Row, Type};
@@ -172,6 +172,16 @@ pub enum BlockEventFrom {
     Id(BlockEventId),
     /// At the first event at or after the given position.
     Position(BlockEventPosition),
+}
+
+/// Where a wallet starts looking for its relevant transactions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalletFrom {
+    /// From the transaction holding the commitment at the given deprecated zswap start index,
+    /// inclusive, or from the next transaction indexed if that commitment is not indexed yet.
+    StartIndex(ZswapIndex),
+    /// At the first transaction at or after the given position.
+    Position(TransactionPosition),
 }
 
 /// Where a stream of nullifier matches starts or resumes.

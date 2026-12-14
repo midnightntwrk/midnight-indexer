@@ -996,3 +996,79 @@ async fn bridge_events_start_at_or_after_a_position() {
         "an earlier block"
     );
 }
+
+/// A wallet connected with a position is searched from the first transaction at or after it,
+/// inclusive, or from the next transaction indexed if there is none yet, and a reconnect only moves
+/// that start earlier. Its scan cursors start empty. The deprecated start index, a zswap index, is
+/// covered by the wallet storage's tests.
+#[tokio::test]
+async fn wallets_connect_from_a_position() {
+    use crate::{
+        domain::{WalletFrom, storage::wallet::WalletStorage as _},
+        infra::storage::WalletStorage,
+    };
+    use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit};
+    use indexer_common::domain::ViewingKey;
+
+    let (_dir, storage) = storage().await;
+    let pool = storage.pool.clone();
+    let wallets = WalletStorage::new(
+        ChaCha20Poly1305::new(Key::from_slice(&[0; 32])),
+        pool.clone(),
+        pool.clone(),
+    );
+    let cursors = |seed: u8| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (Option<i64>, Option<i64>, Option<i64>)>(indoc! {"
+                SELECT
+                    wanted_start_transaction_id,
+                    first_indexed_transaction_id,
+                    last_indexed_transaction_id
+                FROM wallets
+                WHERE viewing_key_hash = $1
+            "})
+            .bind(ViewingKey::from([seed; 32]).hash().as_ref().to_vec())
+            .fetch_one(&*pool)
+            .await
+            .expect("read cursors")
+        }
+    };
+    let connect = |seed: u8, from| {
+        let wallets = wallets.clone();
+        async move {
+            wallets
+                .connect_wallet(&ViewingKey::from([seed; 32]), from)
+                .await
+                .expect("connect wallet");
+        }
+    };
+
+    // Transaction (3, 1) has identifier 11.
+    connect(1, Some(WalletFrom::Position(transaction(3, 1)))).await;
+    assert_eq!(cursors(1).await, (Some(11), None, None));
+
+    // Reconnecting from an earlier position lowers the wanted start, to identifier 10.
+    connect(
+        1,
+        Some(WalletFrom::Position(TransactionPosition::Block {
+            height: 3,
+        })),
+    )
+    .await;
+    assert_eq!(cursors(1).await, (Some(10), None, None));
+
+    // Past the tip: from the next transaction indexed, identifier 13.
+    connect(
+        2,
+        Some(WalletFrom::Position(TransactionPosition::Block {
+            height: 9,
+        })),
+    )
+    .await;
+    assert_eq!(cursors(2).await, (Some(13), None, None));
+
+    // Without a start: from the first transaction.
+    connect(3, None).await;
+    assert_eq!(cursors(3).await, (None, None, None));
+}

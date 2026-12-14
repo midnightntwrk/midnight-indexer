@@ -427,6 +427,12 @@ input ConnectOptions {
 	that commitment is not indexed yet.
 	"""
 	startIndex: Int
+	"""
+	The position to start searching for relevant transactions from, inclusive: the first
+	transaction at or after it. A position beyond the tip starts at the next transaction
+	indexed, which may come before the position: transactions before it are searched too.
+	"""
+	from: TransactionPosition
 }
 
 """

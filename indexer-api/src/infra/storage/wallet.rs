@@ -11,16 +11,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{domain, infra::storage::WalletStorage};
+use crate::{
+    domain::{self, WalletFrom},
+    infra::storage::{WalletStorage, transaction::push_transaction_start},
+};
 use chacha20poly1305::aead::{OsRng, rand_core::RngCore};
 use fastrace::trace;
 use futures::TryFutureExt;
 use indexer_common::{
-    domain::{SessionId, ViewingKey, ZswapIndex},
+    domain::{SessionId, ViewingKey},
     infra::pool::sqlite::is_busy_error,
 };
 use indoc::indoc;
-use sqlx::types::{Uuid, time::OffsetDateTime};
+use sqlx::{
+    QueryBuilder, Sqlite,
+    types::{Uuid, time::OffsetDateTime},
+};
 use std::time::Duration;
 use tokio::time::sleep;
 
@@ -29,7 +35,7 @@ impl domain::storage::wallet::WalletStorage for WalletStorage {
     async fn connect_wallet(
         &self,
         viewing_key: &ViewingKey,
-        start_index: Option<ZswapIndex>,
+        from: Option<WalletFrom>,
     ) -> Result<SessionId, sqlx::Error> {
         let id = Uuid::now_v7();
         let viewing_key_hash = viewing_key.hash();
@@ -38,61 +44,90 @@ impl domain::storage::wallet::WalletStorage for WalletStorage {
             .encrypt(id, &self.cipher)
             .map_err(|error| sqlx::Error::Encode(error.into()))?;
 
-        // The wanted start is the transaction holding the commitment at the zswap start index, the
-        // first one ending after it, as the end index is exclusive; if that commitment is not
-        // indexed yet, the next transaction indexed. A transaction without commitments in between
-        // has no outputs, so it cannot be relevant.
-        let query = indoc! {"
-            INSERT INTO wallets (
-                id,
-                viewing_key_hash,
-                viewing_key,
-                wanted_start_transaction_id,
-                first_indexed_transaction_id,
-                last_indexed_transaction_id,
-                last_active,
-                session_id
-            )
-            VALUES (
-                $1,
-                $2,
-                $3,
-                CASE WHEN $4 IS NOT NULL THEN coalesce(
-                    (
-                        SELECT id
-                        FROM regular_transactions
-                        WHERE zswap_end_index > $4
-                        ORDER BY zswap_end_index, id
-                        LIMIT 1
-                    ),
-                    (SELECT coalesce(max(id) + 1, 0) FROM transactions)
-                ) END,
-                NULL,
-                NULL,
-                $5,
-                $6
-            )
-            ON CONFLICT (viewing_key_hash)
-            DO UPDATE SET
-                last_active = $5,
-                session_id = $6,
-                -- The lower start; SQLite's two-argument min is NULL, the first transaction, if
-                -- either is.
-                wanted_start_transaction_id = min(
-                    wallets.wanted_start_transaction_id,
-                    excluded.wanted_start_transaction_id
+        let mut query = QueryBuilder::<Sqlite>::new("");
+        if let Some(WalletFrom::Position(position)) = from {
+            query.push("WITH ");
+            push_transaction_start(&mut query, position);
+        }
+        query
+            .push(indoc! {"
+                INSERT INTO wallets (
+                    id,
+                    viewing_key_hash,
+                    viewing_key,
+                    wanted_start_transaction_id,
+                    first_indexed_transaction_id,
+                    last_indexed_transaction_id,
+                    last_active,
+                    session_id
                 )
-        "};
+                SELECT
+            "})
+            .push_bind(id)
+            .push(", ")
+            .push_bind(viewing_key_hash.as_ref().to_vec())
+            .push(", ")
+            .push_bind(viewing_key)
+            .push(", ");
+        match from {
+            // From the first transaction.
+            None => {
+                query.push("NULL");
+            }
+            // Deprecated: the transaction holding the commitment at the zswap start index, the
+            // first one ending after it, as the end index is exclusive; if that commitment is not
+            // indexed yet, the next transaction indexed. A transaction without commitments in
+            // between has no outputs, so it cannot be relevant.
+            Some(WalletFrom::StartIndex(start_index)) => {
+                query
+                    .push(indoc! {"
+                        coalesce(
+                            (
+                                SELECT id
+                                FROM regular_transactions
+                                WHERE zswap_end_index >
+                    "})
+                    .push_bind(start_index)
+                    .push(indoc! {"
+                                ORDER BY zswap_end_index, id
+                                LIMIT 1
+                            ),
+                            (SELECT coalesce(max(id) + 1, 0) FROM transactions)
+                        )
+                    "});
+            }
+            // The first transaction at or after the position; if there is none yet, the next
+            // transaction indexed.
+            Some(WalletFrom::Position(_)) => {
+                query.push(indoc! {"
+                    coalesce(
+                        (SELECT id FROM start),
+                        (SELECT coalesce(max(id) + 1, 0) FROM transactions)
+                    )
+                "});
+            }
+        }
+        query
+            .push(", NULL, NULL, ")
+            .push_bind(OffsetDateTime::now_utc())
+            .push(", ")
+            .push_bind(session_id.expose_secret().to_vec())
+            // `WHERE true` disambiguates the upsert clause after a select.
+            .push(indoc! {"
+                WHERE true
+                ON CONFLICT (viewing_key_hash)
+                DO UPDATE SET
+                    last_active = excluded.last_active,
+                    session_id = excluded.session_id,
+                    -- The lower start; SQLite's two-argument min is NULL, the first transaction,
+                    -- if either is.
+                    wanted_start_transaction_id = min(
+                        wallets.wanted_start_transaction_id,
+                        excluded.wanted_start_transaction_id
+                    )
+            "});
 
-        sqlx::query(query)
-            .bind(id)
-            .bind(viewing_key_hash.as_ref())
-            .bind(&viewing_key)
-            .bind(start_index)
-            .bind(OffsetDateTime::now_utc())
-            .bind(session_id.expose_secret().as_slice())
-            .execute(&*self.write)
-            .await?;
+        query.build().execute(&*self.write).await?;
 
         Ok(session_id)
     }
@@ -173,7 +208,10 @@ fn generate_session_id() -> SessionId {
 #[cfg(test)]
 mod tests {
     use crate::{
-        domain::storage::{transaction::TransactionStorage, wallet::WalletStorage as _},
+        domain::{
+            WalletFrom,
+            storage::{transaction::TransactionStorage, wallet::WalletStorage as _},
+        },
         infra::storage::{Storage, WalletStorage},
     };
     use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit};
@@ -253,7 +291,8 @@ mod tests {
         let session_id = storage
             .connect_wallet(
                 &ViewingKey::from([n; 32]),
-                start_index.map(ZswapIndex::from),
+                start_index
+                    .map(|start_index| WalletFrom::StartIndex(ZswapIndex::from(start_index))),
             )
             .await
             .expect("connect wallet");

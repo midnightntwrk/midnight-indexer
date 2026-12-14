@@ -11,8 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::domain::storage::NoopStorage;
-use indexer_common::domain::{SessionId, ViewingKey, ZswapIndex};
+use crate::domain::{WalletFrom, storage::NoopStorage};
+use indexer_common::domain::{SessionId, ViewingKey};
 use uuid::Uuid;
 
 #[trait_variant::make(Send)]
@@ -21,13 +21,14 @@ where
     Self: Clone + Send + Sync + 'static,
 {
     /// Connect a wallet, i.e. add it to the active ones, and return a random session ID.
-    /// With a `start_index`, a zswap index, the wallet is searched from the transaction holding
-    /// that commitment on, inclusive, or from the next transaction indexed if that commitment is
-    /// not indexed yet; else from the first transaction.
+    /// With `from`, the wallet is searched from the first transaction at or after that position,
+    /// or, for the deprecated start index, a zswap index, from the transaction holding that
+    /// commitment on, inclusive; either way from the next transaction indexed if there is none
+    /// yet. Without `from`, the wallet is searched from the first transaction.
     async fn connect_wallet(
         &self,
         viewing_key: &ViewingKey,
-        start_index: Option<ZswapIndex>,
+        from: Option<WalletFrom>,
     ) -> Result<SessionId, sqlx::Error>;
 
     /// Disconnect a wallet, i.e. remove it from the active ones.
@@ -46,7 +47,7 @@ impl WalletStorage for NoopStorage {
     async fn connect_wallet(
         &self,
         viewing_key: &ViewingKey,
-        start_index: Option<ZswapIndex>,
+        from: Option<WalletFrom>,
     ) -> Result<SessionId, sqlx::Error> {
         unimplemented!()
     }
