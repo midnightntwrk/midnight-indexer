@@ -49,7 +49,7 @@ midnight-zswap_v10           = { workspace = true }
 # `midnight-onchain-state` instance per ledger major and one
 # `midnight-storage-core` arena with the rest of the graph.
 v8-to-v9-state-translation = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "state-translation-v8-v9-node-2.1.101" }
-# The ledger team's v9->v10 table, pinned to the commit `node-3.0.0-alpha.1` migrates with. It is
+# The ledger team's v9->v10 table, pinned to the commit `node-3.0.0-beta.1` migrates with. It is
 # untagged, so it is pinned by rev; its ledger 10 side resolves through the workspace patches.
 v9-to-v10-state-translation = { git = "https://github.com/midnightntwrk/midnight-ledger", rev = "7ab0f1077d1347fd4fcc364c28088c103acff39b" }
 anyhow                       = { workspace = true, optional = true }

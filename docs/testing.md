@@ -48,7 +48,7 @@ suite's [runtime expectations](../qa/tests/tests/sync/README.md#runtime-expectat
 `indexer-tests/tests/native_e2e.rs` (run by `just test`, on every PR via `ci.yaml`):
 
 - Starts a **real Midnight Node container** (version = last line of
-  `NODE_VERSIONS`, currently `3.0.0-alpha.1`) whose chain DB is **pre-seeded from fixed data in
+  `NODE_VERSIONS`, currently `3.0.0-beta.1`) whose chain DB is **pre-seeded from fixed data in
   `.node/<version>/`** (bind-mounted, `CFG_PRESET=dev`) so it replays a known, deterministic
   chain, and runs the **actual** `midnight-indexer` binary on SQLite files in a tempdir. It
   SIGTERMs and restarts the indexer once to exercise resuming from its databases.

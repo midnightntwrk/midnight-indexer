@@ -594,7 +594,7 @@ mod tests {
 
     #[tokio::test]
     async fn midnight_transaction_block_of_undeployed_runtime_3_0_0() {
-        let details = decode("undeployed-5", "3.0.0-alpha.1").await.unwrap();
+        let details = decode("undeployed-5", "3.0.0-beta.1").await.unwrap();
         assert_eq!(
             summary(&details),
             [
@@ -610,7 +610,7 @@ mod tests {
 
     #[tokio::test]
     async fn registrations_only_block_of_undeployed_runtime_3_0_0() {
-        let details = decode("undeployed-32", "3.0.0-alpha.1").await.unwrap();
+        let details = decode("undeployed-32", "3.0.0-beta.1").await.unwrap();
         assert_eq!(
             summary(&details),
             [
@@ -635,7 +635,7 @@ mod tests {
             ("devnet-0", "1.0.400", V8),
             ("devnet-2", "1.0.400", V8),
             ("devnet-8464", "1.0.400", V8),
-            ("undeployed-5", "3.0.0-alpha.1", V10),
+            ("undeployed-5", "3.0.0-beta.1", V10),
         ];
         for (name, metadata_dir, ledger_version) in blocks {
             let details = decode(name, metadata_dir).await?;
@@ -915,7 +915,7 @@ mod tests {
         ("2.0.0-rc.4", 2_000_000),
         ("2.1.0-rc.4", 2_001_000),
         ("2.1.101", 2_001_100),
-        ("3.0.0-alpha.1", 3_000_000),
+        ("3.0.0-beta.1", 3_000_000),
     ];
 
     /// The storage key block sourcing reads `Midnight.StateKey` from against the statically typed
@@ -966,7 +966,7 @@ mod tests {
             &state_key_storage_key,
             &state_key,
             |value| value,
-            "3.0.0-alpha.1",
+            "3.0.0-beta.1",
             3_000_000,
         );
     }
