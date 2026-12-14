@@ -18,6 +18,8 @@ mod contract_event;
 mod dust_generations;
 mod dust_ledger_events;
 mod dust_nullifier_transactions;
+#[cfg(test)]
+mod live_tail;
 mod polling;
 #[cfg(test)]
 mod resume;

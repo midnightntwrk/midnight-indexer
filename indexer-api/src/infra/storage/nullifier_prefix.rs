@@ -12,8 +12,12 @@
 // limitations under the License.
 
 use crate::{
-    domain::storage::{
-        dust_generations::DustGenerationsStorage, shielded_nullifiers::ShieldedNullifiersStorage,
+    domain::{
+        NullifierFrom, TransactionPosition,
+        storage::{
+            dust_generations::DustGenerationsStorage,
+            shielded_nullifiers::ShieldedNullifiersStorage,
+        },
     },
     infra::storage::Storage,
 };
@@ -189,6 +193,43 @@ async fn check_prefixes(dust: bool) {
             assert_eq!(
                 rows, expected,
                 "prefixes {prefixes:?}, batch size {batch_size}"
+            );
+
+            // From a position, the same matches in chain order: one-byte prefixes are walked and
+            // longer ones looked up, merged.
+            let from = NullifierFrom::Position(TransactionPosition::Block { height: 2 });
+            let rows: Vec<_> = if dust {
+                storage
+                    .get_dust_nullifier_transactions_from(&bytes, from, 4, batch_size)
+                    .await
+                    .map_ok(|row| {
+                        assert_eq!(
+                            row.commitment_le_bytes.0,
+                            vec![u64::from(row.transaction_id) as u8; 32]
+                        );
+                        (
+                            row.transaction_id,
+                            row.nullifier_le_bytes.0,
+                            row.block_height,
+                        )
+                    })
+                    .try_collect()
+                    .await
+                    .expect("query DUST nullifiers from a position")
+            } else {
+                storage
+                    .get_shielded_nullifier_transactions_from(&bytes, from, 4, batch_size)
+                    .await
+                    .map_ok(|row| (row.transaction_id, row.nullifier.0, row.block_height))
+                    .try_collect()
+                    .await
+                    .expect("query shielded nullifiers from a position")
+            };
+            let mut in_chain_order = expected.clone();
+            in_chain_order.sort();
+            assert_eq!(
+                rows, in_chain_order,
+                "prefixes {prefixes:?} from a position, batch size {batch_size}"
             );
         }
     }

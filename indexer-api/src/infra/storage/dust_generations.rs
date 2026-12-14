@@ -13,17 +13,18 @@
 
 use crate::{
     domain::{
+        NullifierFrom,
         dust::{
             DustGenerationDtimeUpdateEntry, DustGenerationEntry, DustGenerations,
             DustNullifierTransaction, DustRegistration,
         },
         storage::dust_generations::DustGenerationsStorage,
     },
-    infra::storage::{Storage, lookup_prefixes, prefix_range},
+    infra::storage::{NullifierSource, Storage, lookup_prefixes, nullifier_matches, prefix_range},
 };
 use async_stream::try_stream;
 use fastrace::trace;
-use futures::Stream;
+use futures::{Stream, TryStreamExt};
 use indexer_common::{
     domain::{
         ByteVec, CardanoRewardAddress, LedgerEventAttributes, LedgerVersion, TimestampMs,
@@ -374,8 +375,9 @@ impl DustGenerationsStorage for Storage {
                         None => break,
                     }
 
-                    for (_, nullifier_le_bytes, commitment_le_bytes, transaction_id, transaction_hash, block_height, block_hash, transaction_index) in rows {
+                    for (nullifier_id, nullifier_le_bytes, commitment_le_bytes, transaction_id, transaction_hash, block_height, block_hash, transaction_index) in rows {
                         yield DustNullifierTransaction {
+                            nullifier_id: nullifier_id as u64,
                             nullifier_le_bytes,
                             commitment_le_bytes,
                             transaction_id,
@@ -388,6 +390,57 @@ impl DustGenerationsStorage for Storage {
                 }
             }
         }
+    }
+
+    async fn get_dust_nullifier_transactions_from(
+        &self,
+        nullifier_prefixes: &[Vec<u8>],
+        from: NullifierFrom,
+        to_block: u64,
+        batch_size: NonZeroU32,
+    ) -> impl Stream<Item = Result<DustNullifierTransaction, sqlx::Error>> + Send {
+        nullifier_matches::<(
+            i64,
+            ByteVec,
+            ByteVec,
+            TransactionId,
+            TransactionHash,
+            i64,
+            ByteVec,
+            i64,
+        )>(
+            self.pool.clone(),
+            NullifierSource {
+                table: "dust_nullifiers",
+                alias: "dn",
+                select: indoc! {"
+                    SELECT dn.id, dn.nullifier, dn.commitment, t.id, t.hash, b.height, b.hash, t.transaction_index
+                    FROM dust_nullifiers dn
+                    JOIN transactions t ON t.id = dn.transaction_id
+                    JOIN blocks b ON b.id = dn.block_id
+                    WHERE
+                "},
+            },
+            nullifier_prefixes,
+            from,
+            to_block,
+            batch_size,
+            |&(nullifier_id, _, _, transaction_id, ..)| (transaction_id, nullifier_id),
+        )
+        .map_ok(
+            |(nullifier_id, nullifier_le_bytes, commitment_le_bytes, transaction_id, transaction_hash, block_height, block_hash, transaction_index)| {
+                DustNullifierTransaction {
+                    nullifier_id: nullifier_id as u64,
+                    nullifier_le_bytes,
+                    commitment_le_bytes,
+                    transaction_id,
+                    transaction_index: transaction_index as u32,
+                    transaction_hash,
+                    block_height: block_height as u32,
+                    block_hash,
+                }
+            },
+        )
     }
 }
 

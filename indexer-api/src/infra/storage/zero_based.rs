@@ -16,13 +16,13 @@
 //! given no cursor, and expects that first item.
 
 use crate::{
-    domain::LedgerEventFrom,
     domain::storage::{
         bridge::{BridgeEventFilter, BridgeStorage},
         dust_generations::DustGenerationsStorage,
         ledger_events::LedgerEventStorage,
         transaction::TransactionStorage,
     },
+    domain::{LedgerEventFrom, TransactionFrom},
     infra::storage::Storage,
 };
 use futures::TryStreamExt;
@@ -172,7 +172,7 @@ async fn first_transaction_is_streamed_by_unshielded_address() {
     let transactions = storage
         .get_transactions_by_unshielded_address(
             ByteArray(OWNER),
-            TransactionId::default(),
+            TransactionFrom::Id(TransactionId::default()),
             batch_size(),
         )
         .try_collect::<Vec<_>>()

@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::domain::{Block, BlockReference, storage::NoopStorage};
+use crate::domain::{Block, BlockReference, Tip, storage::NoopStorage};
 use futures::{Stream, stream};
 use indexer_common::domain::{BlockHash, ProtocolVersion, id::Transaction as TransactionId};
 use std::num::NonZeroU32;
@@ -23,6 +23,10 @@ where
 {
     /// Get the latest block.
     async fn get_latest_block(&self) -> Result<Option<Block>, sqlx::Error>;
+
+    /// Get the latest block's height and the latest transaction's identifier, `None` if no block
+    /// is indexed yet.
+    async fn get_tip(&self) -> Result<Option<Tip>, sqlx::Error>;
 
     /// Get the protocol version of the latest (tip) block, or `None` if no block is indexed yet.
     async fn get_latest_protocol_version(&self) -> Result<Option<ProtocolVersion>, sqlx::Error>;
@@ -57,6 +61,10 @@ where
 #[allow(unused_variables)]
 impl BlockStorage for NoopStorage {
     async fn get_latest_block(&self) -> Result<Option<Block>, sqlx::Error> {
+        unimplemented!()
+    }
+
+    async fn get_tip(&self) -> Result<Option<Tip>, sqlx::Error> {
         unimplemented!()
     }
 

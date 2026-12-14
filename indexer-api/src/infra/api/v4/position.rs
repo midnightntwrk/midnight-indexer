@@ -228,6 +228,36 @@ impl Position for TransactionPosition {
     }
 }
 
+impl From<TransactionPosition> for domain::TransactionPosition {
+    fn from(position: TransactionPosition) -> Self {
+        match position {
+            TransactionPosition::Block { height } => Self::Block { height },
+            TransactionPosition::Transaction {
+                height,
+                transaction_index,
+            } => Self::Transaction {
+                height,
+                transaction_index,
+            },
+        }
+    }
+}
+
+impl From<domain::TransactionPosition> for TransactionPosition {
+    fn from(position: domain::TransactionPosition) -> Self {
+        match position {
+            domain::TransactionPosition::Block { height } => Self::Block { height },
+            domain::TransactionPosition::Transaction {
+                height,
+                transaction_index,
+            } => Self::Transaction {
+                height,
+                transaction_index,
+            },
+        }
+    }
+}
+
 position_scalar!(
     TransactionPosition,
     "A position in the order of transactions: the start of a block, or a transaction. Opaque, but positions sort in chain order as strings."

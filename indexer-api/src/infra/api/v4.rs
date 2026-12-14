@@ -771,6 +771,21 @@ mod tests {
                 "invalid position digit",
             ),
             (
+                r#"subscription { unshieldedTransactions(address: "x", transactionId: 1, from: "1003GT90") { __typename } }"#
+                    .to_owned(),
+                "`from` and `transactionId` are exclusive",
+            ),
+            (
+                r#"subscription { shieldedNullifierTransactions(nullifierPrefixes: ["ab"], fromBlock: 1, from: "1003GT90") { __typename } }"#
+                    .to_owned(),
+                "`from` and `fromBlock` are exclusive",
+            ),
+            (
+                r#"subscription { dustNullifierTransactions(nullifierLeBytesPrefixes: ["ab"], fromBlock: 1, from: "1003GT90") { __typename } }"#
+                    .to_owned(),
+                "`from` and `fromBlock` are exclusive",
+            ),
+            (
                 r#"subscription { zswapLedgerEvents(from: "100000000000005") { __typename } }"#
                     .to_owned(),
                 "is not one this argument takes",

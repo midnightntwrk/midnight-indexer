@@ -12,14 +12,14 @@
 // limitations under the License.
 
 use crate::{
-    domain::{Block, BlockReference, storage::block::BlockStorage},
+    domain::{Block, BlockReference, Tip, storage::block::BlockStorage},
     infra::storage::Storage,
 };
 use async_stream::try_stream;
 use fastrace::trace;
 use futures::Stream;
 use indexer_common::{
-    domain::{BlockHash, ProtocolVersion, id::Transaction as TransactionId},
+    domain::{BlockHash, BlockNumber, ProtocolVersion, id::Transaction as TransactionId},
     stream::flatten_chunks,
 };
 use indoc::indoc;
@@ -51,6 +51,28 @@ impl BlockStorage for Storage {
         "};
 
         sqlx::query_as(query).fetch_optional(&*self.pool).await
+    }
+
+    #[trace]
+    async fn get_tip(&self) -> Result<Option<Tip>, sqlx::Error> {
+        let query = indoc! {"
+            SELECT height, transaction_total
+            FROM blocks
+            ORDER BY height DESC
+            LIMIT 1
+        "};
+
+        let tip = sqlx::query_as::<_, (i64, i64)>(query)
+            .fetch_optional(&*self.pool)
+            .await?
+            .map(|(height, transaction_total)| Tip {
+                height: height as BlockNumber,
+                transaction_id: (transaction_total as u64)
+                    .checked_sub(1)
+                    .map(TransactionId::nth),
+            });
+
+        Ok(tip)
     }
 
     #[trace]

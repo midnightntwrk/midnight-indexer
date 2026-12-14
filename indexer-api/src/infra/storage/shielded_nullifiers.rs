@@ -13,13 +13,13 @@
 
 use crate::{
     domain::{
-        shielded_nullifier::ShieldedNullifierTransaction,
+        NullifierFrom, shielded_nullifier::ShieldedNullifierTransaction,
         storage::shielded_nullifiers::ShieldedNullifiersStorage,
     },
-    infra::storage::{Storage, lookup_prefixes, prefix_range},
+    infra::storage::{NullifierSource, Storage, lookup_prefixes, nullifier_matches, prefix_range},
 };
 use async_stream::try_stream;
-use futures::Stream;
+use futures::{Stream, TryStreamExt};
 use indexer_common::domain::{ByteVec, TransactionHash, id::Transaction as TransactionId};
 use indoc::indoc;
 use std::num::NonZeroU32;
@@ -66,8 +66,9 @@ impl ShieldedNullifiersStorage for Storage {
                         None => break,
                     }
 
-                    for (_, nullifier, transaction_id, transaction_hash, block_height, block_hash, transaction_index) in rows {
+                    for (nullifier_id, nullifier, transaction_id, transaction_hash, block_height, block_hash, transaction_index) in rows {
                         yield ShieldedNullifierTransaction {
+                            nullifier_id: nullifier_id as u64,
                             transaction_id,
                             transaction_index: transaction_index as u32,
                             transaction_hash,
@@ -79,5 +80,62 @@ impl ShieldedNullifiersStorage for Storage {
                 }
             }
         }
+    }
+
+    async fn get_shielded_nullifier_transactions_from(
+        &self,
+        nullifier_prefixes: &[Vec<u8>],
+        from: NullifierFrom,
+        to_block: u64,
+        batch_size: NonZeroU32,
+    ) -> impl Stream<Item = Result<ShieldedNullifierTransaction, sqlx::Error>> + Send {
+        nullifier_matches::<(
+            i64,
+            ByteVec,
+            TransactionId,
+            TransactionHash,
+            i64,
+            ByteVec,
+            i64,
+        )>(
+            self.pool.clone(),
+            NullifierSource {
+                table: "zswap_nullifiers",
+                alias: "zn",
+                select: indoc! {"
+                    SELECT zn.id, zn.nullifier, t.id, t.hash, b.height, b.hash, t.transaction_index
+                    FROM zswap_nullifiers zn
+                    JOIN transactions t ON t.id = zn.transaction_id
+                    JOIN blocks b ON b.id = zn.block_id
+                    WHERE
+                "},
+            },
+            nullifier_prefixes,
+            from,
+            to_block,
+            batch_size,
+            |&(nullifier_id, _, transaction_id, ..)| (transaction_id, nullifier_id),
+        )
+        .map_ok(
+            |(
+                nullifier_id,
+                nullifier,
+                transaction_id,
+                transaction_hash,
+                block_height,
+                block_hash,
+                transaction_index,
+            )| {
+                ShieldedNullifierTransaction {
+                    nullifier_id: nullifier_id as u64,
+                    transaction_id,
+                    transaction_index: transaction_index as u32,
+                    transaction_hash,
+                    block_hash,
+                    block_height: block_height as u32,
+                    nullifier,
+                }
+            },
+        )
     }
 }

@@ -2286,14 +2286,19 @@ type Subscription {
 	starts with one of the provided prefixes. Returns transaction and block references for
 	the wallet to fetch full data. If `toBlock` is specified, the subscription finishes
 	after reaching that block.
+	An item is one nullifier match, and a transaction can have several: to resume, pass `from`
+	the last item's transaction position itself and drop the matches already received.
+	With `from`, at most 1024 prefixes are allowed.
 	"""
-	dustNullifierTransactions(nullifierLeBytesPrefixes: [HexEncoded!]!, fromBlock: Int, toBlock: Int): DustNullifierTransaction!
+	dustNullifierTransactions(nullifierLeBytesPrefixes: [HexEncoded!]!, fromBlock: Int, toBlock: Int, from: TransactionPosition): DustNullifierTransaction!
 	"""
 	Subscribe to transactions containing shielded (zswap) nullifiers matching the provided
 	prefixes. Returns transaction and block references for wallet to fetch full data.
 	If `toBlock` is specified, the subscription finishes after reaching that block.
+	An item is one nullifier match, and a transaction can have several: to resume, pass `from`
+	the last item's transaction position itself and drop the matches already received.
 	"""
-	shieldedNullifierTransactions(nullifierPrefixes: [HexEncoded!]!, fromBlock: Int, toBlock: Int): ShieldedNullifierTransaction!
+	shieldedNullifierTransactions(nullifierPrefixes: [HexEncoded!]!, fromBlock: Int, toBlock: Int, from: TransactionPosition): ShieldedNullifierTransaction!
 	"""
 	Subscribe to shielded transaction events for the given session ID starting at the given
 	index or at zero if omitted.
@@ -2303,7 +2308,7 @@ type Subscription {
 	Subscribe unshielded transaction events for the given address and the given transaction ID
 	or zero if omitted.
 	"""
-	unshieldedTransactions(address: UnshieldedAddress!, transactionId: Int): UnshieldedTransactionsEvent!
+	unshieldedTransactions(address: UnshieldedAddress!, transactionId: Int, from: TransactionPosition): UnshieldedTransactionsEvent!
 	"""
 	Subscribe to zswap ledger events from the given position on, or from the given ID on, or
 	from the very start if both are omitted. `from` and `id` are exclusive.
@@ -2459,6 +2464,11 @@ input TransactionOffset @oneOf {
 	"""
 	identifier: HexEncoded
 }
+
+"""
+A position in the order of transactions: the start of a block, or a transaction. Opaque, but positions sort in chain order as strings.
+"""
+scalar TransactionPosition @specifiedBy(url: "https://github.com/midnightntwrk/midnight-indexer/blob/main/docs/api/v4/positions.md")
 
 """
 The result of applying a transaction to the ledger state. In case of a partial success (status),
@@ -2834,6 +2844,11 @@ type UnshieldedTransactionsProgress {
 	The highest transaction ID of all currently known transactions for a subscribed address.
 	"""
 	highestTransactionId: Int!
+	"""
+	The position of the last of all currently known transactions for a subscribed address; null
+	while there is none.
+	"""
+	last: TransactionPosition
 	"""
 	The protocol version at the tip of the chain, i.e. the one currently in effect, not the
 	one the transactions of this subscription were indexed at. Allows a wallet without any

@@ -16,6 +16,8 @@ use indexer_common::domain::{ByteVec, TransactionHash, id::Transaction as Transa
 /// A shielded nullifier transaction for the subscription stream.
 #[derive(Debug, Clone)]
 pub struct ShieldedNullifierTransaction {
+    /// The key of the nullifier's row: matches resume after it, within its transaction.
+    pub nullifier_id: u64,
     pub transaction_id: TransactionId,
     pub transaction_index: u32,
     pub transaction_hash: TransactionHash,
