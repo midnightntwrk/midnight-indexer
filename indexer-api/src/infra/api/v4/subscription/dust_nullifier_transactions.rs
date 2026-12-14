@@ -61,6 +61,8 @@ where
     pub transaction_hash: HexEncoded,
     /// The block height containing this transaction.
     pub block_height: u32,
+    /// The index of the transaction in its block, in execution order.
+    pub transaction_index: u32,
     /// The hex-encoded block hash (use to query block with ledger parameters).
     pub block_hash: HexEncoded,
     #[graphql(skip)]
@@ -150,6 +152,7 @@ where
                     transaction_id: Legacy(entry.transaction_id),
                     transaction_hash: entry.transaction_hash.hex_encode(),
                     block_height: entry.block_height,
+                    transaction_index: entry.transaction_index,
                     block_hash: entry.block_hash.hex_encode(),
                     _s: PhantomData,
                 };
@@ -191,6 +194,7 @@ where
                         transaction_id: Legacy(entry.transaction_id),
                         transaction_hash: entry.transaction_hash.hex_encode(),
                         block_height: entry.block_height,
+                        transaction_index: entry.transaction_index,
                         block_hash: entry.block_hash.hex_encode(),
                         _s: PhantomData,
                     };

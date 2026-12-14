@@ -348,7 +348,7 @@ impl DustGenerationsStorage for Storage {
 
                 loop {
                     let mut query = sqlx::QueryBuilder::new(indoc! {"
-                        SELECT dn.id, dn.nullifier, dn.commitment, t.id, t.hash, b.height, b.hash
+                        SELECT dn.id, dn.nullifier, dn.commitment, t.id, t.hash, b.height, b.hash, t.transaction_index
                         FROM dust_nullifiers dn
                         JOIN transactions t ON t.id = dn.transaction_id
                         JOIN blocks b ON b.id = dn.block_id
@@ -364,6 +364,7 @@ impl DustGenerationsStorage for Storage {
                     let rows = query
                         .build_query_as::<(
                             i64, ByteVec, ByteVec, TransactionId, TransactionHash, i64, ByteVec,
+                            i64,
                         )>()
                         .fetch_all(&*pool)
                         .await?;
@@ -373,11 +374,12 @@ impl DustGenerationsStorage for Storage {
                         None => break,
                     }
 
-                    for (_, nullifier_le_bytes, commitment_le_bytes, transaction_id, transaction_hash, block_height, block_hash) in rows {
+                    for (_, nullifier_le_bytes, commitment_le_bytes, transaction_id, transaction_hash, block_height, block_hash, transaction_index) in rows {
                         yield DustNullifierTransaction {
                             nullifier_le_bytes,
                             commitment_le_bytes,
                             transaction_id,
+                            transaction_index: transaction_index as u32,
                             transaction_hash,
                             block_height: block_height as u32,
                             block_hash,

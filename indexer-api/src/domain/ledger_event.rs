@@ -29,4 +29,13 @@ pub struct LedgerEvent {
 
     #[sqlx(try_from = "i64")]
     pub protocol_version: ProtocolVersion,
+    /// The height of the block of the event's transaction.
+    #[sqlx(try_from = "i64")]
+    pub block_height: u32,
+    /// The index of the event's transaction in its block.
+    #[sqlx(try_from = "i64")]
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events.
+    #[sqlx(try_from = "i64")]
+    pub event_index: u32,
 }

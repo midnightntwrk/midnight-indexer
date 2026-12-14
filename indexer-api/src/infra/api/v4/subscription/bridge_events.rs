@@ -72,6 +72,7 @@ fn synthesise_event(msg: BridgeEventIndexed) -> domain_bridge::BridgeEvent {
         recipient,
         midnight_tx_hash,
         count,
+        event_index: msg.event_index,
     }
 }
 
@@ -336,6 +337,7 @@ mod tests {
         let message = BridgeEventIndexed {
             id: BridgeEventId::nth(7),
             block_height: 42,
+            event_index: 3,
             event: bridge::BridgeEvent::ReserveTransfer {
                 mc_tx_hash: [1; 32].into(),
                 amount: 1,
@@ -349,5 +351,6 @@ mod tests {
         };
         assert_eq!(event.id.0, BridgeEventId::nth(7));
         assert_eq!(event.block_height, 42);
+        assert_eq!(event.event_index, 3);
     }
 }

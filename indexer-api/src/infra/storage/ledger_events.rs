@@ -62,7 +62,11 @@ impl LedgerEventStorage for Storage {
                 ledger_events.raw,
                 ledger_events.attributes,
                 (SELECT MAX(id) FROM ledger_events WHERE grouping = $1) AS max_id,
-                transactions.protocol_version
+                transactions.protocol_version,
+                -- A block's key is its height.
+                transactions.block_id AS block_height,
+                transactions.transaction_index,
+                ledger_events.event_index
             FROM ledger_events
             INNER JOIN transactions ON transactions.id = ledger_events.transaction_id
             WHERE ledger_events.grouping = $1
@@ -96,7 +100,11 @@ impl Storage {
                 ledger_events.raw,
                 ledger_events.attributes,
                 (SELECT MAX(id) FROM ledger_events WHERE grouping = $1) AS max_id,
-                transactions.protocol_version
+                transactions.protocol_version,
+                -- A block's key is its height.
+                transactions.block_id AS block_height,
+                transactions.transaction_index,
+                ledger_events.event_index
             FROM ledger_events
             INNER JOIN transactions ON transactions.id = ledger_events.transaction_id
             WHERE ledger_events.grouping = $1

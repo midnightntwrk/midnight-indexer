@@ -17,6 +17,7 @@ use indexer_common::domain::{ByteVec, TransactionHash, id::Transaction as Transa
 #[derive(Debug, Clone)]
 pub struct ShieldedNullifierTransaction {
     pub transaction_id: TransactionId,
+    pub transaction_index: u32,
     pub transaction_hash: TransactionHash,
     pub block_hash: ByteVec,
     pub block_height: u32,

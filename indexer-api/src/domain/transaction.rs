@@ -52,6 +52,9 @@ pub struct RegularTransaction {
 
     pub block_hash: BlockHash,
 
+    /// The index of the transaction in its block, in execution order.
+    #[sqlx(try_from = "i64")]
+    pub transaction_index: u32,
     #[sqlx(json)]
     pub transaction_result: TransactionResult,
 
@@ -105,4 +108,7 @@ pub struct SystemTransaction {
     pub raw: SerializedTransaction,
 
     pub block_hash: BlockHash,
+    /// The index of the transaction in its block, in execution order.
+    #[sqlx(try_from = "i64")]
+    pub transaction_index: u32,
 }

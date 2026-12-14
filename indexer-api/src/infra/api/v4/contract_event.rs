@@ -175,6 +175,9 @@ pub struct ContractEventFilter {
     field(name = "raw", ty = "&HexEncoded"),
     field(name = "max_id", ty = "&Legacy<LedgerEventId>"),
     field(name = "protocol_version", ty = "&u32"),
+    field(name = "block_height", ty = "&u32"),
+    field(name = "transaction_index", ty = "&u32"),
+    field(name = "event_index", ty = "&u32"),
     field(name = "version", ty = "&u32"),
     field(name = "contract_address", ty = "&HexEncoded"),
     field(name = "transaction_id", ty = "&Legacy<TransactionId>"),
@@ -204,6 +207,9 @@ struct Base {
     max_id: Legacy<LedgerEventId>,
     protocol_version: u32,
     version: u32,
+    block_height: u32,
+    transaction_index: u32,
+    event_index: u32,
     contract_address: HexEncoded,
     transaction_id: Legacy<TransactionId>,
 }
@@ -215,6 +221,9 @@ impl Base {
             raw: row.raw.hex_encode(),
             max_id: Legacy(row.max_id),
             protocol_version: row.protocol_version.into(),
+            block_height: row.block_height,
+            transaction_index: row.transaction_index,
+            event_index: row.event_index,
             version,
             contract_address: row.contract_address.hex_encode(),
             transaction_id: Legacy(row.transaction_id),
@@ -240,6 +249,13 @@ where
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    pub block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    pub event_index: u32,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -277,6 +293,13 @@ where
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    pub block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    pub event_index: u32,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -320,6 +343,13 @@ where
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    pub block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    pub event_index: u32,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -361,6 +391,13 @@ where
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    pub block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    pub event_index: u32,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -405,6 +442,13 @@ where
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    pub block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    pub event_index: u32,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -448,6 +492,13 @@ where
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    pub block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    pub event_index: u32,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -491,6 +542,13 @@ where
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    pub block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    pub event_index: u32,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -532,6 +590,13 @@ where
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    pub block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    pub event_index: u32,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -577,6 +642,13 @@ where
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    pub block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    pub event_index: u32,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -612,6 +684,13 @@ where
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    pub block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    pub event_index: u32,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -651,6 +730,13 @@ where
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    pub block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    pub transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    pub event_index: u32,
     /// The event schema version, as declared by the emitting contract's compiler.
     pub version: u32,
     /// The hex-encoded address of the emitting contract.
@@ -698,6 +784,9 @@ where
                     raw: base.raw,
                     max_id: base.max_id,
                     protocol_version: base.protocol_version,
+                    block_height: base.block_height,
+                    transaction_index: base.transaction_index,
+                    event_index: base.event_index,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -719,6 +808,9 @@ where
                     raw: base.raw,
                     max_id: base.max_id,
                     protocol_version: base.protocol_version,
+                    block_height: base.block_height,
+                    transaction_index: base.transaction_index,
+                    event_index: base.event_index,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -744,6 +836,9 @@ where
                     raw: base.raw,
                     max_id: base.max_id,
                     protocol_version: base.protocol_version,
+                    block_height: base.block_height,
+                    transaction_index: base.transaction_index,
+                    event_index: base.event_index,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -766,6 +861,9 @@ where
                     raw: base.raw,
                     max_id: base.max_id,
                     protocol_version: base.protocol_version,
+                    block_height: base.block_height,
+                    transaction_index: base.transaction_index,
+                    event_index: base.event_index,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -789,6 +887,9 @@ where
                     raw: base.raw,
                     max_id: base.max_id,
                     protocol_version: base.protocol_version,
+                    block_height: base.block_height,
+                    transaction_index: base.transaction_index,
+                    event_index: base.event_index,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -814,6 +915,9 @@ where
                     raw: base.raw,
                     max_id: base.max_id,
                     protocol_version: base.protocol_version,
+                    block_height: base.block_height,
+                    transaction_index: base.transaction_index,
+                    event_index: base.event_index,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -838,6 +942,9 @@ where
                     raw: base.raw,
                     max_id: base.max_id,
                     protocol_version: base.protocol_version,
+                    block_height: base.block_height,
+                    transaction_index: base.transaction_index,
+                    event_index: base.event_index,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -861,6 +968,9 @@ where
                     raw: base.raw,
                     max_id: base.max_id,
                     protocol_version: base.protocol_version,
+                    block_height: base.block_height,
+                    transaction_index: base.transaction_index,
+                    event_index: base.event_index,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -878,6 +988,9 @@ where
                     raw: base.raw,
                     max_id: base.max_id,
                     protocol_version: base.protocol_version,
+                    block_height: base.block_height,
+                    transaction_index: base.transaction_index,
+                    event_index: base.event_index,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -892,6 +1005,9 @@ where
                     raw: base.raw,
                     max_id: base.max_id,
                     protocol_version: base.protocol_version,
+                    block_height: base.block_height,
+                    transaction_index: base.transaction_index,
+                    event_index: base.event_index,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -911,6 +1027,9 @@ where
                     raw: base.raw,
                     max_id: base.max_id,
                     protocol_version: base.protocol_version,
+                    block_height: base.block_height,
+                    transaction_index: base.transaction_index,
+                    event_index: base.event_index,
                     version: base.version,
                     contract_address: base.contract_address,
                     transaction_id: base.transaction_id,
@@ -1079,6 +1198,9 @@ mod tests {
             attributes,
             max_id: LedgerEventId::nth(100),
             protocol_version: ProtocolVersion::V1_0(0),
+            block_height: 3,
+            transaction_index: 1,
+            event_index: 2,
         }
     }
 
@@ -1306,6 +1428,9 @@ mod more_tests {
             attributes,
             max_id: LedgerEventId::nth(1),
             protocol_version: ProtocolVersion::V1_0(0),
+            block_height: 1,
+            transaction_index: 0,
+            event_index: 0,
         }
     }
 

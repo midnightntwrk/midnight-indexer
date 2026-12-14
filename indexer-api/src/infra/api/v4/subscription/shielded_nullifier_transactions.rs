@@ -57,6 +57,8 @@ where
     pub block_hash: HexEncoded,
     /// The block height containing this transaction.
     pub block_height: u32,
+    /// The index of the transaction in its block, in execution order.
+    pub transaction_index: u32,
     /// The hex-encoded matched nullifier.
     pub nullifier: HexEncoded,
     #[graphql(skip)]
@@ -73,6 +75,7 @@ where
             transaction_hash: t.transaction_hash.hex_encode(),
             block_hash: t.block_hash.hex_encode(),
             block_height: t.block_height,
+            transaction_index: t.transaction_index,
             nullifier: t.nullifier.hex_encode(),
             _s: PhantomData,
         }

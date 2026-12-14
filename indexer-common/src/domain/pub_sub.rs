@@ -12,7 +12,7 @@
 // limitations under the License.
 
 use crate::domain::{
-    BlockNumber, UnshieldedAddress,
+    BlockNumber, Index, UnshieldedAddress,
     bridge::BridgeEvent,
     id::{BlockEvent as BridgeEventId, Transaction as TransactionId},
 };
@@ -97,6 +97,8 @@ pub struct BridgeEventIndexed {
     /// The identifier the event is stored under.
     pub id: BridgeEventId,
     pub block_height: BlockNumber,
+    /// The index of the event in its block's `System.Events`.
+    pub event_index: Index,
     pub event: BridgeEvent,
 }
 

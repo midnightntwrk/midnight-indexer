@@ -37,7 +37,7 @@ type Db = sqlx::Sqlite;
 /// SQL fragment selecting all `bridge_events` columns plus the joined block height.
 const SELECT_EVENT_FRAGMENT: &str = "SELECT \
     bpe.id, b.height, bpe.transaction_id, bpe.variant, \
-    bpe.mc_tx_hash, bpe.amount, bpe.recipient, bpe.midnight_tx_hash, bpe.count \
+    bpe.mc_tx_hash, bpe.amount, bpe.recipient, bpe.midnight_tx_hash, bpe.count, bpe.event_index \
     FROM protocol_bridge_events bpe \
     JOIN blocks b ON b.id = bpe.block_id ";
 
@@ -58,6 +58,7 @@ fn map_event_row(row: &<Db as sqlx::Database>::Row) -> Result<BridgeEvent, sqlx:
     let recipient: Option<Vec<u8>> = row.try_get(6)?;
     let midnight_tx_hash: Vec<u8> = row.try_get(7)?;
     let count: Option<i32> = row.try_get(8)?;
+    let event_index: i64 = row.try_get(9)?;
 
     let mc_tx_hash = mc_tx_hash
         .map(|b| McTxHash::try_from(b).map_err(|e| sqlx::Error::Decode(Box::new(e))))
@@ -78,6 +79,7 @@ fn map_event_row(row: &<Db as sqlx::Database>::Row) -> Result<BridgeEvent, sqlx:
         recipient,
         midnight_tx_hash,
         count: count.map(|c| c as u32),
+        event_index: event_index as u32,
     })
 }
 

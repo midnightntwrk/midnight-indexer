@@ -145,6 +145,7 @@ pub struct DustNullifierTransaction {
     pub nullifier_le_bytes: ByteVec,
     pub commitment_le_bytes: ByteVec,
     pub transaction_id: TransactionId,
+    pub transaction_index: u32,
     pub transaction_hash: TransactionHash,
     pub block_height: u32,
     pub block_hash: ByteVec,

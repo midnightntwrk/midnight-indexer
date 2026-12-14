@@ -39,6 +39,7 @@ use std::marker::PhantomData;
     field(name = "hash", ty = "&HexEncoded"),
     field(name = "protocol_version", ty = "&u32"),
     field(name = "raw", ty = "&HexEncoded"),
+    field(name = "transaction_index", ty = "&u32"),
     field(name = "block", ty = "ApiResult<Block<S>>"),
     field(name = "contract_actions", ty = "ApiResult<Vec<ContractAction<S>>>"),
     field(
@@ -98,6 +99,8 @@ where
     raw: HexEncoded,
     #[graphql(skip)]
     block_hash: BlockHash,
+    /// The index of the transaction in its block, in execution order.
+    transaction_index: u32,
     /// The result of applying this transaction to the ledger state.
     transaction_result: TransactionResult,
     /// The hex-encoded serialized transaction identifiers.
@@ -195,6 +198,7 @@ where
             protocol_version,
             raw,
             block_hash,
+            transaction_index,
             transaction_result,
             identifiers,
             zswap_merkle_tree_root,
@@ -228,6 +232,7 @@ where
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),
             block_hash,
+            transaction_index,
             transaction_result: transaction_result.into(),
             fee,
             fees,
@@ -268,6 +273,8 @@ where
     raw: HexEncoded,
     #[graphql(skip)]
     block_hash: BlockHash,
+    /// The index of the transaction in its block, in execution order.
+    transaction_index: u32,
     #[graphql(skip)]
     #[debug(skip)]
     _s: PhantomData<S>,
@@ -329,6 +336,7 @@ where
             protocol_version,
             raw,
             block_hash,
+            transaction_index,
         } = transaction;
 
         Self {
@@ -337,6 +345,7 @@ where
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),
             block_hash,
+            transaction_index,
             _s: PhantomData,
         }
     }
@@ -362,6 +371,8 @@ where
     raw: HexEncoded,
     #[graphql(skip)]
     block_hash: BlockHash,
+    /// The index of the transaction in its block, in execution order.
+    transaction_index: u32,
     /// The Midnight address the bridged NIGHT is claimed to.
     recipient: HexEncoded,
     /// The claimed amount as 16-byte big-endian u128.
@@ -426,6 +437,7 @@ where
             protocol_version,
             raw,
             block_hash,
+            transaction_index,
             bridge_claim,
             ..
         } = transaction;
@@ -439,6 +451,7 @@ where
             protocol_version: protocol_version.into(),
             raw: raw.hex_encode(),
             block_hash,
+            transaction_index,
             recipient: claim.recipient.hex_encode(),
             amount: claim.amount.to_be_bytes().hex_encode(),
             _s: PhantomData,

@@ -29,6 +29,9 @@ mod wallet;
 #[cfg(test)]
 mod nullifier_prefix;
 #[cfg(test)]
+mod positions;
+
+#[cfg(test)]
 mod transaction_identifier;
 #[cfg(test)]
 mod zero_based;

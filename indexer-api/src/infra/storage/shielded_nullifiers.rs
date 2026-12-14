@@ -41,7 +41,7 @@ impl ShieldedNullifiersStorage for Storage {
 
                 loop {
                     let mut query = sqlx::QueryBuilder::new(indoc! {"
-                        SELECT zn.id, zn.nullifier, t.id, t.hash, b.height, b.hash
+                        SELECT zn.id, zn.nullifier, t.id, t.hash, b.height, b.hash, t.transaction_index
                         FROM zswap_nullifiers zn
                         JOIN transactions t ON t.id = zn.transaction_id
                         JOIN blocks b ON b.id = zn.block_id
@@ -56,7 +56,7 @@ impl ShieldedNullifiersStorage for Storage {
 
                     let rows = query
                         .build_query_as::<(
-                            i64, ByteVec, TransactionId, TransactionHash, i64, ByteVec,
+                            i64, ByteVec, TransactionId, TransactionHash, i64, ByteVec, i64,
                         )>()
                         .fetch_all(&*pool)
                         .await?;
@@ -66,9 +66,10 @@ impl ShieldedNullifiersStorage for Storage {
                         None => break,
                     }
 
-                    for (_, nullifier, transaction_id, transaction_hash, block_height, block_hash) in rows {
+                    for (_, nullifier, transaction_id, transaction_hash, block_height, block_hash, transaction_index) in rows {
                         yield ShieldedNullifierTransaction {
                             transaction_id,
+                            transaction_index: transaction_index as u32,
                             transaction_hash,
                             block_hash,
                             block_height: block_height as u32,

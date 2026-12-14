@@ -30,6 +30,13 @@ pub struct ZswapLedgerEvent {
     max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    event_index: u32,
 }
 
 impl TryFrom<LedgerEvent> for ZswapLedgerEvent {
@@ -43,6 +50,9 @@ impl TryFrom<LedgerEvent> for ZswapLedgerEvent {
                     raw: ledger_event.raw.hex_encode(),
                     max_id: Legacy(ledger_event.max_id),
                     protocol_version: ledger_event.protocol_version.into(),
+                    block_height: ledger_event.block_height,
+                    transaction_index: ledger_event.transaction_index,
+                    event_index: ledger_event.event_index,
                 })
             }
 
@@ -58,7 +68,10 @@ impl TryFrom<LedgerEvent> for ZswapLedgerEvent {
     field(name = "id", ty = "&Legacy<LedgerEventId>"),
     field(name = "raw", ty = "&HexEncoded"),
     field(name = "max_id", ty = "&Legacy<LedgerEventId>"),
-    field(name = "protocol_version", ty = "&u32")
+    field(name = "protocol_version", ty = "&u32"),
+    field(name = "block_height", ty = "&u32"),
+    field(name = "transaction_index", ty = "&u32"),
+    field(name = "event_index", ty = "&u32")
 )]
 pub enum DustLedgerEvent {
     // A general parameter change; possibly conveys modified dust related parameters like
@@ -85,6 +98,9 @@ impl TryFrom<LedgerEvent> for DustLedgerEvent {
                 raw: ledger_event.raw.hex_encode(),
                 max_id: Legacy(ledger_event.max_id),
                 protocol_version: ledger_event.protocol_version.into(),
+                block_height: ledger_event.block_height,
+                transaction_index: ledger_event.transaction_index,
+                event_index: ledger_event.event_index,
             })),
 
             LedgerEventAttributes::DustInitialUtxo { output, .. } => {
@@ -93,6 +109,9 @@ impl TryFrom<LedgerEvent> for DustLedgerEvent {
                     raw: ledger_event.raw.hex_encode(),
                     max_id: Legacy(ledger_event.max_id),
                     protocol_version: ledger_event.protocol_version.into(),
+                    block_height: ledger_event.block_height,
+                    transaction_index: ledger_event.transaction_index,
+                    event_index: ledger_event.event_index,
                     output: DustOutput {
                         nonce: output.nonce.hex_encode(),
                     },
@@ -105,6 +124,9 @@ impl TryFrom<LedgerEvent> for DustLedgerEvent {
                     raw: ledger_event.raw.hex_encode(),
                     max_id: Legacy(ledger_event.max_id),
                     protocol_version: ledger_event.protocol_version.into(),
+                    block_height: ledger_event.block_height,
+                    transaction_index: ledger_event.transaction_index,
+                    event_index: ledger_event.event_index,
                 }),
             ),
 
@@ -114,6 +136,9 @@ impl TryFrom<LedgerEvent> for DustLedgerEvent {
                     raw: ledger_event.raw.hex_encode(),
                     max_id: Legacy(ledger_event.max_id),
                     protocol_version: ledger_event.protocol_version.into(),
+                    block_height: ledger_event.block_height,
+                    transaction_index: ledger_event.transaction_index,
+                    event_index: ledger_event.event_index,
                 }))
             }
 
@@ -138,6 +163,13 @@ pub struct ParamChange {
     max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    event_index: u32,
 }
 
 // An initial dust UTXO.
@@ -151,6 +183,13 @@ pub struct DustInitialUtxo {
     max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    event_index: u32,
     /// The dust output.
     output: DustOutput,
 }
@@ -166,6 +205,13 @@ pub struct DustGenerationDtimeUpdate {
     max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    event_index: u32,
 }
 
 // A processed dust spend.
@@ -179,6 +225,13 @@ pub struct DustSpendProcessed {
     max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     protocol_version: u32,
+    /// The height of the block of the event's transaction.
+    block_height: u32,
+    /// The index of the event's transaction in its block, in execution order.
+    transaction_index: u32,
+    /// The index of the event in its transaction's ledger events, counting the variants not
+    /// indexed.
+    event_index: u32,
 }
 
 /// A dust output.

@@ -80,6 +80,8 @@ impl From<BridgeTreasuryReason> for domain_bridge::TreasuryReason {
 pub struct BridgeUserTransfer {
     pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
+    /// The index of the event in its block's Substrate events (`System.Events`).
+    pub event_index: u32,
     pub midnight_tx_hash: HexEncoded,
     pub cardano_tx_hash: HexEncoded,
     /// Amount as 8-byte big-endian u64 NIGHT (in stars).
@@ -93,6 +95,8 @@ pub struct BridgeUserTransfer {
 pub struct BridgeReserveTransfer {
     pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
+    /// The index of the event in its block's Substrate events (`System.Events`).
+    pub event_index: u32,
     pub midnight_tx_hash: HexEncoded,
     pub cardano_tx_hash: HexEncoded,
     pub amount: HexEncoded,
@@ -104,6 +108,8 @@ pub struct BridgeReserveTransfer {
 pub struct BridgeInvalidTransfer {
     pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
+    /// The index of the event in its block's Substrate events (`System.Events`).
+    pub event_index: u32,
     pub midnight_tx_hash: HexEncoded,
     pub cardano_tx_hash: HexEncoded,
     pub amount: HexEncoded,
@@ -115,6 +121,8 @@ pub struct BridgeInvalidTransfer {
 pub struct BridgeUnapprovedTransfer {
     pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
+    /// The index of the event in its block's Substrate events (`System.Events`).
+    pub event_index: u32,
     pub midnight_tx_hash: HexEncoded,
     pub cardano_tx_hash: HexEncoded,
     pub amount: HexEncoded,
@@ -128,6 +136,8 @@ pub struct BridgeUnapprovedTransfer {
 pub struct BridgeSubminimalFlushTransfer {
     pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
+    /// The index of the event in its block's Substrate events (`System.Events`).
+    pub event_index: u32,
     pub midnight_tx_hash: HexEncoded,
     pub amount: HexEncoded,
     /// Number of subminimum Cardano txs aggregated into this flush.
@@ -140,6 +150,7 @@ pub struct BridgeSubminimalFlushTransfer {
 #[graphql(
     field(name = "id", ty = "&Legacy<BridgeEventId>"),
     field(name = "block_height", ty = "&u64"),
+    field(name = "event_index", ty = "&u32"),
     field(name = "midnight_tx_hash", ty = "&HexEncoded")
 )]
 pub enum BridgeEvent {
@@ -154,6 +165,7 @@ impl From<domain_bridge::BridgeEvent> for BridgeEvent {
     fn from(e: domain_bridge::BridgeEvent) -> Self {
         let id = Legacy(e.id);
         let block_height = e.block_height;
+        let event_index = e.event_index;
         let midnight_tx_hash = e.midnight_tx_hash.hex_encode();
         let amount_bytes = e.amount.to_be_bytes();
         let amount = amount_bytes.hex_encode();
@@ -178,6 +190,7 @@ impl From<domain_bridge::BridgeEvent> for BridgeEvent {
             DomainBridgeEventVariant::UserTransfer => Self::UserTransfer(BridgeUserTransfer {
                 id,
                 block_height,
+                event_index,
                 midnight_tx_hash,
                 cardano_tx_hash: mc_or_empty(),
                 amount,
@@ -187,6 +200,7 @@ impl From<domain_bridge::BridgeEvent> for BridgeEvent {
                 Self::ReserveTransfer(BridgeReserveTransfer {
                     id,
                     block_height,
+                    event_index,
                     midnight_tx_hash,
                     cardano_tx_hash: mc_or_empty(),
                     amount,
@@ -196,6 +210,7 @@ impl From<domain_bridge::BridgeEvent> for BridgeEvent {
                 Self::InvalidTransfer(BridgeInvalidTransfer {
                     id,
                     block_height,
+                    event_index,
                     midnight_tx_hash,
                     cardano_tx_hash: mc_or_empty(),
                     amount,
@@ -205,6 +220,7 @@ impl From<domain_bridge::BridgeEvent> for BridgeEvent {
                 Self::UnapprovedTransfer(BridgeUnapprovedTransfer {
                     id,
                     block_height,
+                    event_index,
                     midnight_tx_hash,
                     cardano_tx_hash: mc_or_empty(),
                     amount,
@@ -215,6 +231,7 @@ impl From<domain_bridge::BridgeEvent> for BridgeEvent {
                 Self::SubminimalFlushTransfer(BridgeSubminimalFlushTransfer {
                     id,
                     block_height,
+                    event_index,
                     midnight_tx_hash,
                     amount,
                     count: e.count.unwrap_or(0),

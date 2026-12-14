@@ -183,6 +183,10 @@ type BridgeClaimTransaction implements Transaction @beta {
 	"""
 	raw: HexEncoded!
 	"""
+	The index of the transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
 	The Midnight address the bridged NIGHT is claimed to.
 	"""
 	recipient: HexEncoded!
@@ -222,6 +226,7 @@ Polymorphic c2m-bridge event. Each concrete variant exposes its own additional f
 interface BridgeEvent {
 	id: Int!
 	blockHeight: Int!
+	eventIndex: Int!
 	midnightTxHash: HexEncoded!
 }
 
@@ -242,6 +247,10 @@ Malformed bridge metadata. NIGHT redirected to treasury.
 type BridgeInvalidTransfer implements BridgeEvent @beta {
 	id: Int!
 	blockHeight: Int!
+	"""
+	The index of the event in its block's Substrate events (`System.Events`).
+	"""
+	eventIndex: Int!
 	midnightTxHash: HexEncoded!
 	cardanoTxHash: HexEncoded!
 	amount: HexEncoded!
@@ -280,6 +289,10 @@ Reserve top-up. NIGHT credited to the protocol Reserve pool.
 type BridgeReserveTransfer implements BridgeEvent @beta {
 	id: Int!
 	blockHeight: Int!
+	"""
+	The index of the event in its block's Substrate events (`System.Events`).
+	"""
+	eventIndex: Int!
 	midnightTxHash: HexEncoded!
 	cardanoTxHash: HexEncoded!
 	amount: HexEncoded!
@@ -291,6 +304,10 @@ Aggregated subminimum transfers flushed to treasury.
 type BridgeSubminimalFlushTransfer implements BridgeEvent @beta {
 	id: Int!
 	blockHeight: Int!
+	"""
+	The index of the event in its block's Substrate events (`System.Events`).
+	"""
+	eventIndex: Int!
 	midnightTxHash: HexEncoded!
 	amount: HexEncoded!
 	"""
@@ -326,6 +343,10 @@ User deposit not in `ApprovedTransactions` at observation time. NIGHT redirected
 type BridgeUnapprovedTransfer implements BridgeEvent @beta {
 	id: Int!
 	blockHeight: Int!
+	"""
+	The index of the event in its block's Substrate events (`System.Events`).
+	"""
+	eventIndex: Int!
 	midnightTxHash: HexEncoded!
 	cardanoTxHash: HexEncoded!
 	amount: HexEncoded!
@@ -341,6 +362,10 @@ Approved user deposit. NIGHT credited to `recipient`.
 type BridgeUserTransfer implements BridgeEvent @beta {
 	id: Int!
 	blockHeight: Int!
+	"""
+	The index of the event in its block's Substrate events (`System.Events`).
+	"""
+	eventIndex: Int!
 	midnightTxHash: HexEncoded!
 	cardanoTxHash: HexEncoded!
 	"""
@@ -578,6 +603,9 @@ interface ContractEvent {
 	raw: HexEncoded!
 	maxId: Int!
 	protocolVersion: Int!
+	blockHeight: Int!
+	transactionIndex: Int!
+	eventIndex: Int!
 	version: Int!
 	contractAddress: HexEncoded!
 	transactionId: Int!
@@ -802,6 +830,19 @@ type DustGenerationDtimeUpdate implements DustLedgerEvent {
 	The protocol version.
 	"""
 	protocolVersion: Int!
+	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
 }
 
 """
@@ -986,6 +1027,19 @@ type DustInitialUtxo implements DustLedgerEvent {
 	"""
 	protocolVersion: Int!
 	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
+	"""
 	The dust output.
 	"""
 	output: DustOutput!
@@ -999,6 +1053,9 @@ interface DustLedgerEvent {
 	raw: HexEncoded!
 	maxId: Int!
 	protocolVersion: Int!
+	blockHeight: Int!
+	transactionIndex: Int!
+	eventIndex: Int!
 }
 
 """
@@ -1025,6 +1082,10 @@ type DustNullifierTransaction {
 	The block height containing this transaction.
 	"""
 	blockHeight: Int!
+	"""
+	The index of the transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
 	"""
 	The hex-encoded block hash (use to query block with ledger parameters).
 	"""
@@ -1100,6 +1161,19 @@ type DustSpendProcessed implements DustLedgerEvent {
 	The protocol version.
 	"""
 	protocolVersion: Int!
+	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
 }
 
 """
@@ -1191,6 +1265,19 @@ type MiscContractEvent implements ContractEvent @beta {
 	"""
 	protocolVersion: Int!
 	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
+	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
 	version: Int!
@@ -1245,6 +1332,19 @@ type ParamChange implements DustLedgerEvent {
 	The protocol version.
 	"""
 	protocolVersion: Int!
+	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
 }
 
 type PausedEvent implements ContractEvent @beta {
@@ -1264,6 +1364,19 @@ type PausedEvent implements ContractEvent @beta {
 	The protocol version.
 	"""
 	protocolVersion: Int!
+	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -1524,6 +1637,10 @@ type RegularTransaction implements Transaction {
 	"""
 	raw: HexEncoded!
 	"""
+	The index of the transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
 	The result of applying this transaction to the ledger state.
 	"""
 	transactionResult: TransactionResult!
@@ -1659,6 +1776,19 @@ type ShieldedBurnEvent implements ContractEvent @beta {
 	"""
 	protocolVersion: Int!
 	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
+	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
 	version: Int!
@@ -1701,6 +1831,19 @@ type ShieldedMintEvent implements ContractEvent @beta {
 	The protocol version.
 	"""
 	protocolVersion: Int!
+	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -1752,6 +1895,10 @@ type ShieldedNullifierTransaction {
 	"""
 	blockHeight: Int!
 	"""
+	The index of the transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
 	The hex-encoded matched nullifier.
 	"""
 	nullifier: HexEncoded!
@@ -1778,6 +1925,19 @@ type ShieldedReceiveEvent implements ContractEvent @beta {
 	The protocol version.
 	"""
 	protocolVersion: Int!
+	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -1827,6 +1987,19 @@ type ShieldedSpendEvent implements ContractEvent @beta {
 	The protocol version.
 	"""
 	protocolVersion: Int!
+	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -2118,6 +2291,10 @@ type SystemTransaction implements Transaction {
 	"""
 	raw: HexEncoded!
 	"""
+	The index of the transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
 	The block for this transaction.
 	"""
 	block: Block!
@@ -2191,6 +2368,7 @@ interface Transaction {
 	hash: HexEncoded!
 	protocolVersion: Int!
 	raw: HexEncoded!
+	transactionIndex: Int!
 	block: Block!
 	contractActions: [ContractAction!]!
 	unshieldedCreatedOutputs: [UnshieldedUtxo!]!
@@ -2265,6 +2443,19 @@ type UnpausedEvent implements ContractEvent @beta {
 	"""
 	protocolVersion: Int!
 	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
+	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
 	version: Int!
@@ -2301,6 +2492,19 @@ type UnshieldedBurnEvent implements ContractEvent @beta {
 	The protocol version.
 	"""
 	protocolVersion: Int!
+	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -2349,6 +2553,19 @@ type UnshieldedMintEvent implements ContractEvent @beta {
 	"""
 	protocolVersion: Int!
 	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
+	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
 	version: Int!
@@ -2395,6 +2612,19 @@ type UnshieldedReceiveEvent implements ContractEvent @beta {
 	The protocol version.
 	"""
 	protocolVersion: Int!
+	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -2446,6 +2676,19 @@ type UnshieldedSpendEvent implements ContractEvent @beta {
 	The protocol version.
 	"""
 	protocolVersion: Int!
+	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
 	"""
 	The event schema version, as declared by the emitting contract's compiler.
 	"""
@@ -2594,6 +2837,19 @@ type ZswapLedgerEvent {
 	The protocol version.
 	"""
 	protocolVersion: Int!
+	"""
+	The height of the block of the event's transaction.
+	"""
+	blockHeight: Int!
+	"""
+	The index of the event's transaction in its block, in execution order.
+	"""
+	transactionIndex: Int!
+	"""
+	The index of the event in its transaction's ledger events, counting the variants not
+	indexed.
+	"""
+	eventIndex: Int!
 }
 
 """
