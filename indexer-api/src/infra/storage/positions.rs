@@ -16,7 +16,7 @@
 
 use crate::{
     domain::{
-        LedgerEventPoint, LedgerEventStart, Transaction,
+        Last, LedgerEventFrom, LedgerEventPosition, Transaction,
         storage::{
             bridge::{BridgeEventFilter, BridgeStorage},
             contract_event::{ContractEventFilter, ContractEventStorage},
@@ -185,112 +185,131 @@ async fn seed(pool: &SqlitePool) {
 const CONTRACT_A: [u8; 32] = [0xa; 32];
 const CONTRACT_B: [u8; 32] = [0xb; 32];
 
-fn point(height: u32, transaction_index: u32, event_index: u32) -> LedgerEventStart {
-    LedgerEventStart::Point(LedgerEventPoint {
+fn event(height: u32, transaction_index: u32, event_index: u32) -> LedgerEventPosition {
+    LedgerEventPosition::Event {
         height,
         transaction_index,
         event_index,
-    })
+    }
+}
+
+fn from_event(height: u32, transaction_index: u32, event_index: u32) -> LedgerEventFrom {
+    LedgerEventFrom::Position(event(height, transaction_index, event_index))
+}
+
+fn from_block(height: u32) -> LedgerEventFrom {
+    LedgerEventFrom::Position(LedgerEventPosition::Block { height })
 }
 
 async fn ledger_event_ids(
     storage: &Storage,
     grouping: LedgerEventGrouping,
-    start: LedgerEventStart,
+    from: LedgerEventFrom,
 ) -> Vec<u64> {
     storage
-        .get_ledger_events(grouping, start, NonZeroU32::MIN)
+        .get_ledger_events(grouping, from, NonZeroU32::MIN)
         .await
-        .map_ok(|event| u64::from(event.id))
+        .map_ok(|(event, _)| u64::from(event.id))
         .try_collect()
         .await
         .expect("get ledger events")
 }
 
-/// A stream from a point starts at the first event of its grouping at or after the point: the
-/// point's own event, or the next one if there is none or it is of another grouping. An event index
-/// past the end of a transaction, or a transaction without events, moves on to event 0 of the next
-/// transaction; a missing block to the next block; and a point past the tip gives nothing yet.
+/// A stream from a position starts at the first event of its grouping at or after the position:
+/// the position's own event, or the next one if there is none or it is of another grouping. An
+/// event index past the end of a transaction, or a transaction without events, moves on to event 0
+/// of the next transaction; a missing block to the next block; and a position past the tip gives
+/// nothing yet.
 #[tokio::test]
-async fn ledger_events_start_at_or_after_a_point() {
+async fn ledger_events_start_at_or_after_a_position() {
     let (_dir, storage) = storage().await;
-    let zswap = |start| ledger_event_ids(&storage, LedgerEventGrouping::Zswap, start);
+    let zswap = |from| ledger_event_ids(&storage, LedgerEventGrouping::Zswap, from);
 
     assert_eq!(
-        zswap(point(3, 1, 0)).await,
+        zswap(from_event(3, 1, 0)).await,
         [20, 22, 23],
-        "the point's event"
+        "the position's event"
     );
     assert_eq!(
-        zswap(point(3, 1, 1)).await,
+        zswap(from_event(3, 1, 1)).await,
         [22, 23],
         "another grouping's event"
     );
     assert_eq!(
-        zswap(point(3, 1, 3)).await,
+        zswap(from_event(3, 1, 3)).await,
         [23],
         "past the transaction's last event"
     );
     assert_eq!(
-        zswap(point(3, 0, 5)).await,
+        zswap(from_event(3, 0, 5)).await,
         [20, 22, 23],
         "a transaction without events"
     );
     assert_eq!(
-        zswap(point(3, 0, 0)).await,
+        zswap(from_block(3)).await,
         [20, 22, 23],
         "the start of a block"
     );
     assert_eq!(
-        zswap(point(4, 0, 0)).await,
+        zswap(from_block(4)).await,
         [23],
         "a block without transactions"
     );
-    assert_eq!(zswap(point(6, 0, 0)).await, [] as [u64; 0], "past the tip");
+    assert_eq!(zswap(from_block(6)).await, [] as [u64; 0], "past the tip");
     assert_eq!(
-        zswap(LedgerEventStart::Id(LedgerEventId::nth(0))).await,
+        zswap(LedgerEventFrom::Id(LedgerEventId::nth(0))).await,
         [20, 22, 23],
         "from the start"
     );
 
-    let dust = |start| ledger_event_ids(&storage, LedgerEventGrouping::Dust, start);
-    assert_eq!(dust(point(3, 1, 1)).await, [21]);
-    assert_eq!(dust(point(3, 1, 2)).await, [] as [u64; 0]);
+    let dust = |from| ledger_event_ids(&storage, LedgerEventGrouping::Dust, from);
+    assert_eq!(dust(from_event(3, 1, 1)).await, [21]);
+    assert_eq!(dust(from_event(3, 1, 2)).await, [] as [u64; 0]);
 }
 
-/// Every event carries the position of the last event of its grouping, also nested under a
-/// transaction.
+/// The last event of the grouping comes once with each page, also for the events nested under a
+/// transaction, and its identifier is the deprecated `maxId`.
 #[tokio::test]
-async fn ledger_events_carry_the_tip_of_their_grouping() {
+async fn ledger_events_come_with_the_last_of_their_grouping() {
     let (_dir, storage) = storage().await;
+    let last = Last {
+        position: event(5, 0, 1),
+        max_id: 23,
+    };
 
     let streamed = storage
-        .get_ledger_events(LedgerEventGrouping::Zswap, point(3, 1, 0), batch_size())
+        .get_ledger_events(
+            LedgerEventGrouping::Zswap,
+            from_event(3, 1, 0),
+            batch_size(),
+        )
         .await
         .try_collect::<Vec<_>>()
         .await
         .expect("get ledger events");
-    let nested = storage
+    assert_eq!(streamed.len(), 3);
+    assert!(
+        streamed
+            .iter()
+            .all(|(_, streamed_last)| *streamed_last == last)
+    );
+
+    let (nested, nested_last) = storage
         .get_ledger_events_by_transaction_id(LedgerEventGrouping::Zswap, TransactionId::nth(11))
         .await
         .expect("get ledger events by transaction");
-
-    let tip = LedgerEventPoint {
-        height: 5,
-        transaction_index: 0,
-        event_index: 1,
-    };
-    for event in streamed.iter().chain(&nested) {
-        assert_eq!(event.last(), tip);
-        assert_eq!(event.max_id, LedgerEventId::nth(23));
-    }
-    assert_eq!(nested.len(), 2);
+    assert_eq!(
+        nested.iter().map(|e| u64::from(e.id)).collect::<Vec<_>>(),
+        [20, 22]
+    );
+    assert_eq!(nested_last, Some(last));
 }
 
-/// Contract events start at a point too, and carry the last event matching the filter: contract
-/// A's, not B's, which comes after it.
+/// Contract events start at a position too, and come with the last event matching the filter:
+/// contract A's, not B's, which comes after it. The deprecated `maxId` is still of all contract
+/// events.
 #[tokio::test]
-async fn contract_events_start_at_a_point_and_carry_the_tip_of_their_filter() {
+async fn contract_events_come_with_the_last_matching_their_filter() {
     let (_dir, storage) = storage().await;
     let filter = ContractEventFilter {
         contract_address: CONTRACT_A.to_vec().into(),
@@ -300,42 +319,44 @@ async fn contract_events_start_at_a_point_and_carry_the_tip_of_their_filter() {
         to_block: None,
         transaction_hash: None,
     };
+    let last = Last {
+        position: event(5, 0, 2),
+        max_id: 25,
+    };
 
     let rows = storage
-        .get_contract_events_from(&filter, point(4, 0, 0), batch_size())
+        .get_contract_events_from(&filter, from_block(4), batch_size())
         .await
         .try_collect::<Vec<_>>()
         .await
         .expect("get contract events");
     assert_eq!(
-        rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        rows.iter().map(|(row, _)| row.id).collect::<Vec<_>>(),
         [LedgerEventId::nth(24)]
     );
-    assert_eq!(
-        rows[0].last(),
-        LedgerEventPoint {
-            height: 5,
-            transaction_index: 0,
-            event_index: 2,
-        }
-    );
-    assert_eq!(
-        rows[0].max_id,
-        LedgerEventId::nth(25),
-        "the deprecated maxId is of all contract events"
-    );
+    assert_eq!(rows[0].1, last);
 
-    let page = storage
+    let (page, page_last) = storage
         .get_contract_events(&filter, 10, 0)
         .await
         .expect("get contract events");
     assert_eq!(
-        page.iter().map(|row| row.last()).collect::<Vec<_>>(),
-        [rows[0].last()]
+        page.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [LedgerEventId::nth(24)]
+    );
+    assert_eq!(page_last, Some(last));
+    let (page, page_last) = storage
+        .get_contract_events(&filter, 10, 1)
+        .await
+        .expect("get contract events");
+    assert!(page.is_empty());
+    assert_eq!(
+        page_last, None,
+        "an empty page comes without the last event"
     );
 
     let past = storage
-        .get_contract_events_from(&filter, point(5, 0, 3), batch_size())
+        .get_contract_events_from(&filter, from_event(5, 0, 3), batch_size())
         .await
         .try_collect::<Vec<_>>()
         .await
@@ -350,7 +371,7 @@ async fn ledger_events_carry_their_position() {
     let events = storage
         .get_ledger_events(
             LedgerEventGrouping::Zswap,
-            LedgerEventStart::Id(LedgerEventId::nth(0)),
+            LedgerEventFrom::Id(LedgerEventId::nth(0)),
             batch_size(),
         )
         .await
@@ -359,11 +380,8 @@ async fn ledger_events_carry_their_position() {
         .expect("get ledger events");
 
     assert_eq!(
-        events
-            .iter()
-            .map(|e| (e.block_height, e.transaction_index, e.event_index))
-            .collect::<Vec<_>>(),
-        [(3, 1, 0), (3, 1, 2), (5, 0, 1)]
+        events.iter().map(|(e, _)| e.position).collect::<Vec<_>>(),
+        [event(3, 1, 0), event(3, 1, 2), event(5, 0, 1)]
     );
 }
 

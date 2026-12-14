@@ -16,16 +16,16 @@
 //! gives the variant. As every digit has a fixed width and the alphabet sorts like the values, the
 //! strings sort in chain order, and a block's position is a prefix of the positions in it.
 
-use crate::domain::LedgerEventPoint;
+use crate::domain;
 use async_graphql::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use indexer_common::domain::BlockNumber;
 use thiserror::Error;
 
 /// The format version, the first character of every position.
 const VERSION: char = '1';
-
 /// Base32hex digits per component: 35 bits, enough for a `u32`.
 const DIGITS: usize = 7;
-
+/// The base32hex digits, in the order of their values.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
 
 fn encode(components: &[u32]) -> String {
@@ -114,15 +114,15 @@ macro_rules! position_scalar {
     };
 }
 
-/// A point in the chain's order of ledger events: the start of a block, or a ledger event, by
+/// A position in the chain's order of ledger events: the start of a block, or a ledger event, by
 /// its transaction's index in the block and its index in the transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LedgerEventPosition {
     Block {
-        height: u32,
+        height: BlockNumber,
     },
     Event {
-        height: u32,
+        height: BlockNumber,
         transaction_index: u32,
         event_index: u32,
     },
@@ -153,20 +153,15 @@ impl Position for LedgerEventPosition {
     }
 }
 
-impl From<LedgerEventPosition> for LedgerEventPoint {
+impl From<LedgerEventPosition> for domain::LedgerEventPosition {
     fn from(position: LedgerEventPosition) -> Self {
         match position {
-            // The start of a block is the point before its first event.
-            LedgerEventPosition::Block { height } => Self {
-                height,
-                transaction_index: 0,
-                event_index: 0,
-            },
+            LedgerEventPosition::Block { height } => Self::Block { height },
             LedgerEventPosition::Event {
                 height,
                 transaction_index,
                 event_index,
-            } => Self {
+            } => Self::Event {
                 height,
                 transaction_index,
                 event_index,
@@ -175,28 +170,39 @@ impl From<LedgerEventPosition> for LedgerEventPoint {
     }
 }
 
-impl From<LedgerEventPoint> for LedgerEventPosition {
-    fn from(point: LedgerEventPoint) -> Self {
-        Self::Event {
-            height: point.height,
-            transaction_index: point.transaction_index,
-            event_index: point.event_index,
+impl From<domain::LedgerEventPosition> for LedgerEventPosition {
+    fn from(position: domain::LedgerEventPosition) -> Self {
+        match position {
+            domain::LedgerEventPosition::Block { height } => Self::Block { height },
+            domain::LedgerEventPosition::Event {
+                height,
+                transaction_index,
+                event_index,
+            } => Self::Event {
+                height,
+                transaction_index,
+                event_index,
+            },
         }
     }
 }
 
 position_scalar!(
     LedgerEventPosition,
-    "A position in the order of ledger events: the start of a block, or a ledger event. Opaque, \
-     but positions sort in chain order as strings."
+    "A position in the order of ledger events: the start of a block, or a ledger event. Opaque, but positions sort in chain order as strings."
 );
 
-/// A point in the chain's order of transactions: the start of a block, or a transaction, by its
+/// A position in the chain's order of transactions: the start of a block, or a transaction, by its
 /// index in the block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransactionPosition {
-    Block { height: u32 },
-    Transaction { height: u32, transaction_index: u32 },
+    Block {
+        height: BlockNumber,
+    },
+    Transaction {
+        height: BlockNumber,
+        transaction_index: u32,
+    },
 }
 
 impl Position for TransactionPosition {
@@ -224,16 +230,20 @@ impl Position for TransactionPosition {
 
 position_scalar!(
     TransactionPosition,
-    "A position in the order of transactions: the start of a block, or a transaction. Opaque, \
-     but positions sort in chain order as strings."
+    "A position in the order of transactions: the start of a block, or a transaction. Opaque, but positions sort in chain order as strings."
 );
 
-/// A point in the chain's order of Substrate events: the start of a block, or an event, by its
+/// A position in the chain's order of Substrate events: the start of a block, or an event, by its
 /// index in the block's `System.Events`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockEventPosition {
-    Block { height: u32 },
-    Event { height: u32, event_index: u32 },
+    Block {
+        height: BlockNumber,
+    },
+    Event {
+        height: BlockNumber,
+        event_index: u32,
+    },
 }
 
 impl Position for BlockEventPosition {
@@ -261,8 +271,7 @@ impl Position for BlockEventPosition {
 
 position_scalar!(
     BlockEventPosition,
-    "A position in the order of a block's Substrate events: the start of a block, or an event. \
-     Opaque, but positions sort in chain order as strings."
+    "A position in the order of a block's Substrate events: the start of a block, or an event. Opaque, but positions sort in chain order as strings."
 );
 
 #[cfg(test)]
@@ -272,6 +281,7 @@ mod tests {
         encode,
     };
     use async_graphql::{ScalarType, Value};
+    use indexer_common::domain::BlockNumber;
 
     /// Where the scalars' encoding is specified, as their `@specifiedBy` URL.
     const SPECIFIED_BY: &str =
@@ -297,7 +307,9 @@ mod tests {
     fn positions_round_trip() {
         let ledger_events = [
             LedgerEventPosition::Block { height: 0 },
-            LedgerEventPosition::Block { height: u32::MAX },
+            LedgerEventPosition::Block {
+                height: BlockNumber::MAX,
+            },
             LedgerEventPosition::Event {
                 height: 1,
                 transaction_index: 0,

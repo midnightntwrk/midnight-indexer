@@ -12,10 +12,10 @@
 // limitations under the License.
 
 use crate::{
-    domain::{LedgerEvent, LedgerEventStart, storage::Storage},
+    domain::{Last, LedgerEvent, LedgerEventFrom, LedgerEventPosition, storage::Storage},
     infra::api::{
         ApiError, ApiResult, ContextExt, ResultExt,
-        v4::{ledger_events::ZswapLedgerEvent, legacy_id::LegacyId, position::LedgerEventPosition},
+        v4::{ledger_events::ZswapLedgerEvent, legacy_id::LegacyId, position},
     },
 };
 use async_graphql::{Context, Subscription};
@@ -52,14 +52,14 @@ where
         &self,
         cx: &'a Context<'a>,
         id: Option<LegacyId>,
-        from: Option<LedgerEventPosition>,
+        from: Option<position::LedgerEventPosition>,
     ) -> Result<impl Stream<Item = ApiResult<ZswapLedgerEvent>> + use<'a, S, B>, ApiError> {
-        let mut start = match (from, id) {
+        let mut from = match (from, id) {
             (Some(_), Some(_)) => {
                 return Err(ApiError::client_message("`from` and `id` are exclusive"));
             }
-            (Some(from), None) => LedgerEventStart::Point(from.into()),
-            (None, id) => LedgerEventStart::Id(id.and_then(Option::from).unwrap_or_default()),
+            (Some(from), None) => LedgerEventFrom::Position(from.into()),
+            (None, id) => LedgerEventFrom::Id(id.and_then(Option::from).unwrap_or_default()),
         };
         let storage = cx.get_storage::<S>();
         let subscriber = cx.get_subscriber::<B>();
@@ -74,17 +74,17 @@ where
                 .try_acquire(per_connection_counter, None)
                 .map_err_into_client_error(|| "subscription limit exceeded")?;
 
-            debug!(start:?; "streaming existing events");
+            debug!(from:?; "streaming existing events");
             let ledger_events = storage
-                .get_ledger_events(LedgerEventGrouping::Zswap, start, batch_size)
+                .get_ledger_events(LedgerEventGrouping::Zswap, from, batch_size)
                 .await;
             let mut ledger_events = pin!(ledger_events);
             while let Some(ledger_event) = get_next_ledger_event(&mut ledger_events)
                 .await
-                .map_err_into_server_error(|| format!("get next ledger event from {start:?}"))?
+                .map_err_into_server_error(|| format!("get next ledger event from {from:?}"))?
             {
-                let ledger_event_id = ledger_event.id;
-                start = LedgerEventStart::Id(ledger_event_id.after());
+                let ledger_event_id = ledger_event.0.id;
+                from = LedgerEventFrom::Id(ledger_event_id.after());
                 yield ledger_event.try_into().map_err_into_server_error(|| {
                     format!(
                         "unexpected zswap ledger event with ID {}",
@@ -93,9 +93,9 @@ where
                 })?;
             }
 
-            // Until an event is streamed, a start point is resolved again with each block: it may
+            // Until an event is streamed, a position is resolved again with each block: it may
             // be past the tip.
-            debug!(start:?; "streaming live events");
+            debug!(from:?; "streaming live events");
             let mut block_indexed_stream = pin!(block_indexed_stream);
             while block_indexed_stream
                 .try_next()
@@ -103,18 +103,18 @@ where
                 .map_err_into_server_error(|| "get next BlockIndexed event")?
                 .is_some()
             {
-                debug!(start:?; "streaming next events");
+                debug!(from:?; "streaming next events");
 
                 let ledger_events = storage
-                    .get_ledger_events(LedgerEventGrouping::Zswap, start, batch_size)
+                    .get_ledger_events(LedgerEventGrouping::Zswap, from, batch_size)
                     .await;
                 let mut ledger_events = pin!(ledger_events);
                 while let Some(ledger_event) = get_next_ledger_event(&mut ledger_events)
                     .await
-                    .map_err_into_server_error(|| format!("get next ledger event from {start:?}"))?
+                    .map_err_into_server_error(|| format!("get next ledger event from {from:?}"))?
                 {
-                    let ledger_event_id = ledger_event.id;
-                    start = LedgerEventStart::Id(ledger_event_id.after());
+                    let ledger_event_id = ledger_event.0.id;
+                    from = LedgerEventFrom::Id(ledger_event_id.after());
                     yield ledger_event.try_into().map_err_into_server_error(|| {
                         format!(
                             "unexpected zswap ledger event with ID {}",
@@ -132,8 +132,10 @@ where
 }
 
 async fn get_next_ledger_event<E>(
-    ledger_events: &mut (impl Stream<Item = Result<LedgerEvent, E>> + Unpin),
-) -> Result<Option<LedgerEvent>, E> {
+    ledger_events: &mut (
+             impl Stream<Item = Result<(LedgerEvent, Last<LedgerEventPosition>), E>> + Unpin
+         ),
+) -> Result<Option<(LedgerEvent, Last<LedgerEventPosition>)>, E> {
     ledger_events
         .try_next()
         .in_span(Span::root(

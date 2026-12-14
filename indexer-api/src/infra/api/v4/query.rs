@@ -16,6 +16,7 @@ use crate::{
         bridge::TreasuryReason,
         spo::normalize_hex,
         storage::{Storage, bridge::BridgeEventFilter},
+        with_last,
     },
     infra::api::{
         ApiError, ApiResult, ContextExt, OptionExt, ResultExt,
@@ -507,12 +508,14 @@ where
         let limit = limit.unwrap_or(100).clamp(1, 500) as u32;
         let offset = offset.unwrap_or(0).max(0) as u32;
 
-        let rows = storage
+        let page = storage
             .get_contract_events(&filter, limit, offset)
             .await
             .map_err_into_server_error(|| "get contract events")?;
 
-        rows.into_iter()
+        with_last(page)
+            .some_or_server_error(|| "contract events without the last one")?
+            .into_iter()
             .map(ContractEvent::try_from)
             .collect::<Result<Vec<_>, _>>()
             .map_err_into_server_error(|| "convert contract event row to GraphQL type")

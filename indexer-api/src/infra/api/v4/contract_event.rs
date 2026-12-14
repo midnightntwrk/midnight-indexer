@@ -20,7 +20,7 @@
 
 use crate::{
     domain::{
-        ContractEventRow,
+        self, ContractEventRow, Last,
         storage::{
             Storage,
             contract_event::{
@@ -39,8 +39,9 @@ use crate::{
 use async_graphql::{ComplexObject, Context, Enum, InputObject, Interface, SimpleObject};
 use derive_more::Debug;
 use indexer_common::domain::{
-    AddressOrContract as DomainAddressOrContract, ByteVec, INDEXABLE_CONTRACT_FIELD_NAMES,
-    LedgerEventAttributes, SerializedContractAddress, TransactionHash,
+    AddressOrContract as DomainAddressOrContract, BlockNumber, ByteVec,
+    INDEXABLE_CONTRACT_FIELD_NAMES, LedgerEventAttributes, SerializedContractAddress,
+    TransactionHash,
     id::{LedgerEvent as LedgerEventId, Transaction as TransactionId},
 };
 use std::marker::PhantomData;
@@ -175,7 +176,7 @@ pub struct ContractEventFilter {
     field(name = "raw", ty = "&HexEncoded"),
     field(name = "max_id", ty = "&Legacy<LedgerEventId>"),
     field(name = "protocol_version", ty = "&u32"),
-    field(name = "block_height", ty = "&u32"),
+    field(name = "block_height", ty = "&BlockNumber"),
     field(name = "transaction_index", ty = "&u32"),
     field(name = "event_index", ty = "&u32"),
     field(name = "last", ty = "&LedgerEventPosition"),
@@ -208,7 +209,7 @@ struct Base {
     max_id: Legacy<LedgerEventId>,
     protocol_version: u32,
     version: u32,
-    block_height: u32,
+    block_height: BlockNumber,
     transaction_index: u32,
     event_index: u32,
     last: LedgerEventPosition,
@@ -217,16 +218,21 @@ struct Base {
 }
 
 impl Base {
-    fn from_row(row: &ContractEventRow, version: u32) -> Self {
+    fn from_row(
+        row: &ContractEventRow,
+        last: &Last<domain::LedgerEventPosition>,
+        version: u32,
+    ) -> Self {
+        let (block_height, transaction_index, event_index) = row.position.components();
         Self {
             id: Legacy(row.id),
             raw: row.raw.hex_encode(),
-            max_id: Legacy(row.max_id),
+            max_id: Legacy(LedgerEventId::nth(last.max_id)),
             protocol_version: row.protocol_version.into(),
-            block_height: row.block_height,
-            transaction_index: row.transaction_index,
-            event_index: row.event_index,
-            last: row.last().into(),
+            block_height,
+            transaction_index,
+            event_index,
+            last: last.position.into(),
             version,
             contract_address: row.contract_address.hex_encode(),
             transaction_id: Legacy(row.transaction_id),
@@ -253,7 +259,7 @@ where
     /// The protocol version.
     pub protocol_version: u32,
     /// The height of the block of the event's transaction.
-    pub block_height: u32,
+    pub block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     pub transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -300,7 +306,7 @@ where
     /// The protocol version.
     pub protocol_version: u32,
     /// The height of the block of the event's transaction.
-    pub block_height: u32,
+    pub block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     pub transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -353,7 +359,7 @@ where
     /// The protocol version.
     pub protocol_version: u32,
     /// The height of the block of the event's transaction.
-    pub block_height: u32,
+    pub block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     pub transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -404,7 +410,7 @@ where
     /// The protocol version.
     pub protocol_version: u32,
     /// The height of the block of the event's transaction.
-    pub block_height: u32,
+    pub block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     pub transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -458,7 +464,7 @@ where
     /// The protocol version.
     pub protocol_version: u32,
     /// The height of the block of the event's transaction.
-    pub block_height: u32,
+    pub block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     pub transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -511,7 +517,7 @@ where
     /// The protocol version.
     pub protocol_version: u32,
     /// The height of the block of the event's transaction.
-    pub block_height: u32,
+    pub block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     pub transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -564,7 +570,7 @@ where
     /// The protocol version.
     pub protocol_version: u32,
     /// The height of the block of the event's transaction.
-    pub block_height: u32,
+    pub block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     pub transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -615,7 +621,7 @@ where
     /// The protocol version.
     pub protocol_version: u32,
     /// The height of the block of the event's transaction.
-    pub block_height: u32,
+    pub block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     pub transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -670,7 +676,7 @@ where
     /// The protocol version.
     pub protocol_version: u32,
     /// The height of the block of the event's transaction.
-    pub block_height: u32,
+    pub block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     pub transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -715,7 +721,7 @@ where
     /// The protocol version.
     pub protocol_version: u32,
     /// The height of the block of the event's transaction.
-    pub block_height: u32,
+    pub block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     pub transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -764,7 +770,7 @@ where
     /// The protocol version.
     pub protocol_version: u32,
     /// The height of the block of the event's transaction.
-    pub block_height: u32,
+    pub block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     pub transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -803,18 +809,20 @@ where
 // TryFrom: discriminate via attributes, fold base + per-variant fields.
 // ============================================================================
 
-impl<S> TryFrom<ContractEventRow> for ContractEvent<S>
+impl<S> TryFrom<(ContractEventRow, Last<domain::LedgerEventPosition>)> for ContractEvent<S>
 where
     S: Storage,
 {
     type Error = Box<UnexpectedContractEvent>;
 
-    fn try_from(row: ContractEventRow) -> Result<Self, Self::Error> {
+    fn try_from(
+        (row, last): (ContractEventRow, Last<domain::LedgerEventPosition>),
+    ) -> Result<Self, Self::Error> {
         match &row.attributes {
             LedgerEventAttributes::ContractShieldedSpend {
                 version, nullifier, ..
             } => {
-                let base = Base::from_row(&row, *version);
+                let base = Base::from_row(&row, &last, *version);
                 Ok(ContractEvent::ShieldedSpend(ShieldedSpendEvent {
                     id: base.id,
                     raw: base.raw,
@@ -839,7 +847,7 @@ where
                 receiving_contract_address,
                 ..
             } => {
-                let base = Base::from_row(&row, *version);
+                let base = Base::from_row(&row, &last, *version);
                 Ok(ContractEvent::ShieldedReceive(ShieldedReceiveEvent {
                     id: base.id,
                     raw: base.raw,
@@ -868,7 +876,7 @@ where
                 amount,
                 ..
             } => {
-                let base = Base::from_row(&row, *version);
+                let base = Base::from_row(&row, &last, *version);
                 Ok(ContractEvent::ShieldedMint(ShieldedMintEvent {
                     id: base.id,
                     raw: base.raw,
@@ -894,7 +902,7 @@ where
                 amount,
                 ..
             } => {
-                let base = Base::from_row(&row, *version);
+                let base = Base::from_row(&row, &last, *version);
                 Ok(ContractEvent::ShieldedBurn(ShieldedBurnEvent {
                     id: base.id,
                     raw: base.raw,
@@ -921,7 +929,7 @@ where
                 amount,
                 ..
             } => {
-                let base = Base::from_row(&row, *version);
+                let base = Base::from_row(&row, &last, *version);
                 Ok(ContractEvent::UnshieldedSpend(UnshieldedSpendEvent {
                     id: base.id,
                     raw: base.raw,
@@ -950,7 +958,7 @@ where
                 amount,
                 ..
             } => {
-                let base = Base::from_row(&row, *version);
+                let base = Base::from_row(&row, &last, *version);
                 Ok(ContractEvent::UnshieldedReceive(UnshieldedReceiveEvent {
                     id: base.id,
                     raw: base.raw,
@@ -978,7 +986,7 @@ where
                 amount,
                 ..
             } => {
-                let base = Base::from_row(&row, *version);
+                let base = Base::from_row(&row, &last, *version);
                 Ok(ContractEvent::UnshieldedMint(UnshieldedMintEvent {
                     id: base.id,
                     raw: base.raw,
@@ -1005,7 +1013,7 @@ where
                 amount,
                 ..
             } => {
-                let base = Base::from_row(&row, *version);
+                let base = Base::from_row(&row, &last, *version);
                 Ok(ContractEvent::UnshieldedBurn(UnshieldedBurnEvent {
                     id: base.id,
                     raw: base.raw,
@@ -1026,7 +1034,7 @@ where
             }
 
             LedgerEventAttributes::ContractPaused { version, .. } => {
-                let base = Base::from_row(&row, *version);
+                let base = Base::from_row(&row, &last, *version);
                 Ok(ContractEvent::Paused(PausedEvent {
                     id: base.id,
                     raw: base.raw,
@@ -1044,7 +1052,7 @@ where
             }
 
             LedgerEventAttributes::ContractUnpaused { version, .. } => {
-                let base = Base::from_row(&row, *version);
+                let base = Base::from_row(&row, &last, *version);
                 Ok(ContractEvent::Unpaused(UnpausedEvent {
                     id: base.id,
                     raw: base.raw,
@@ -1067,7 +1075,7 @@ where
                 payload,
                 ..
             } => {
-                let base = Base::from_row(&row, *version);
+                let base = Base::from_row(&row, &last, *version);
                 Ok(ContractEvent::Misc(MiscContractEvent {
                     id: base.id,
                     raw: base.raw,
@@ -1243,14 +1251,23 @@ mod tests {
             contract_action_id: Some(ContractActionId::nth(99)),
             raw: SerializedLedgerEvent::from(vec![0xab, 0xcd]),
             attributes,
-            max_id: LedgerEventId::nth(100),
             protocol_version: ProtocolVersion::V1_0(0),
-            block_height: 3,
-            transaction_index: 1,
-            event_index: 2,
-            last_block_height: 9,
-            last_transaction_index: 0,
-            last_event_index: 0,
+            position: domain::LedgerEventPosition::Event {
+                height: 3,
+                transaction_index: 1,
+                event_index: 2,
+            },
+        }
+    }
+
+    fn last() -> Last<domain::LedgerEventPosition> {
+        Last {
+            position: domain::LedgerEventPosition::Event {
+                height: 9,
+                transaction_index: 0,
+                event_index: 0,
+            },
+            max_id: 100,
         }
     }
 
@@ -1262,7 +1279,7 @@ mod tests {
             nullifier: bv(&[0xaa; 32]),
         });
 
-        let event = ContractEvent::<NoopStorage>::try_from(row).expect("try_from");
+        let event = ContractEvent::<NoopStorage>::try_from((row, last())).expect("try_from");
         assert!(matches!(event, ContractEvent::ShieldedSpend(_)));
         if let ContractEvent::ShieldedSpend(e) = event {
             assert_eq!(e.id.0, LedgerEventId::nth(42));
@@ -1283,7 +1300,7 @@ mod tests {
             amount: "1000".into(),
         });
 
-        let event = ContractEvent::<NoopStorage>::try_from(row).expect("try_from");
+        let event = ContractEvent::<NoopStorage>::try_from((row, last())).expect("try_from");
         if let ContractEvent::UnshieldedReceive(e) = event {
             assert_eq!(e.version, 2);
             assert_eq!(e.amount, "1000");
@@ -1301,14 +1318,14 @@ mod tests {
             version: 1,
             entry_point: bv(b"pause"),
         });
-        let event = ContractEvent::<NoopStorage>::try_from(row).expect("try_from");
+        let event = ContractEvent::<NoopStorage>::try_from((row, last())).expect("try_from");
         assert!(matches!(event, ContractEvent::Paused(_)));
     }
 
     #[test]
     fn try_from_non_contract_attribute_returns_error() {
         let row = make_row(LedgerEventAttributes::ZswapOutput);
-        let err = ContractEvent::<NoopStorage>::try_from(row).expect_err("must error");
+        let err = ContractEvent::<NoopStorage>::try_from((row, last())).expect_err("must error");
         assert!(format!("{err}").contains("unexpected ledger event"));
     }
 
@@ -1476,14 +1493,23 @@ mod more_tests {
             contract_action_id: Some(ContractActionId::nth(1)),
             raw: SerializedLedgerEvent::from(vec![0]),
             attributes,
-            max_id: LedgerEventId::nth(1),
             protocol_version: ProtocolVersion::V1_0(0),
-            block_height: 1,
-            transaction_index: 0,
-            event_index: 0,
-            last_block_height: 9,
-            last_transaction_index: 0,
-            last_event_index: 0,
+            position: domain::LedgerEventPosition::Event {
+                height: 1,
+                transaction_index: 0,
+                event_index: 0,
+            },
+        }
+    }
+
+    fn last() -> Last<domain::LedgerEventPosition> {
+        Last {
+            position: domain::LedgerEventPosition::Event {
+                height: 9,
+                transaction_index: 0,
+                event_index: 0,
+            },
+            max_id: 1,
         }
     }
 
@@ -1600,9 +1626,10 @@ mod more_tests {
 
         for (attrs, check) in cases {
             let row = make_row(attrs.clone());
-            let event = ContractEvent::<NoopStorage>::try_from(row).unwrap_or_else(|_| {
-                panic!("try_from failed for {:?}", attrs);
-            });
+            let event =
+                ContractEvent::<NoopStorage>::try_from((row, last())).unwrap_or_else(|_| {
+                    panic!("try_from failed for {:?}", attrs);
+                });
             assert!(check(&event), "wrong variant for {:?}", attrs);
         }
     }
@@ -1630,7 +1657,7 @@ mod more_tests {
             ciphertext: Some(bv(&[0x22; 64])),
             receiving_contract_address: Some(bv(&[0x33; 32])),
         };
-        let event = ContractEvent::<NoopStorage>::try_from(make_row(attrs)).unwrap();
+        let event = ContractEvent::<NoopStorage>::try_from((make_row(attrs), last())).unwrap();
         if let ContractEvent::ShieldedReceive(e) = event {
             assert!(e.ciphertext.is_some());
             assert!(e.receiving_contract_address.is_some());

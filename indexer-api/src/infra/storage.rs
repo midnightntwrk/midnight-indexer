@@ -30,7 +30,6 @@ mod wallet;
 mod nullifier_prefix;
 #[cfg(test)]
 mod positions;
-
 #[cfg(test)]
 mod transaction_identifier;
 #[cfg(test)]

@@ -12,7 +12,7 @@
 // limitations under the License.
 
 use crate::{
-    domain::{self, storage::Storage},
+    domain::{self, storage::Storage, with_last},
     infra::api::{
         ApiResult, ContextExt, OptionExt, ResultExt,
         v4::{
@@ -646,7 +646,9 @@ where
                 "cannot get zswap ledger events for transaction with ID {}",
                 LegacyId::from(id)
             )
-        })?
+        })?;
+    let zswap_ledger_events = with_last(zswap_ledger_events)
+        .some_or_server_error(|| "zswap ledger events without the last one")?
         .into_iter()
         .map(|event| {
             event
@@ -674,7 +676,9 @@ where
                 "cannot get dust ledger events for transaction with ID {}",
                 LegacyId::from(id)
             )
-        })?
+        })?;
+    let dust_ledger_events = with_last(dust_ledger_events)
+        .some_or_server_error(|| "dust ledger events without the last one")?
         .into_iter()
         .map(|event| {
             event

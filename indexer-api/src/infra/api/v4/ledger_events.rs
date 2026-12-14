@@ -12,11 +12,13 @@
 // limitations under the License.
 
 use crate::{
-    domain::LedgerEvent,
+    domain::{self, Last, LedgerEvent},
     infra::api::v4::{HexEncodable, HexEncoded, legacy_id::Legacy, position::LedgerEventPosition},
 };
 use async_graphql::{Interface, SimpleObject};
-use indexer_common::domain::{LedgerEventAttributes, id::LedgerEvent as LedgerEventId};
+use indexer_common::domain::{
+    BlockNumber, LedgerEventAttributes, id::LedgerEvent as LedgerEventId,
+};
 use thiserror::Error;
 
 /// A zswap related ledger event.
@@ -31,7 +33,7 @@ pub struct ZswapLedgerEvent {
     /// The protocol version.
     protocol_version: u32,
     /// The height of the block of the event's transaction.
-    block_height: u32,
+    block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -41,25 +43,26 @@ pub struct ZswapLedgerEvent {
     last: LedgerEventPosition,
 }
 
-impl TryFrom<LedgerEvent> for ZswapLedgerEvent {
+impl TryFrom<(LedgerEvent, Last<domain::LedgerEventPosition>)> for ZswapLedgerEvent {
     type Error = UnexpectedLedgerEvent;
 
-    fn try_from(ledger_event: LedgerEvent) -> Result<Self, Self::Error> {
-        let last = LedgerEventPosition::from(ledger_event.last());
+    fn try_from(
+        (ledger_event, last): (LedgerEvent, Last<domain::LedgerEventPosition>),
+    ) -> Result<Self, Self::Error> {
+        let (block_height, transaction_index, event_index) = ledger_event.position.components();
         match ledger_event.attributes {
             LedgerEventAttributes::ZswapInput { .. } | LedgerEventAttributes::ZswapOutput => {
                 Ok(Self {
                     id: Legacy(ledger_event.id),
                     raw: ledger_event.raw.hex_encode(),
-                    max_id: Legacy(ledger_event.max_id),
+                    max_id: Legacy(LedgerEventId::nth(last.max_id)),
                     protocol_version: ledger_event.protocol_version.into(),
-                    block_height: ledger_event.block_height,
-                    transaction_index: ledger_event.transaction_index,
-                    event_index: ledger_event.event_index,
-                    last,
+                    block_height,
+                    transaction_index,
+                    event_index,
+                    last: last.position.into(),
                 })
             }
-
             other => Err(UnexpectedLedgerEvent(other)),
         }
     }
@@ -73,7 +76,7 @@ impl TryFrom<LedgerEvent> for ZswapLedgerEvent {
     field(name = "raw", ty = "&HexEncoded"),
     field(name = "max_id", ty = "&Legacy<LedgerEventId>"),
     field(name = "protocol_version", ty = "&u32"),
-    field(name = "block_height", ty = "&u32"),
+    field(name = "block_height", ty = "&BlockNumber"),
     field(name = "transaction_index", ty = "&u32"),
     field(name = "event_index", ty = "&u32"),
     field(name = "last", ty = "&LedgerEventPosition")
@@ -82,76 +85,76 @@ pub enum DustLedgerEvent {
     // A general parameter change; possibly conveys modified dust related parameters like
     // generation rate or decay.
     ParamChange(ParamChange),
-
     // An initial dust UTXO.
     DustInitialUtxo(DustInitialUtxo),
-
     // A dtime update for a dust generation.
     DustGenerationDtimeUpdate(DustGenerationDtimeUpdate),
-
     // A processed dust spend.
     DustSpendProcessed(DustSpendProcessed),
 }
 
-impl TryFrom<LedgerEvent> for DustLedgerEvent {
+impl TryFrom<(LedgerEvent, Last<domain::LedgerEventPosition>)> for DustLedgerEvent {
     type Error = UnexpectedLedgerEvent;
 
-    fn try_from(ledger_event: LedgerEvent) -> Result<Self, Self::Error> {
-        let last = LedgerEventPosition::from(ledger_event.last());
+    fn try_from(
+        (ledger_event, last): (LedgerEvent, Last<domain::LedgerEventPosition>),
+    ) -> Result<Self, Self::Error> {
+        let (block_height, transaction_index, event_index) = ledger_event.position.components();
+        let id = Legacy(ledger_event.id);
+        let raw = ledger_event.raw.hex_encode();
+        let max_id = Legacy(LedgerEventId::nth(last.max_id));
+        let protocol_version = ledger_event.protocol_version.into();
+        let last = LedgerEventPosition::from(last.position);
         match ledger_event.attributes {
             LedgerEventAttributes::ParamChange => Ok(DustLedgerEvent::ParamChange(ParamChange {
-                id: Legacy(ledger_event.id),
-                raw: ledger_event.raw.hex_encode(),
-                max_id: Legacy(ledger_event.max_id),
-                protocol_version: ledger_event.protocol_version.into(),
-                block_height: ledger_event.block_height,
-                transaction_index: ledger_event.transaction_index,
-                event_index: ledger_event.event_index,
+                id,
+                raw,
+                max_id,
+                protocol_version,
+                block_height,
+                transaction_index,
+                event_index,
                 last,
             })),
-
             LedgerEventAttributes::DustInitialUtxo { output, .. } => {
                 Ok(DustLedgerEvent::DustInitialUtxo(DustInitialUtxo {
-                    id: Legacy(ledger_event.id),
-                    raw: ledger_event.raw.hex_encode(),
-                    max_id: Legacy(ledger_event.max_id),
-                    protocol_version: ledger_event.protocol_version.into(),
-                    block_height: ledger_event.block_height,
-                    transaction_index: ledger_event.transaction_index,
-                    event_index: ledger_event.event_index,
+                    id,
+                    raw,
+                    max_id,
+                    protocol_version,
+                    block_height,
+                    transaction_index,
+                    event_index,
                     last,
                     output: DustOutput {
                         nonce: output.nonce.hex_encode(),
                     },
                 }))
             }
-
             LedgerEventAttributes::DustGenerationDtimeUpdate { .. } => Ok(
                 DustLedgerEvent::DustGenerationDtimeUpdate(DustGenerationDtimeUpdate {
-                    id: Legacy(ledger_event.id),
-                    raw: ledger_event.raw.hex_encode(),
-                    max_id: Legacy(ledger_event.max_id),
-                    protocol_version: ledger_event.protocol_version.into(),
-                    block_height: ledger_event.block_height,
-                    transaction_index: ledger_event.transaction_index,
-                    event_index: ledger_event.event_index,
+                    id,
+                    raw,
+                    max_id,
+                    protocol_version,
+                    block_height,
+                    transaction_index,
+                    event_index,
                     last,
                 }),
             ),
-
             LedgerEventAttributes::DustSpendProcessed { .. } => {
                 Ok(DustLedgerEvent::DustSpendProcessed(DustSpendProcessed {
-                    id: Legacy(ledger_event.id),
-                    raw: ledger_event.raw.hex_encode(),
-                    max_id: Legacy(ledger_event.max_id),
-                    protocol_version: ledger_event.protocol_version.into(),
-                    block_height: ledger_event.block_height,
-                    transaction_index: ledger_event.transaction_index,
-                    event_index: ledger_event.event_index,
+                    id,
+                    raw,
+                    max_id,
+                    protocol_version,
+                    block_height,
+                    transaction_index,
+                    event_index,
                     last,
                 }))
             }
-
             other => Err(UnexpectedLedgerEvent(other)),
         }
     }
@@ -174,7 +177,7 @@ pub struct ParamChange {
     /// The protocol version.
     protocol_version: u32,
     /// The height of the block of the event's transaction.
-    block_height: u32,
+    block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -196,7 +199,7 @@ pub struct DustInitialUtxo {
     /// The protocol version.
     protocol_version: u32,
     /// The height of the block of the event's transaction.
-    block_height: u32,
+    block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -220,7 +223,7 @@ pub struct DustGenerationDtimeUpdate {
     /// The protocol version.
     protocol_version: u32,
     /// The height of the block of the event's transaction.
-    block_height: u32,
+    block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
@@ -242,7 +245,7 @@ pub struct DustSpendProcessed {
     /// The protocol version.
     protocol_version: u32,
     /// The height of the block of the event's transaction.
-    block_height: u32,
+    block_height: BlockNumber,
     /// The index of the event's transaction in its block, in execution order.
     transaction_index: u32,
     /// The index of the event in its transaction's ledger events, counting the variants not
