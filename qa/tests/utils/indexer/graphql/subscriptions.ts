@@ -512,12 +512,13 @@ export const BRIDGE_EVENTS_SUBSCRIPTION_DEFAULT = `
 `;
 
 export const BRIDGE_EVENTS_SUBSCRIPTION_FROM = `
-  subscription BridgeEventsFrom($FROM: Int, $RECIPIENT: HexEncoded, $VARIANT: BridgeEventVariant) {
+  subscription BridgeEventsFrom($FROM: BlockEventPosition, $RECIPIENT: HexEncoded, $VARIANT: BridgeEventVariant) {
     bridgeEvents(from: $FROM, recipient: $RECIPIENT, variant: $VARIANT) {
       __typename
       ... on BridgeUserTransfer {
         id
         blockHeight
+        eventIndex
         midnightTxHash
         cardanoTxHash
         amount

@@ -22,7 +22,7 @@ use crate::{
         ledger_events::LedgerEventStorage,
         transaction::TransactionStorage,
     },
-    domain::{LedgerEventFrom, TransactionFrom},
+    domain::{BlockEventFrom, LedgerEventFrom, TransactionFrom},
     infra::storage::Storage,
 };
 use futures::TryStreamExt;
@@ -238,7 +238,7 @@ async fn first_bridge_event_is_streamed() {
     let (_dir, storage) = storage().await;
 
     let filter = BridgeEventFilter {
-        id_from: Some(BridgeEventId::default()),
+        from: Some(BlockEventFrom::Id(BridgeEventId::default())),
         ..Default::default()
     };
     let events = storage

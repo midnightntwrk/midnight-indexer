@@ -299,6 +299,21 @@ impl Position for BlockEventPosition {
     }
 }
 
+impl From<BlockEventPosition> for domain::BlockEventPosition {
+    fn from(position: BlockEventPosition) -> Self {
+        match position {
+            BlockEventPosition::Block { height } => Self::Block { height },
+            BlockEventPosition::Event {
+                height,
+                event_index,
+            } => Self::Event {
+                height,
+                event_index,
+            },
+        }
+    }
+}
+
 position_scalar!(
     BlockEventPosition,
     "A position in the order of a block's Substrate events: the start of a block, or an event. Opaque, but positions sort in chain order as strings."

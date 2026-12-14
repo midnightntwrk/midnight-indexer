@@ -44,9 +44,10 @@ use async_graphql::{Request, Response, dataloader::DataLoader};
 use futures::{Stream, StreamExt, stream};
 use indexer_common::{
     domain::{
-        BlockIndexed, BlockNumber, ByteArray, ByteVec, LedgerEventAttributes, Message, NetworkId,
-        ProtocolVersion, Publisher, Subscriber, UnshieldedUtxoIndexed,
-        id::Transaction as TransactionId,
+        BlockIndexed, BlockNumber, BridgeEventIndexed, ByteArray, ByteVec, LedgerEventAttributes,
+        Message, NetworkId, ProtocolVersion, Publisher, Subscriber, UnshieldedUtxoIndexed,
+        bridge::BridgeEvent,
+        id::{BlockEvent as BridgeEventId, Transaction as TransactionId},
     },
     infra::{
         migrations,
@@ -306,6 +307,65 @@ async fn nullifier_live_tails_skip_blocks_without_matches_and_end_at_to_block() 
             "{subscription}: ends at toBlock"
         );
     }
+}
+
+/// One message can follow more bridge events than a batch holds: the live tail drains until none
+/// is left, from the position the stream started at.
+#[tokio::test]
+async fn bridge_events_live_tail_drains_beyond_a_batch() {
+    let fixture = Fixture::new().await;
+    sqlx::query(indoc! {"
+        INSERT INTO blocks (
+            id, hash, height, protocol_version, parent_hash, timestamp,
+            zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+            transaction_total, contract_action_total, block_event_total, ledger_event_total
+        )
+        VALUES (1, zeroblob(32), 1, 2001000, zeroblob(32), 0, X'00', X'00', X'00', 0, 0, 200, 0)
+    "})
+    .execute(&*fixture.pool)
+    .await
+    .expect("insert block");
+
+    let subscription = r#"subscription {
+        bridgeEvents(from: "10000001") { ... on BridgeReserveTransfer { eventIndex } }
+    }"#;
+    let mut event_indices = pin!(fixture.items(subscription, "/bridgeEvents/eventIndex"));
+
+    // The backfill finds nothing, and the stream waits on the live tail before the events are
+    // indexed, so it is the live tail that reads them.
+    fixture.until_parked(&mut event_indices, subscription).await;
+    sqlx::query(indoc! {"
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 149)
+        INSERT INTO protocol_bridge_events (
+            id, block_id, event_index, variant, mc_tx_hash, amount, midnight_tx_hash
+        )
+        SELECT i, 1, i, 'ReserveTransfer', zeroblob(32), zeroblob(8), zeroblob(32) FROM n
+    "})
+    .execute(&*fixture.pool)
+    .await
+    .expect("insert bridge events");
+    fixture
+        .pub_sub
+        .publisher()
+        .publish(&BridgeEventIndexed {
+            id: BridgeEventId::nth(149),
+            block_height: 1,
+            event_index: 149,
+            event: BridgeEvent::ReserveTransfer {
+                mc_tx_hash: [0; 32].into(),
+                amount: 0,
+                midnight_tx_hash: [0; 32].into(),
+            },
+        })
+        .await
+        .expect("publish BridgeEventIndexed");
+
+    let mut streamed = vec![];
+    for _ in 0..150 {
+        streamed.push(next_item(&mut event_indices).await.expect("bridge event"));
+    }
+    assert_eq!(streamed, (0..150).collect::<Vec<_>>());
+    fixture.until_parked(&mut event_indices, subscription).await;
 }
 
 /// A database with the schema, the pub-sub its notifications go through, and how often a

@@ -485,6 +485,7 @@ export interface BridgeUserTransfer {
   __typename: 'BridgeUserTransfer';
   id: number;
   blockHeight: number;
+  eventIndex?: number;
   midnightTxHash: string;
   cardanoTxHash: string;
   amount: string;
@@ -520,6 +521,7 @@ export interface BridgeReserveTransfer {
   __typename: 'BridgeReserveTransfer';
   id: number;
   blockHeight: number;
+  eventIndex?: number;
   midnightTxHash: string;
   cardanoTxHash: string;
   amount: string;
@@ -528,6 +530,8 @@ export interface BridgeReserveTransfer {
 export interface BridgeEventOther {
   __typename: string;
   id?: number;
+  blockHeight?: number;
+  eventIndex?: number;
   recipient?: string;
   amount?: string;
 }

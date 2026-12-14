@@ -110,6 +110,11 @@ type Block {
 }
 
 """
+A position in the order of a block's Substrate events: the start of a block, or an event. Opaque, but positions sort in chain order as strings.
+"""
+scalar BlockEventPosition @specifiedBy(url: "https://github.com/midnightntwrk/midnight-indexer/blob/main/docs/api/v4/positions.md")
+
+"""
 Either a block hash or a block height.
 """
 input BlockOffset @oneOf {
@@ -2235,10 +2240,10 @@ type Subscription {
 	"""
 	Subscribe to c2m-bridge events.
 	
-	Backfills events with id > `from` then live-tails new events. Filters apply across both
-	phases.
+	Backfills events from the given position on, or from the start if omitted, then live-tails
+	new events. Filters apply across both phases.
 	"""
-	bridgeEvents(from: Int, recipient: HexEncoded, variant: BridgeEventVariant): BridgeEvent! @beta
+	bridgeEvents(from: BlockEventPosition, recipient: HexEncoded, variant: BridgeEventVariant): BridgeEvent! @beta
 	"""
 	Subscribe to bridge pool updates. Emits a snapshot of the pool summary alongside each
 	pool-affecting event (Reserve, Invalid, Unapproved, SubminimalFlush). Useful for

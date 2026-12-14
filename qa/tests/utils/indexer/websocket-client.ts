@@ -1437,7 +1437,7 @@ export class IndexerWsClient {
    */
   subscribeToBridgeEvents(
     handlers: SubscriptionHandlers<BridgeEventSubscriptionResponse>,
-    opts: { from?: number; recipient?: string; variant?: string } = {},
+    opts: { from?: string; recipient?: string; variant?: string } = {},
     queryOverride?: string,
   ): { unsubscribe: () => void; id: string } {
     const hasFrom = opts.from !== undefined;

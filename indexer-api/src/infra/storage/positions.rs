@@ -16,8 +16,8 @@
 
 use crate::{
     domain::{
-        Last, LedgerEventFrom, LedgerEventPosition, NullifierFrom, Transaction, TransactionFrom,
-        TransactionPosition,
+        BlockEventFrom, BlockEventPosition, Last, LedgerEventFrom, LedgerEventPosition,
+        NullifierFrom, Transaction, TransactionFrom, TransactionPosition,
         storage::{
             bridge::{BridgeEventFilter, BridgeStorage},
             contract_event::{ContractEventFilter, ContractEventStorage},
@@ -944,5 +944,55 @@ async fn dust_nullifier_matches_stream_in_chain_order_from_a_position() {
         .await,
         [] as [DustMatch; 0],
         "after the last match"
+    );
+}
+
+async fn bridge_event_ids(storage: &Storage, from: BlockEventPosition) -> Vec<u64> {
+    let filter = BridgeEventFilter {
+        from: Some(BlockEventFrom::Position(from)),
+        ..Default::default()
+    };
+    storage
+        .get_bridge_events(&filter, 0, 10)
+        .await
+        .expect("get bridge events")
+        .iter()
+        .map(|event| u64::from(event.id))
+        .collect()
+}
+
+/// A bridge event stream from a position starts at the first bridge event at or after it.
+#[tokio::test]
+async fn bridge_events_start_at_or_after_a_position() {
+    let (_dir, storage) = storage().await;
+    let event = |height, event_index| BlockEventPosition::Event {
+        height,
+        event_index,
+    };
+
+    assert_eq!(
+        bridge_event_ids(&storage, event(3, 5)).await,
+        [5],
+        "the position's event"
+    );
+    assert_eq!(
+        bridge_event_ids(&storage, event(3, 2)).await,
+        [5],
+        "an earlier event"
+    );
+    assert_eq!(
+        bridge_event_ids(&storage, event(3, 6)).await,
+        [] as [u64; 0],
+        "after it"
+    );
+    assert_eq!(
+        bridge_event_ids(&storage, BlockEventPosition::Block { height: 3 }).await,
+        [5],
+        "the start of its block"
+    );
+    assert_eq!(
+        bridge_event_ids(&storage, BlockEventPosition::Block { height: 0 }).await,
+        [5],
+        "an earlier block"
     );
 }

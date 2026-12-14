@@ -15,7 +15,7 @@
 
 use indexer_common::domain::{
     BlockNumber,
-    id::{LedgerEvent as LedgerEventId, Transaction as TransactionId},
+    id::{BlockEvent as BlockEventId, LedgerEvent as LedgerEventId, Transaction as TransactionId},
 };
 use sqlx::{ColumnIndex, Decode, FromRow, Row, Type};
 
@@ -138,6 +138,40 @@ pub enum TransactionFrom {
     Id(TransactionId),
     /// At the first transaction at or after the given position.
     Position(TransactionPosition),
+}
+
+/// A position in the order of a block's Substrate events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockEventPosition {
+    /// The start of the block, before its first event.
+    Block { height: BlockNumber },
+    /// The event `event_index` of the block's `System.Events`, whether or not there is one.
+    Event {
+        height: BlockNumber,
+        event_index: u32,
+    },
+}
+
+impl BlockEventPosition {
+    /// The block height and event index; the start of a block is the position of its event 0.
+    pub fn components(&self) -> (BlockNumber, u32) {
+        match *self {
+            Self::Block { height } => (height, 0),
+            Self::Event {
+                height,
+                event_index,
+            } => (height, event_index),
+        }
+    }
+}
+
+/// Where a stream of block events starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockEventFrom {
+    /// At the event with the given identifier, or the first after it.
+    Id(BlockEventId),
+    /// At the first event at or after the given position.
+    Position(BlockEventPosition),
 }
 
 /// Where a stream of nullifier matches starts or resumes.

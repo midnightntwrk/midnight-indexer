@@ -13,7 +13,7 @@
 
 use crate::{
     domain::{
-        bridge as domain_bridge,
+        BlockEventFrom, bridge as domain_bridge,
         storage::{Storage, bridge::BridgeEventFilter},
     },
     infra::api::{
@@ -23,7 +23,7 @@ use crate::{
             bridge::{BridgeBalance, BridgeEvent, BridgeEventVariant, BridgePoolSummary},
             claimable_bridge_balance,
             directives::beta,
-            legacy_id::LegacyId,
+            position::BlockEventPosition,
         },
     },
 };
@@ -98,13 +98,13 @@ where
 {
     /// Subscribe to c2m-bridge events.
     ///
-    /// Backfills events with id > `from` then live-tails new events. Filters apply across both
-    /// phases.
+    /// Backfills events from the given position on, or from the start if omitted, then live-tails
+    /// new events. Filters apply across both phases.
     #[graphql(directive = beta::apply())]
     async fn bridge_events<'a>(
         &self,
         cx: &'a Context<'a>,
-        from: Option<LegacyId>,
+        from: Option<BlockEventPosition>,
         recipient: Option<HexEncoded>,
         variant: Option<BridgeEventVariant>,
     ) -> Result<impl Stream<Item = ApiResult<BridgeEvent>> + use<'a, S, B>, ApiError> {
@@ -130,52 +130,45 @@ where
                     ready(recipient_match && variant_match)
                 });
 
-            // The next identifier to stream, inclusive.
-            let mut next_id = from
-                .and_then(Option::<BridgeEventId>::from)
-                .map_or_else(BridgeEventId::default, BridgeEventId::after);
+            // Advanced past each event streamed. Until an event is streamed, a position is
+            // resolved again with each message: it may be past the tip.
+            let mut from = from
+                .map(|from| BlockEventFrom::Position(from.into()))
+                .unwrap_or(BlockEventFrom::Id(BridgeEventId::default()));
 
-            loop {
-                let filter = BridgeEventFilter {
-                    variants: domain_variant.into_iter().collect(),
-                    recipient,
-                    block_height_from: None,
-                    block_height_to: None,
-                    id_from: Some(next_id),
-                };
-                let events = storage
-                    .get_bridge_events(&filter, 0, BACKFILL_BATCH)
-                    .await
-                    .map_err_into_server_error(|| "get bridge events")?;
-
-                if events.is_empty() {
-                    break;
-                }
-                for event in events {
-                    next_id = next_id.max(event.id.after());
-                    yield BridgeEvent::from(event);
-                }
-            }
-
-            // Live tail.
+            // Backfill, then drain on each message until no event is left, as one message can
+            // follow more events than a batch holds.
             let mut live = pin!(live);
-            while let Some(_msg) = live.try_next().await
-                .map_err_into_server_error(|| "subscribe BridgeEventIndexed")?
-            {
-                let filter = BridgeEventFilter {
-                    variants: domain_variant.into_iter().collect(),
-                    recipient,
-                    block_height_from: None,
-                    block_height_to: None,
-                    id_from: Some(next_id),
-                };
-                let events = storage
-                    .get_bridge_events(&filter, 0, BACKFILL_BATCH)
+            loop {
+                loop {
+                    let filter = BridgeEventFilter {
+                        variants: domain_variant.into_iter().collect(),
+                        recipient,
+                        block_height_from: None,
+                        block_height_to: None,
+                        from: Some(from),
+                    };
+                    let events = storage
+                        .get_bridge_events(&filter, 0, BACKFILL_BATCH)
+                        .await
+                        .map_err_into_server_error(|| "get bridge events")?;
+
+                    if events.is_empty() {
+                        break;
+                    }
+                    for event in events {
+                        from = BlockEventFrom::Id(event.id.after());
+                        yield BridgeEvent::from(event);
+                    }
+                }
+
+                if live
+                    .try_next()
                     .await
-                    .map_err_into_server_error(|| "get bridge events (live)")?;
-                for event in events {
-                    next_id = next_id.max(event.id.after());
-                    yield BridgeEvent::from(event);
+                    .map_err_into_server_error(|| "subscribe BridgeEventIndexed")?
+                    .is_none()
+                {
+                    break;
                 }
             }
         };
