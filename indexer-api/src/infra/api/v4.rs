@@ -24,6 +24,7 @@ pub mod ledger_events;
 pub mod legacy_id;
 pub mod merkle_tree_collapsed_update;
 pub mod mutation;
+pub mod position;
 pub mod query;
 pub mod session_id;
 pub mod spo;
@@ -61,8 +62,8 @@ use crate::{
     },
 };
 use async_graphql::{
-    Context, Data, Schema, SchemaBuilder, dataloader::DataLoader, http::ALL_WEBSOCKET_PROTOCOLS,
-    scalar,
+    Context, Data, SDLExportOptions, Schema, SchemaBuilder, dataloader::DataLoader,
+    http::ALL_WEBSOCKET_PROTOCOLS, scalar,
 };
 use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
 use axum::{
@@ -377,9 +378,10 @@ impl From<&NetworkId> for CardanoNetworkId {
 pub fn export_schema() -> String {
     // Once traits with async functions are object safe, `NoopStorage` can be replaced with
     // `<Box<dyn Storage>`.
+    // `@specifiedBy` names where a custom scalar's format is specified, such as the positions'.
     schema_builder::<NoopStorage, NoopStorage, NoopSubscriber>()
         .finish()
-        .sdl()
+        .sdl_with_options(SDLExportOptions::new().include_specified_by())
 }
 
 #[allow(clippy::too_many_arguments)]
