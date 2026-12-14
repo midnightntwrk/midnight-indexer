@@ -466,6 +466,8 @@ async fn bridge_events_carry_their_index() {
     );
 }
 
+// Over the deprecated block-based paths too, while they exist.
+#[allow(deprecated)]
 #[tokio::test]
 async fn nullifier_transactions_carry_their_index() {
     let (_dir, storage) = storage().await;

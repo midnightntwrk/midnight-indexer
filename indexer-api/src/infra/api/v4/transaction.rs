@@ -11,6 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// The deprecated ids (`LegacyId`) are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
     domain::{self, storage::Storage, with_last},
     infra::api::{
@@ -35,7 +38,11 @@ use std::marker::PhantomData;
 #[derive(Debug, Clone, Interface)]
 #[allow(clippy::duplicated_attributes)]
 #[graphql(
-    field(name = "id", ty = "&Legacy<TransactionId>"),
+    field(
+        name = "id",
+        ty = "&Legacy<TransactionId>",
+        deprecation = "Use `block.height` and `transactionIndex`, the transaction's position."
+    ),
     field(name = "hash", ty = "&HexEncoded"),
     field(name = "protocol_version", ty = "&u32"),
     field(name = "raw", ty = "&HexEncoded"),
@@ -89,6 +96,9 @@ where
     S: Storage,
 {
     /// The transaction ID.
+    #[graphql(
+        deprecation = "Use `block.height` and `transactionIndex`, the transaction's position."
+    )]
     id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
@@ -263,6 +273,9 @@ where
     S: Storage,
 {
     /// The transaction ID.
+    #[graphql(
+        deprecation = "Use `block.height` and `transactionIndex`, the transaction's position."
+    )]
     id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash.
     hash: HexEncoded,
@@ -361,6 +374,9 @@ where
     S: Storage,
 {
     /// The transaction ID.
+    #[graphql(
+        deprecation = "Use `block.height` and `transactionIndex`, the transaction's position."
+    )]
     id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash.
     hash: HexEncoded,

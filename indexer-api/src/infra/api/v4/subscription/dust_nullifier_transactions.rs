@@ -11,6 +11,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// The deprecated ids (`LegacyId`) and `fromBlock`, served by the deprecated block-based storage
+// functions, are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
     domain::{self, NullifierFrom, storage::Storage},
     infra::api::{
@@ -56,6 +60,9 @@ where
     #[graphql(directive = beta::apply())]
     pub commitment_le_bytes: HexEncoded,
     /// The transaction ID, which follows the chain's transaction order.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,
@@ -116,7 +123,7 @@ where
         &self,
         cx: &'a Context<'a>,
         nullifier_le_bytes_prefixes: Vec<HexEncoded>,
-        from_block: Option<u64>,
+        #[graphql(deprecation = "Use `from`.")] from_block: Option<u64>,
         to_block: Option<u64>,
         from: Option<TransactionPosition>,
     ) -> Result<impl Stream<Item = ApiResult<DustNullifierTransaction<S>>> + use<'a, S, B>, ApiError>

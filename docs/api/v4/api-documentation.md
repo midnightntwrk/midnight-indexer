@@ -36,12 +36,16 @@ The GraphQL schema is defined in [`indexer-api/graphql/schema-v4.graphql`](../..
     - `blocks(offset)`: Stream newly indexed blocks.
     - `contractActions(address, offset)`: Stream contract actions.
     - `shieldedTransactions(sessionId, index)`: Stream shielded transaction updates, including relevant transactions and progress updates.
-    - `unshieldedTransactions(address, transactionId)`: Stream unshielded transaction events for a specific address.
+    - `unshieldedTransactions(address, from)`: Stream unshielded transaction events for a specific address.
     - `dustGenerations(dustAddress, blockHash, dtimeCutoffHeight)` *(@beta)*: Stream a dust address's generation entries at a block, interleaved with collapsed Merkle tree updates.
-    - `dustLedgerEvents(id)`: Stream DUST ledger events.
-    - `zswapLedgerEvents(id)`: Stream Zswap ledger events.
-    - `dustNullifierTransactions(nullifierLeBytesPrefixes, fromBlock, toBlock)`: Stream transactions matching DUST nullifier prefixes.
-    - `shieldedNullifierTransactions(nullifierPrefixes, fromBlock, toBlock)`: Stream transactions matching shielded nullifier prefixes.
+    - `dustLedgerEvents(from)`: Stream DUST ledger events.
+    - `zswapLedgerEvents(from)`: Stream Zswap ledger events.
+    - `contractEvents(filter, from)` *(@beta)*: Stream a contract's events.
+    - `bridgeEvents(from, recipient, variant)` *(@beta)*: Stream bridge events.
+    - `dustNullifierTransactions(nullifierLeBytesPrefixes, toBlock, from)`: Stream transactions matching DUST nullifier prefixes.
+    - `shieldedNullifierTransactions(nullifierPrefixes, toBlock, from)`: Stream transactions matching shielded nullifier prefixes.
+
+  Streams start, and resume, `from` a position: see [Positions](positions.md). The integer ids they took before (`id`, `transactionId`, `fromBlock`, `ConnectOptions.startIndex`) are deprecated but still accepted.
 
 ## API Endpoints
 
@@ -659,7 +663,7 @@ Mutations allow the client to connect a wallet (establishing a session) and disc
 
 ### connect(viewingKey: ViewingKey!, options: ConnectOptions): HexEncoded!
 
-Establishes a session for a given wallet viewing key in **either** bech32m or hex format. Returns the session ID. The optional `options` argument (`ConnectOptions`) accepts `startIndex: Int`, the zswap index (inclusive) from which to start searching for relevant transactions: the search starts at the transaction holding that commitment, or at the next transaction indexed if that commitment is not indexed yet.
+Establishes a session for a given wallet viewing key in **either** bech32m or hex format. Returns the session ID. The optional `options` argument (`ConnectOptions`) accepts `from: TransactionPosition`, the [position](positions.md) of the first transaction to search for relevant transactions, inclusive. The deprecated `startIndex: Int`, a zswap index (inclusive), is still accepted instead: the search starts at the transaction holding that commitment, or at the next transaction indexed if that commitment is not indexed yet.
 
 **Viewing Key Format Support**
 - **Bech32m** (preferred): A base-32 encoded format with a human-readable prefix, e.g., `mn_shield-esk_dev1...`
@@ -701,6 +705,8 @@ mutation {
 ## Subscriptions: Real-time Updates
 
 Subscriptions use a WebSocket connection following the [GraphQL over WebSocket](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md) protocol. After connecting and sending a `connection_init` message, the client can start subscription operations.
+
+The unshielded, ledger event, contract event, bridge event and nullifier subscriptions take an optional `from` [position](positions.md) to start at, and their items carry their own position fields (`blockHeight`, `transactionIndex`, `eventIndex`), so a client can resume where it stopped. Most also return `last`, the position of the last item matching their filter. The integer ids they took and returned before are deprecated; they keep working.
 
 ### Blocks Subscription
 
@@ -778,13 +784,14 @@ Subscribes to shielded transaction updates. This includes relevant transactions 
 
 ### Unshielded Transactions Subscription
 
-`unshieldedTransactions(address: UnshieldedAddress!, transactionId: Int): UnshieldedTransactionsEvent!`
+`unshieldedTransactions(address: UnshieldedAddress!, transactionId: Int, from: TransactionPosition): UnshieldedTransactionsEvent!`
 
 Subscribes to unshielded transaction events for a specific address. Emits events whenever transactions involve unshielded UTXOs for the given address.
 
 **Parameters:**
 - `address`: The unshielded address to monitor (must be in Bech32m format).
-- `transactionId`: Optional. The transaction ID to start from (defaults to 0).
+- `from`: Optional. The [position](positions.md) of the first transaction to stream, inclusive; from the start if omitted.
+- `transactionId`: Deprecated, use `from`. The transaction ID to start from (defaults to 0).
 
 **Example:**
 
@@ -793,7 +800,7 @@ Subscribes to unshielded transaction events for a specific address. Emits events
   "id": "4",
   "type": "start",
   "payload": {
-    "query": "subscription { unshieldedTransactions(address: \"mn_addr_test1...\") { __typename ... on UnshieldedTransaction { transaction { hash block { height } } createdUtxos { owner value tokenType intentHash outputIndex } spentUtxos { owner value tokenType intentHash outputIndex } } ... on UnshieldedTransactionsProgress { highestTransactionId } } }"
+    "query": "subscription { unshieldedTransactions(address: \"mn_addr_test1...\") { __typename ... on UnshieldedTransaction { transaction { hash block { height } } createdUtxos { owner value tokenType intentHash outputIndex } spentUtxos { owner value tokenType intentHash outputIndex } } ... on UnshieldedTransactionsProgress { last } } }"
   }
 }
 ```
@@ -811,13 +818,14 @@ Event payload for the unshielded transaction subscription:
   - `createdUtxos`: UTXOs created in this transaction for the subscribed address
   - `spentUtxos`: UTXOs spent in this transaction for the subscribed address
 - `UnshieldedTransactionsProgress`: Progress information
-  - `highestTransactionId`: The highest transaction ID of all currently known transactions for the subscribed address
+  - `last`: The position of the last currently known transaction for the subscribed address, if any
+  - `highestTransactionId`: Deprecated, use `last`. The highest transaction ID of all currently known transactions for the subscribed address
 
 ### DUST Ledger Events Subscription
 
-`dustLedgerEvents(id: Int): DustLedgerEvent!`
+`dustLedgerEvents(id: Int, from: LedgerEventPosition): DustLedgerEvent!`
 
-Subscribe to DUST ledger events. The `id` parameter allows resuming from a specific event.
+Subscribe to DUST ledger events, from the given [position](positions.md) on, inclusive, or from the start. Each event carries its position (`blockHeight`, `transactionIndex`, `eventIndex`) and `last`. The deprecated `id` parameter resumes at a specific event instead.
 
 **Example:**
 
@@ -826,16 +834,16 @@ Subscribe to DUST ledger events. The `id` parameter allows resuming from a speci
   "id": "5",
   "type": "start",
   "payload": {
-    "query": "subscription { dustLedgerEvents { id __typename ... on DustInitialUtxo { output { nonce } } raw maxId } }"
+    "query": "subscription { dustLedgerEvents(from: \"1003GT90\") { __typename ... on DustInitialUtxo { output { nonce } } raw blockHeight transactionIndex eventIndex last } }"
   }
 }
 ```
 
 ### Zswap Ledger Events Subscription
 
-`zswapLedgerEvents(id: Int): ZswapLedgerEvent!`
+`zswapLedgerEvents(id: Int, from: LedgerEventPosition): ZswapLedgerEvent!`
 
-Subscribe to Zswap ledger events. The `id` parameter allows resuming from a specific event.
+Subscribe to Zswap ledger events, from the given [position](positions.md) on, inclusive, or from the start. Each event carries its position (`blockHeight`, `transactionIndex`, `eventIndex`) and `last`. The deprecated `id` parameter resumes at a specific event instead.
 
 **Example:**
 
@@ -844,10 +852,22 @@ Subscribe to Zswap ledger events. The `id` parameter allows resuming from a spec
   "id": "6",
   "type": "start",
   "payload": {
-    "query": "subscription { zswapLedgerEvents { id raw maxId } }"
+    "query": "subscription { zswapLedgerEvents { raw blockHeight transactionIndex eventIndex last } }"
   }
 }
 ```
+
+### Contract Events Subscription
+
+`contractEvents(filter: ContractEventFilter!, id: Int, from: LedgerEventPosition): ContractEvent!` *(@beta)*
+
+Subscribe to the events of the contract `filter.contractAddress`, narrowed by the rest of the filter, from the given [position](positions.md) on, inclusive. Each event carries its position (`blockHeight`, `transactionIndex`, `eventIndex`) and `last`, the position of the last event matching the filter. If `filter.toBlock` is set, the subscription finishes once the chain has reached that block. `from` excludes `filter.fromBlock` and the deprecated `id`.
+
+### Bridge Events Subscription
+
+`bridgeEvents(from: BlockEventPosition, recipient: HexEncoded, variant: BridgeEventVariant): BridgeEvent!` *(@beta)*
+
+Subscribe to bridge events, optionally for one recipient or variant, from the given [position](positions.md) on, inclusive, or from the start. Each event carries its position (`blockHeight`, `eventIndex`, its index among the block's Substrate events).
 
 ### DUST Generations Subscription
 
@@ -874,15 +894,15 @@ Subscribe to a dust address's generations as a consistent snapshot at the block 
 
 ### DUST Nullifier Transactions Subscription
 
-`dustNullifierTransactions(nullifierLeBytesPrefixes: [HexEncoded!]!, fromBlock: Int, toBlock: Int): DustNullifierTransaction!`
+`dustNullifierTransactions(nullifierLeBytesPrefixes: [HexEncoded!]!, fromBlock: Int, toBlock: Int, from: TransactionPosition): DustNullifierTransaction!`
 
-Subscribe to transactions containing DUST nullifiers whose 32-byte little-endian form starts with one of the provided prefixes, so wallets can discover their own DUST UTXOs. Each event carries `nullifierLeBytes`, `commitmentLeBytes`, `transactionId`, `transactionHash`, `blockHeight`, `blockHash`, and the full `transaction`. If `toBlock` is set, the subscription finishes after reaching that block; otherwise it continues live.
+Subscribe to transactions containing DUST nullifiers whose 32-byte little-endian form starts with one of the provided prefixes, so wallets can discover their own DUST UTXOs, from the given [position](positions.md) on, inclusive, or from the start. Each event carries `nullifierLeBytes`, `commitmentLeBytes`, `transactionHash`, `blockHeight`, `transactionIndex`, `blockHash`, and the full `transaction`. If `toBlock` is set, the subscription finishes after reaching that block; otherwise it continues live. `fromBlock` and `transactionId` are deprecated, in favour of `from` and the transaction's position. Each event is one nullifier match, and a transaction can match several nullifiers: to resume, pass `from` the position of the last event's transaction itself and drop the matches already received (see [Positions](positions.md)). With `from`, at most 1024 prefixes are allowed.
 
 ### Shielded Nullifier Transactions Subscription
 
-`shieldedNullifierTransactions(nullifierPrefixes: [HexEncoded!]!, fromBlock: Int, toBlock: Int): ShieldedNullifierTransaction!`
+`shieldedNullifierTransactions(nullifierPrefixes: [HexEncoded!]!, fromBlock: Int, toBlock: Int, from: TransactionPosition): ShieldedNullifierTransaction!`
 
-Subscribe to transactions containing shielded nullifiers matching one of the provided prefixes. Each event carries `nullifier`, `transactionId`, `transactionHash`, `blockHeight`, `blockHash`, and the full `transaction`. If `toBlock` is set, the subscription finishes after reaching that block; otherwise it continues live.
+Subscribe to transactions containing shielded nullifiers matching one of the provided prefixes, from the given [position](positions.md) on, inclusive, or from the start. Each event carries `nullifier`, `transactionHash`, `blockHeight`, `transactionIndex`, `blockHash`, and the full `transaction`. If `toBlock` is set, the subscription finishes after reaching that block; otherwise it continues live. `fromBlock` and `transactionId` are deprecated, in favour of `from` and the transaction's position. Each event is one nullifier match, and a transaction can match several nullifiers: to resume, pass `from` the position of the last event's transaction itself and drop the matches already received (see [Positions](positions.md)).
 
 ## Query Limits Configuration
 
@@ -922,6 +942,7 @@ If migrating from API v1:
 
 ## Related Documentation
 
+- [Positions](positions.md): where streams start and resume
 - [DUST Generation Status Details](../../interactions/dust-generation-status/dust-generation-status-api-documentation.md)
 - [QA Testing Guide](../../interactions/dust-generation-status/dust-generation-status-qa-testing-guide.md)
 

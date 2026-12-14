@@ -53,7 +53,6 @@ use crate::{
                 ContractActionsByTransactionIdLoader, ContractEventsByContractActionIdLoader,
                 TransactionByIdLoader, TransactionsByBlockIdLoader,
             },
-            legacy_id::LegacyId,
             mutation::Mutation,
             query::Query,
             subscription::Subscription,
@@ -547,10 +546,14 @@ where
 }
 
 /// The transaction with the given identifier, loaded via the DataLoader.
+// Its messages name the transaction by its deprecated id, which clients know.
+#[allow(deprecated)]
 async fn get_transaction_by_id<S: Storage>(
     id: TransactionId,
     cx: &Context<'_>,
 ) -> ApiResult<Transaction<S>> {
+    use legacy_id::LegacyId;
+
     let transaction = cx
         .get_transaction_by_id_loader::<S>()
         .load_one(id)
@@ -642,16 +645,24 @@ mod tests {
         infra::api::{
             Metrics,
             quota::{PerConnectionCounter, QuotaConfig, SubscriptionQuotas},
-            v4::schema_builder,
+            v4::{export_schema, schema_builder},
         },
     };
     use async_graphql::{
-        Request, ServerResult, Variables,
+        Positioned, Request, ServerResult, Variables,
         extensions::{Extension, ExtensionContext, ExtensionFactory, NextParseQuery},
-        parser::types::ExecutableDocument,
+        parser::{
+            parse_schema,
+            types::{
+                BaseType, ConstDirective, ExecutableDocument, InputObjectType,
+                InputValueDefinition, InterfaceType, ObjectType, Type, TypeKind,
+                TypeSystemDefinition,
+            },
+        },
     };
     use futures::StreamExt;
     use indexer_common::domain::{NetworkId, NoopSubscriber};
+    use indoc::indoc;
     use parking_lot::Mutex;
     use std::{
         num::{NonZeroU32, NonZeroUsize},
@@ -863,5 +874,193 @@ mod tests {
                 "attempt {attempt}: {messages:?}"
             );
         }
+    }
+
+    /// `Int` fields and arguments named like ids that are no indexer keys: the chain numbers
+    /// segments.
+    const CHAIN_IDS: &[&str] = &["Segment.id"];
+    /// The deprecated indexer ids, as `Type.field` or `Type.field(argument)`: the only indexer ids
+    /// the schema may contain, each deprecated. No new one may be added.
+    const DEPRECATED_IDS: &[&str] = &[
+        "BridgeClaimTransaction.id",
+        "BridgeEvent.id",
+        "BridgeInvalidTransfer.id",
+        "BridgeReserveTransfer.id",
+        "BridgeSubminimalFlushTransfer.id",
+        "BridgeUnapprovedTransfer.id",
+        "BridgeUserTransfer.id",
+        "ContractEvent.id",
+        "ContractEvent.maxId",
+        "ContractEvent.transactionId",
+        "DustGenerationDtimeUpdate.id",
+        "DustGenerationDtimeUpdate.maxId",
+        "DustGenerationDtimeUpdateItem.transactionId",
+        "DustGenerationsItem.transactionId",
+        "DustInitialUtxo.id",
+        "DustInitialUtxo.maxId",
+        "DustLedgerEvent.id",
+        "DustLedgerEvent.maxId",
+        "DustNullifierTransaction.transactionId",
+        "DustSpendProcessed.id",
+        "DustSpendProcessed.maxId",
+        "MiscContractEvent.id",
+        "MiscContractEvent.maxId",
+        "MiscContractEvent.transactionId",
+        "ParamChange.id",
+        "ParamChange.maxId",
+        "PausedEvent.id",
+        "PausedEvent.maxId",
+        "PausedEvent.transactionId",
+        "RegularTransaction.id",
+        "ShieldedBurnEvent.id",
+        "ShieldedBurnEvent.maxId",
+        "ShieldedBurnEvent.transactionId",
+        "ShieldedMintEvent.id",
+        "ShieldedMintEvent.maxId",
+        "ShieldedMintEvent.transactionId",
+        "ShieldedNullifierTransaction.transactionId",
+        "ShieldedReceiveEvent.id",
+        "ShieldedReceiveEvent.maxId",
+        "ShieldedReceiveEvent.transactionId",
+        "ShieldedSpendEvent.id",
+        "ShieldedSpendEvent.maxId",
+        "ShieldedSpendEvent.transactionId",
+        "Subscription.contractEvents(id)",
+        "Subscription.dustLedgerEvents(id)",
+        "Subscription.unshieldedTransactions(transactionId)",
+        "Subscription.zswapLedgerEvents(id)",
+        "SystemTransaction.id",
+        "Transaction.id",
+        "UnpausedEvent.id",
+        "UnpausedEvent.maxId",
+        "UnpausedEvent.transactionId",
+        "UnshieldedBurnEvent.id",
+        "UnshieldedBurnEvent.maxId",
+        "UnshieldedBurnEvent.transactionId",
+        "UnshieldedMintEvent.id",
+        "UnshieldedMintEvent.maxId",
+        "UnshieldedMintEvent.transactionId",
+        "UnshieldedReceiveEvent.id",
+        "UnshieldedReceiveEvent.maxId",
+        "UnshieldedReceiveEvent.transactionId",
+        "UnshieldedSpendEvent.id",
+        "UnshieldedSpendEvent.maxId",
+        "UnshieldedSpendEvent.transactionId",
+        "UnshieldedTransactionsProgress.highestTransactionId",
+        "ZswapLedgerEvent.id",
+        "ZswapLedgerEvent.maxId",
+    ];
+
+    /// The `Int` fields and arguments named `id` or `…Id`, as `Type.field` or
+    /// `Type.field(argument)`, that are neither in [CHAIN_IDS] nor both in `deprecated_ids` and
+    /// deprecated.
+    fn unexpected_ids(sdl: &str, deprecated_ids: &[&str]) -> Vec<String> {
+        let document = parse_schema(sdl).expect("schema parses");
+        let is_id = |name: &str, ty: &Type| {
+            (name == "id" || name.ends_with("Id")) && base_name(ty) == "Int"
+        };
+        let is_deprecated = |directives: &[Positioned<ConstDirective>]| {
+            directives
+                .iter()
+                .any(|directive| directive.node.name.node == "deprecated")
+        };
+        let unexpected = |path: &str, directives: &[Positioned<ConstDirective>]| {
+            !CHAIN_IDS.contains(&path)
+                && !(deprecated_ids.contains(&path) && is_deprecated(directives))
+        };
+        document
+            .definitions
+            .iter()
+            .filter_map(|definition| match definition {
+                TypeSystemDefinition::Type(definition) => Some(&definition.node),
+                _ => None,
+            })
+            .flat_map(|definition| {
+                let type_name = definition.name.node.as_str();
+                let inputs = |values: &[Positioned<InputValueDefinition>],
+                              path: &dyn Fn(&str) -> String| {
+                    values
+                        .iter()
+                        .map(|value| &value.node)
+                        .filter(|value| is_id(&value.name.node, &value.ty.node))
+                        .map(|value| (path(&value.name.node), &value.directives))
+                        .filter(|(path, directives)| unexpected(path, directives))
+                        .map(|(path, _)| path)
+                        .collect::<Vec<_>>()
+                };
+                match &definition.kind {
+                    TypeKind::Object(ObjectType { fields, .. })
+                    | TypeKind::Interface(InterfaceType { fields, .. }) => fields
+                        .iter()
+                        .map(|field| &field.node)
+                        .flat_map(|field| {
+                            let name = format!("{type_name}.{}", field.name.node);
+                            let arguments =
+                                inputs(&field.arguments, &|argument| format!("{name}({argument})"));
+                            (is_id(&field.name.node, &field.ty.node)
+                                && unexpected(&name, &field.directives))
+                            .then_some(name.clone())
+                            .into_iter()
+                            .chain(arguments)
+                            .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>(),
+                    TypeKind::InputObject(InputObjectType { fields }) => {
+                        inputs(fields, &|field| format!("{type_name}.{field}"))
+                    }
+                    _ => vec![],
+                }
+            })
+            .collect()
+    }
+
+    fn base_name(ty: &Type) -> &str {
+        match &ty.base {
+            BaseType::Named(name) => name.as_str(),
+            BaseType::List(ty) => base_name(ty),
+        }
+    }
+
+    #[test]
+    fn schema_deprecates_every_indexer_id() {
+        assert_eq!(
+            unexpected_ids(&export_schema(), DEPRECATED_IDS),
+            Vec::<String>::new()
+        );
+    }
+
+    /// Flagged: an indexer id that is not deprecated, one deprecated but not on the list, and one
+    /// on the list but not deprecated.
+    #[test]
+    fn schema_guard_flags_unexpected_ids() {
+        let sdl = indoc! {"
+            type Query {
+                a(id: Int @deprecated, fooId: Int @deprecated, other: Int): Item!
+            }
+            type Item {
+                id: Int!
+                bazId: Int! @deprecated
+                hash: String!
+                quxId: String!
+            }
+            interface Event {
+                eventId: Int
+            }
+            input Filter {
+                startId: Int @deprecated
+            }
+            type Segment {
+                id: Int!
+            }
+        "};
+        assert_eq!(
+            unexpected_ids(sdl, &["Query.a(id)", "Item.id", "Item.bazId"]),
+            vec![
+                "Query.a(fooId)",
+                "Item.id",
+                "Event.eventId",
+                "Filter.startId"
+            ]
+        );
     }
 }

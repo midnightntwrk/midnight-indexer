@@ -11,6 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// The deprecated ids (`LegacyId`) are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
     domain::{LedgerState, dust::DustGenerationDtimeUpdateEntry, storage::Storage},
     infra::api::{
@@ -76,6 +79,7 @@ pub struct DustGenerationsItem {
     /// The creation timestamp.
     pub ctime: u64,
     /// The originating transaction ID, which follows the chain's transaction order.
+    #[graphql(deprecation = "Use `transactionHash`.")]
     pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded originating transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,
@@ -111,6 +115,7 @@ pub struct DustGenerationDtimeUpdateItem {
     /// The decay time as observed in this ledger event.
     pub new_dtime: u64,
     /// The originating transaction ID, which follows the chain's transaction order.
+    #[graphql(deprecation = "Use `transactionHash`.")]
     pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded originating transaction hash (32-byte chain identifier).
     pub transaction_hash: HexEncoded,

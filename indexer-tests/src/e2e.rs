@@ -1067,7 +1067,7 @@ async fn test_unshielded_transactions_subscription(
 
     match events.first() {
         Some(UnshieldedTransactions::UnshieldedTransactionsProgress(progress)) => {
-            assert_eq!(progress.highest_transaction_id, 0);
+            assert_eq!(progress.last, None);
             assert!(progress.protocol_version > 0);
         }
         event => panic!("expected an UnshieldedTransactionsProgress event, got: {event:?}"),
@@ -1431,6 +1431,7 @@ mod graphql {
     // A client sends the viewing key as a plain string; the API type deliberately cannot be
     // serialized.
     type ViewingKey = String;
+    type TransactionPosition = String;
 
     #[derive(GraphQLQuery)]
     #[graphql(

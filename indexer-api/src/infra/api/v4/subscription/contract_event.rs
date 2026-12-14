@@ -22,6 +22,9 @@
 //! matching the bounded-subscription pattern of `dust_nullifier_transactions` /
 //! `shielded_nullifier_transactions`.
 
+// The deprecated ids (`LegacyId`) are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
     domain::{ContractEventRow, Last, LedgerEventFrom, LedgerEventPosition, storage::Storage},
     infra::api::{
@@ -70,7 +73,7 @@ where
         &self,
         cx: &'a Context<'a>,
         filter: ContractEventFilter,
-        id: Option<LegacyId>,
+        #[graphql(deprecation = "Use `from`.")] id: Option<LegacyId>,
         from: Option<position::LedgerEventPosition>,
     ) -> Result<impl Stream<Item = ApiResult<ContractEvent<S>>> + use<'a, S, B>, ApiError> {
         let filter = filter

@@ -754,7 +754,7 @@ subscription UnshieldedTransactionsSubscription($address: UnshieldedAddress!) {
         }
         __typename
         ... on UnshieldedTransactionsProgress {
-            highestTransactionId
+            last
             protocolVersion
         }
     }

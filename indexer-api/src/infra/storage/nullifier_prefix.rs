@@ -11,6 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Tests the nullifier storage functions, from a position and the deprecated block-based ones.
+#![allow(deprecated)]
+
 use crate::{
     domain::{
         NullifierFrom, TransactionPosition,

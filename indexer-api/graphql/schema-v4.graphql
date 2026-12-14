@@ -174,7 +174,7 @@ type BridgeClaimTransaction implements Transaction @beta {
 	"""
 	The transaction ID.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `block.height` and `transactionIndex`, the transaction's position.")
 	"""
 	The hex-encoded transaction hash.
 	"""
@@ -229,7 +229,7 @@ type BridgeClaimTransaction implements Transaction @beta {
 Polymorphic c2m-bridge event. Each concrete variant exposes its own additional fields.
 """
 interface BridgeEvent {
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight` and `eventIndex`, the event's position.")
 	blockHeight: Int!
 	eventIndex: Int!
 	midnightTxHash: HexEncoded!
@@ -250,7 +250,7 @@ enum BridgeEventVariant {
 Malformed bridge metadata. NIGHT redirected to treasury.
 """
 type BridgeInvalidTransfer implements BridgeEvent @beta {
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight` and `eventIndex`, the event's position.")
 	blockHeight: Int!
 	"""
 	The index of the event in its block's Substrate events (`System.Events`).
@@ -292,7 +292,7 @@ type BridgePoolUpdate @beta {
 Reserve top-up. NIGHT credited to the protocol Reserve pool.
 """
 type BridgeReserveTransfer implements BridgeEvent @beta {
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight` and `eventIndex`, the event's position.")
 	blockHeight: Int!
 	"""
 	The index of the event in its block's Substrate events (`System.Events`).
@@ -307,7 +307,7 @@ type BridgeReserveTransfer implements BridgeEvent @beta {
 Aggregated subminimum transfers flushed to treasury.
 """
 type BridgeSubminimalFlushTransfer implements BridgeEvent @beta {
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight` and `eventIndex`, the event's position.")
 	blockHeight: Int!
 	"""
 	The index of the event in its block's Substrate events (`System.Events`).
@@ -346,7 +346,7 @@ enum BridgeTreasuryReason {
 User deposit not in `ApprovedTransactions` at observation time. NIGHT redirected to treasury.
 """
 type BridgeUnapprovedTransfer implements BridgeEvent @beta {
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight` and `eventIndex`, the event's position.")
 	blockHeight: Int!
 	"""
 	The index of the event in its block's Substrate events (`System.Events`).
@@ -365,7 +365,7 @@ type BridgeUnapprovedTransfer implements BridgeEvent @beta {
 Approved user deposit. NIGHT credited to `recipient`.
 """
 type BridgeUserTransfer implements BridgeEvent @beta {
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight` and `eventIndex`, the event's position.")
 	blockHeight: Int!
 	"""
 	The index of the event in its block's Substrate events (`System.Events`).
@@ -426,7 +426,7 @@ input ConnectOptions {
 	starts at the transaction holding that commitment, or at the next transaction indexed if
 	that commitment is not indexed yet.
 	"""
-	startIndex: Int
+	startIndex: Int @deprecated(reason: "Use `from`.")
 	"""
 	The position to start searching for relevant transactions from, inclusive: the first
 	transaction at or after it. A position beyond the tip starts at the next transaction
@@ -610,9 +610,9 @@ type ContractDeploy implements ContractAction {
 Common interface implemented by every concrete contract event type.
 """
 interface ContractEvent {
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	raw: HexEncoded!
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	protocolVersion: Int!
 	blockHeight: Int!
 	transactionIndex: Int!
@@ -620,7 +620,7 @@ interface ContractEvent {
 	last: LedgerEventPosition!
 	version: Int!
 	contractAddress: HexEncoded!
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	transaction: Transaction!
 }
 
@@ -829,7 +829,7 @@ type DustGenerationDtimeUpdate implements DustLedgerEvent {
 	"""
 	The ID of this dust ledger event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event.
 	"""
@@ -837,7 +837,7 @@ type DustGenerationDtimeUpdate implements DustLedgerEvent {
 	"""
 	The maximum ID of all dust ledger events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -885,7 +885,7 @@ type DustGenerationDtimeUpdateItem @beta {
 	"""
 	The originating transaction ID, which follows the chain's transaction order.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `transactionHash`.")
 	"""
 	The hex-encoded originating transaction hash (32-byte chain identifier).
 	"""
@@ -994,7 +994,7 @@ type DustGenerationsItem @beta {
 	"""
 	The originating transaction ID, which follows the chain's transaction order.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `transactionHash`.")
 	"""
 	The hex-encoded originating transaction hash (32-byte chain identifier).
 	"""
@@ -1029,7 +1029,7 @@ type DustInitialUtxo implements DustLedgerEvent {
 	"""
 	The ID of this dust ledger event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event.
 	"""
@@ -1037,7 +1037,7 @@ type DustInitialUtxo implements DustLedgerEvent {
 	"""
 	The maximum ID of all dust ledger events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -1069,9 +1069,9 @@ type DustInitialUtxo implements DustLedgerEvent {
 A dust related ledger event.
 """
 interface DustLedgerEvent {
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	raw: HexEncoded!
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	protocolVersion: Int!
 	blockHeight: Int!
 	transactionIndex: Int!
@@ -1094,7 +1094,7 @@ type DustNullifierTransaction {
 	"""
 	The transaction ID, which follows the chain's transaction order.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The hex-encoded transaction hash (32-byte chain identifier).
 	"""
@@ -1169,7 +1169,7 @@ type DustSpendProcessed implements DustLedgerEvent {
 	"""
 	The ID of this dust ledger event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event.
 	"""
@@ -1177,7 +1177,7 @@ type DustSpendProcessed implements DustLedgerEvent {
 	"""
 	The maximum ID of all dust ledger events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -1281,7 +1281,7 @@ type MiscContractEvent implements ContractEvent @beta {
 	"""
 	The ID of this contract event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event payload.
 	"""
@@ -1289,7 +1289,7 @@ type MiscContractEvent implements ContractEvent @beta {
 	"""
 	The maximum ID of all contract events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -1323,7 +1323,7 @@ type MiscContractEvent implements ContractEvent @beta {
 	"""
 	The ID of the transaction this event was emitted from.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The hex-encoded contract-defined event name (32 bytes).
 	"""
@@ -1354,7 +1354,7 @@ type ParamChange implements DustLedgerEvent {
 	"""
 	The ID of this dust ledger event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event.
 	"""
@@ -1362,7 +1362,7 @@ type ParamChange implements DustLedgerEvent {
 	"""
 	The maximum ID of all dust ledger events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -1390,7 +1390,7 @@ type PausedEvent implements ContractEvent @beta {
 	"""
 	The ID of this contract event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event payload.
 	"""
@@ -1398,7 +1398,7 @@ type PausedEvent implements ContractEvent @beta {
 	"""
 	The maximum ID of all contract events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -1432,7 +1432,7 @@ type PausedEvent implements ContractEvent @beta {
 	"""
 	The ID of the transaction this event was emitted from.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The transaction this event was emitted from.
 	"""
@@ -1667,7 +1667,7 @@ type RegularTransaction implements Transaction {
 	"""
 	The transaction ID.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `block.height` and `transactionIndex`, the transaction's position.")
 	"""
 	The hex-encoded transaction hash.
 	"""
@@ -1806,7 +1806,7 @@ type ShieldedBurnEvent implements ContractEvent @beta {
 	"""
 	The ID of this contract event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event payload.
 	"""
@@ -1814,7 +1814,7 @@ type ShieldedBurnEvent implements ContractEvent @beta {
 	"""
 	The maximum ID of all contract events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -1848,7 +1848,7 @@ type ShieldedBurnEvent implements ContractEvent @beta {
 	"""
 	The ID of the transaction this event was emitted from.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The hex-encoded nullifier; filterable via `fieldPrefixes`.
 	"""
@@ -1867,7 +1867,7 @@ type ShieldedMintEvent implements ContractEvent @beta {
 	"""
 	The ID of this contract event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event payload.
 	"""
@@ -1875,7 +1875,7 @@ type ShieldedMintEvent implements ContractEvent @beta {
 	"""
 	The maximum ID of all contract events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -1909,7 +1909,7 @@ type ShieldedMintEvent implements ContractEvent @beta {
 	"""
 	The ID of the transaction this event was emitted from.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The hex-encoded commitment; filterable via `fieldPrefixes`.
 	"""
@@ -1935,7 +1935,7 @@ type ShieldedNullifierTransaction {
 	"""
 	The transaction ID, which follows the chain's transaction order.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The hex-encoded transaction hash (32-byte chain identifier).
 	"""
@@ -1966,7 +1966,7 @@ type ShieldedReceiveEvent implements ContractEvent @beta {
 	"""
 	The ID of this contract event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event payload.
 	"""
@@ -1974,7 +1974,7 @@ type ShieldedReceiveEvent implements ContractEvent @beta {
 	"""
 	The maximum ID of all contract events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -2008,7 +2008,7 @@ type ShieldedReceiveEvent implements ContractEvent @beta {
 	"""
 	The ID of the transaction this event was emitted from.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The hex-encoded commitment; filterable via `fieldPrefixes`.
 	"""
@@ -2033,7 +2033,7 @@ type ShieldedSpendEvent implements ContractEvent @beta {
 	"""
 	The ID of this contract event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event payload.
 	"""
@@ -2041,7 +2041,7 @@ type ShieldedSpendEvent implements ContractEvent @beta {
 	"""
 	The maximum ID of all contract events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -2075,7 +2075,7 @@ type ShieldedSpendEvent implements ContractEvent @beta {
 	"""
 	The ID of the transaction this event was emitted from.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The hex-encoded nullifier; filterable via `fieldPrefixes`.
 	"""
@@ -2276,7 +2276,7 @@ type Subscription {
 	starting at the given event ID (inclusive), in chain order; completes once the chain has
 	reached `filter.toBlock` if that is set. `from` excludes both `id` and `filter.fromBlock`.
 	"""
-	contractEvents(filter: ContractEventFilter!, id: Int, from: LedgerEventPosition): ContractEvent! @beta
+	contractEvents(filter: ContractEventFilter!, id: Int @deprecated(reason: "Use `from`."), from: LedgerEventPosition): ContractEvent! @beta
 	"""
 	Subscribe to a dust address's generations as a consistent snapshot at `blockHash`. The
 	wallet's owned generation entries, interleaved with collapsed Merkle tree updates for the
@@ -2291,7 +2291,7 @@ type Subscription {
 	Subscribe to dust ledger events from the given position on, or from the given ID on, or
 	from the very start if both are omitted. `from` and `id` are exclusive.
 	"""
-	dustLedgerEvents(id: Int, from: LedgerEventPosition): DustLedgerEvent!
+	dustLedgerEvents(id: Int @deprecated(reason: "Use `from`."), from: LedgerEventPosition): DustLedgerEvent!
 	"""
 	Subscribe to transactions containing dust nullifiers whose 32-byte little-endian form
 	starts with one of the provided prefixes. Returns transaction and block references for
@@ -2301,7 +2301,7 @@ type Subscription {
 	the last item's transaction position itself and drop the matches already received.
 	With `from`, at most 1024 prefixes are allowed.
 	"""
-	dustNullifierTransactions(nullifierLeBytesPrefixes: [HexEncoded!]!, fromBlock: Int, toBlock: Int, from: TransactionPosition): DustNullifierTransaction!
+	dustNullifierTransactions(nullifierLeBytesPrefixes: [HexEncoded!]!, fromBlock: Int @deprecated(reason: "Use `from`."), toBlock: Int, from: TransactionPosition): DustNullifierTransaction!
 	"""
 	Subscribe to transactions containing shielded (zswap) nullifiers matching the provided
 	prefixes. Returns transaction and block references for wallet to fetch full data.
@@ -2309,7 +2309,7 @@ type Subscription {
 	An item is one nullifier match, and a transaction can have several: to resume, pass `from`
 	the last item's transaction position itself and drop the matches already received.
 	"""
-	shieldedNullifierTransactions(nullifierPrefixes: [HexEncoded!]!, fromBlock: Int, toBlock: Int, from: TransactionPosition): ShieldedNullifierTransaction!
+	shieldedNullifierTransactions(nullifierPrefixes: [HexEncoded!]!, fromBlock: Int @deprecated(reason: "Use `from`."), toBlock: Int, from: TransactionPosition): ShieldedNullifierTransaction!
 	"""
 	Subscribe to shielded transaction events for the given session ID starting at the given
 	index or at zero if omitted.
@@ -2319,12 +2319,12 @@ type Subscription {
 	Subscribe unshielded transaction events for the given address and the given transaction ID
 	or zero if omitted.
 	"""
-	unshieldedTransactions(address: UnshieldedAddress!, transactionId: Int, from: TransactionPosition): UnshieldedTransactionsEvent!
+	unshieldedTransactions(address: UnshieldedAddress!, transactionId: Int @deprecated(reason: "Use `from`."), from: TransactionPosition): UnshieldedTransactionsEvent!
 	"""
 	Subscribe to zswap ledger events from the given position on, or from the given ID on, or
 	from the very start if both are omitted. `from` and `id` are exclusive.
 	"""
-	zswapLedgerEvents(id: Int, from: LedgerEventPosition): ZswapLedgerEvent!
+	zswapLedgerEvents(id: Int @deprecated(reason: "Use `from`."), from: LedgerEventPosition): ZswapLedgerEvent!
 }
 
 """
@@ -2348,7 +2348,7 @@ type SystemTransaction implements Transaction {
 	"""
 	The transaction ID.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `block.height` and `transactionIndex`, the transaction's position.")
 	"""
 	The hex-encoded transaction hash.
 	"""
@@ -2435,7 +2435,7 @@ type TermsAndConditionsChange {
 A Midnight transaction.
 """
 interface Transaction {
-	id: Int!
+	id: Int! @deprecated(reason: "Use `block.height` and `transactionIndex`, the transaction's position.")
 	hash: HexEncoded!
 	protocolVersion: Int!
 	raw: HexEncoded!
@@ -2505,7 +2505,7 @@ type UnpausedEvent implements ContractEvent @beta {
 	"""
 	The ID of this contract event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event payload.
 	"""
@@ -2513,7 +2513,7 @@ type UnpausedEvent implements ContractEvent @beta {
 	"""
 	The maximum ID of all contract events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -2547,7 +2547,7 @@ type UnpausedEvent implements ContractEvent @beta {
 	"""
 	The ID of the transaction this event was emitted from.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The transaction this event was emitted from.
 	"""
@@ -2560,7 +2560,7 @@ type UnshieldedBurnEvent implements ContractEvent @beta {
 	"""
 	The ID of this contract event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event payload.
 	"""
@@ -2568,7 +2568,7 @@ type UnshieldedBurnEvent implements ContractEvent @beta {
 	"""
 	The maximum ID of all contract events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -2602,7 +2602,7 @@ type UnshieldedBurnEvent implements ContractEvent @beta {
 	"""
 	The ID of the transaction this event was emitted from.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The spending user or contract address; filterable via `fieldPrefixes`.
 	"""
@@ -2625,7 +2625,7 @@ type UnshieldedMintEvent implements ContractEvent @beta {
 	"""
 	The ID of this contract event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event payload.
 	"""
@@ -2633,7 +2633,7 @@ type UnshieldedMintEvent implements ContractEvent @beta {
 	"""
 	The maximum ID of all contract events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -2667,7 +2667,7 @@ type UnshieldedMintEvent implements ContractEvent @beta {
 	"""
 	The ID of the transaction this event was emitted from.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The hex-encoded domain separator; filterable via `fieldPrefixes`.
 	"""
@@ -2690,7 +2690,7 @@ type UnshieldedReceiveEvent implements ContractEvent @beta {
 	"""
 	The ID of this contract event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event payload.
 	"""
@@ -2698,7 +2698,7 @@ type UnshieldedReceiveEvent implements ContractEvent @beta {
 	"""
 	The maximum ID of all contract events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -2732,7 +2732,7 @@ type UnshieldedReceiveEvent implements ContractEvent @beta {
 	"""
 	The ID of the transaction this event was emitted from.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The receiving user or contract address; filterable via `fieldPrefixes`.
 	"""
@@ -2759,7 +2759,7 @@ type UnshieldedSpendEvent implements ContractEvent @beta {
 	"""
 	The ID of this contract event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event payload.
 	"""
@@ -2767,7 +2767,7 @@ type UnshieldedSpendEvent implements ContractEvent @beta {
 	"""
 	The maximum ID of all contract events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""
@@ -2801,7 +2801,7 @@ type UnshieldedSpendEvent implements ContractEvent @beta {
 	"""
 	The ID of the transaction this event was emitted from.
 	"""
-	transactionId: Int!
+	transactionId: Int! @deprecated(reason: "Use `blockHeight` and `transactionIndex`, the transaction's position.")
 	"""
 	The spending user or contract address; filterable via `fieldPrefixes`.
 	"""
@@ -2854,7 +2854,7 @@ type UnshieldedTransactionsProgress {
 	"""
 	The highest transaction ID of all currently known transactions for a subscribed address.
 	"""
-	highestTransactionId: Int!
+	highestTransactionId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The position of the last of all currently known transactions for a subscribed address; null
 	while there is none.
@@ -2930,7 +2930,7 @@ type ZswapLedgerEvent {
 	"""
 	The ID of this zswap ledger event.
 	"""
-	id: Int!
+	id: Int! @deprecated(reason: "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position.")
 	"""
 	The hex-encoded serialized event.
 	"""
@@ -2938,7 +2938,7 @@ type ZswapLedgerEvent {
 	"""
 	The maximum ID of all zswap ledger events.
 	"""
-	maxId: Int!
+	maxId: Int! @deprecated(reason: "Use `last`.")
 	"""
 	The protocol version.
 	"""

@@ -25,6 +25,7 @@ where
 {
     /// Get transactions containing zswap nullifiers matching one of the given prefixes. Empty
     /// prefixes match nothing.
+    #[deprecated = "use `get_shielded_nullifier_transactions_from`"]
     async fn get_shielded_nullifier_transactions(
         &self,
         nullifier_prefixes: &[Vec<u8>],

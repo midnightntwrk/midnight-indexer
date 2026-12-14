@@ -73,6 +73,7 @@ where
 
     /// Get transactions containing dust nullifiers matching one of the given prefixes. Empty
     /// prefixes match nothing.
+    #[deprecated = "use `get_dust_nullifier_transactions_from`"]
     async fn get_dust_nullifier_transactions(
         &self,
         nullifier_prefixes: &[Vec<u8>],

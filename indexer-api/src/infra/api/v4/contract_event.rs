@@ -18,6 +18,9 @@
 //! (`ShieldedSpendEvent`, `MiscContractEvent`, etc.) implement it. Clients discriminate via
 //! `__typename`.
 
+// The deprecated ids (`LegacyId`) are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
     domain::{
         self, ContractEventRow, Last,
@@ -172,9 +175,17 @@ pub struct ContractEventFilter {
 #[derive(Debug, Interface)]
 #[allow(clippy::duplicated_attributes)]
 #[graphql(
-    field(name = "id", ty = "&Legacy<LedgerEventId>"),
+    field(
+        name = "id",
+        ty = "&Legacy<LedgerEventId>",
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    ),
     field(name = "raw", ty = "&HexEncoded"),
-    field(name = "max_id", ty = "&Legacy<LedgerEventId>"),
+    field(
+        name = "max_id",
+        ty = "&Legacy<LedgerEventId>",
+        deprecation = "Use `last`."
+    ),
     field(name = "protocol_version", ty = "&u32"),
     field(name = "block_height", ty = "&BlockNumber"),
     field(name = "transaction_index", ty = "&u32"),
@@ -182,7 +193,11 @@ pub struct ContractEventFilter {
     field(name = "last", ty = "&LedgerEventPosition"),
     field(name = "version", ty = "&u32"),
     field(name = "contract_address", ty = "&HexEncoded"),
-    field(name = "transaction_id", ty = "&Legacy<TransactionId>"),
+    field(
+        name = "transaction_id",
+        ty = "&Legacy<TransactionId>",
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    ),
     field(name = "transaction", ty = "ApiResult<Transaction<S>>")
 )]
 pub enum ContractEvent<S: Storage> {
@@ -251,10 +266,14 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     pub id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
     /// The maximum ID of all contract events.
+    #[graphql(deprecation = "Use `last`.")]
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
@@ -273,6 +292,9 @@ where
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
     /// The ID of the transaction this event was emitted from.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded nullifier; filterable via `fieldPrefixes`.
     pub nullifier: HexEncoded,
@@ -298,10 +320,14 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     pub id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
     /// The maximum ID of all contract events.
+    #[graphql(deprecation = "Use `last`.")]
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
@@ -320,6 +346,9 @@ where
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
     /// The ID of the transaction this event was emitted from.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded commitment; filterable via `fieldPrefixes`.
     pub commitment: HexEncoded,
@@ -351,10 +380,14 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     pub id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
     /// The maximum ID of all contract events.
+    #[graphql(deprecation = "Use `last`.")]
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
@@ -373,6 +406,9 @@ where
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
     /// The ID of the transaction this event was emitted from.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded commitment; filterable via `fieldPrefixes`.
     pub commitment: HexEncoded,
@@ -402,10 +438,14 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     pub id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
     /// The maximum ID of all contract events.
+    #[graphql(deprecation = "Use `last`.")]
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
@@ -424,6 +464,9 @@ where
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
     /// The ID of the transaction this event was emitted from.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded nullifier; filterable via `fieldPrefixes`.
     pub nullifier: HexEncoded,
@@ -456,10 +499,14 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     pub id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
     /// The maximum ID of all contract events.
+    #[graphql(deprecation = "Use `last`.")]
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
@@ -478,6 +525,9 @@ where
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
     /// The ID of the transaction this event was emitted from.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The spending user or contract address; filterable via `fieldPrefixes`.
     pub sender: AddressOrContract,
@@ -509,10 +559,14 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     pub id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
     /// The maximum ID of all contract events.
+    #[graphql(deprecation = "Use `last`.")]
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
@@ -531,6 +585,9 @@ where
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
     /// The ID of the transaction this event was emitted from.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The receiving user or contract address; filterable via `fieldPrefixes`.
     pub recipient: AddressOrContract,
@@ -562,10 +619,14 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     pub id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
     /// The maximum ID of all contract events.
+    #[graphql(deprecation = "Use `last`.")]
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
@@ -584,6 +645,9 @@ where
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
     /// The ID of the transaction this event was emitted from.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded domain separator; filterable via `fieldPrefixes`.
     pub domain_sep: HexEncoded,
@@ -613,10 +677,14 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     pub id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
     /// The maximum ID of all contract events.
+    #[graphql(deprecation = "Use `last`.")]
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
@@ -635,6 +703,9 @@ where
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
     /// The ID of the transaction this event was emitted from.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The spending user or contract address; filterable via `fieldPrefixes`.
     pub sender: AddressOrContract,
@@ -668,10 +739,14 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     pub id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
     /// The maximum ID of all contract events.
+    #[graphql(deprecation = "Use `last`.")]
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
@@ -690,6 +765,9 @@ where
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
     /// The ID of the transaction this event was emitted from.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     #[graphql(skip)]
     _s: PhantomData<S>,
@@ -713,10 +791,14 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     pub id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
     /// The maximum ID of all contract events.
+    #[graphql(deprecation = "Use `last`.")]
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
@@ -735,6 +817,9 @@ where
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
     /// The ID of the transaction this event was emitted from.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     #[graphql(skip)]
     _s: PhantomData<S>,
@@ -762,10 +847,14 @@ where
     S: Storage,
 {
     /// The ID of this contract event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     pub id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event payload.
     pub raw: HexEncoded,
     /// The maximum ID of all contract events.
+    #[graphql(deprecation = "Use `last`.")]
     pub max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     pub protocol_version: u32,
@@ -784,6 +873,9 @@ where
     /// The hex-encoded address of the emitting contract.
     pub contract_address: HexEncoded,
     /// The ID of the transaction this event was emitted from.
+    #[graphql(
+        deprecation = "Use `blockHeight` and `transactionIndex`, the transaction's position."
+    )]
     pub transaction_id: Legacy<TransactionId>,
     /// The hex-encoded contract-defined event name (32 bytes).
     pub name: HexEncoded,

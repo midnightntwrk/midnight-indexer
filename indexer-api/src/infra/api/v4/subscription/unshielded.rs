@@ -11,6 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// The deprecated ids (`LegacyId`) are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use super::polling::{jittered, latest_protocol_version, next_poll_interval};
 use crate::{
     domain::{self, TransactionFrom, storage::Storage},
@@ -69,6 +72,7 @@ where
 #[derive(Debug, SimpleObject)]
 struct UnshieldedTransactionsProgress {
     /// The highest transaction ID of all currently known transactions for a subscribed address.
+    #[graphql(deprecation = "Use `last`.")]
     highest_transaction_id: Legacy<Option<TransactionId>>,
     /// The position of the last of all currently known transactions for a subscribed address; null
     /// while there is none.
@@ -107,7 +111,7 @@ where
         &self,
         cx: &'a Context<'a>,
         address: UnshieldedAddress,
-        transaction_id: Option<LegacyId>,
+        #[graphql(deprecation = "Use `from`.")] transaction_id: Option<LegacyId>,
         from: Option<TransactionPosition>,
     ) -> Result<
         impl Stream<Item = ApiResult<UnshieldedTransactionsEvent<S>>> + use<'a, S, B>,

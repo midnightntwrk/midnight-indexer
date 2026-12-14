@@ -11,6 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// The deprecated ids (`LegacyId`, `Legacy`) are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use async_graphql::{
     ContextSelectionSet, NewType, OutputType, Positioned, ServerResult, Value,
     parser::types::Field, registry::Registry,
@@ -29,12 +32,14 @@ use std::borrow::Cow;
 /// clients pass `0` to mean "from the start". Exposing identifier + 1 keeps both: every id keeps
 /// its value and `0` names no item. Transparent in the schema, where it stays an `Int`. An id is
 /// made only from an identifier, and read back only as an optional identifier.
+#[deprecated = "ids name indexer identifiers; the API replaces them with positions"]
 #[derive(Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, NewType)]
 pub struct LegacyId(u64);
 
 /// A domain identifier, output as its legacy id: identifier + 1. It is the legacy id in the
 /// schema, so a field holds the identifier its resolvers need and outputs the id clients have
 /// always seen.
+#[deprecated = "ids name indexer identifiers; the API replaces them with positions"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Legacy<I>(pub I);
 

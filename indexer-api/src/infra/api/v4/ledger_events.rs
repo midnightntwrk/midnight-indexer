@@ -11,6 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// The deprecated ids (`LegacyId`) are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
     domain::{self, Last, LedgerEvent},
     infra::api::v4::{HexEncodable, HexEncoded, legacy_id::Legacy, position::LedgerEventPosition},
@@ -25,10 +28,14 @@ use thiserror::Error;
 #[derive(Debug, SimpleObject)]
 pub struct ZswapLedgerEvent {
     /// The ID of this zswap ledger event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event.
     raw: HexEncoded,
     /// The maximum ID of all zswap ledger events.
+    #[graphql(deprecation = "Use `last`.")]
     max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     protocol_version: u32,
@@ -72,9 +79,17 @@ impl TryFrom<(LedgerEvent, Last<domain::LedgerEventPosition>)> for ZswapLedgerEv
 #[derive(Debug, Interface)]
 #[allow(clippy::duplicated_attributes)]
 #[graphql(
-    field(name = "id", ty = "&Legacy<LedgerEventId>"),
+    field(
+        name = "id",
+        ty = "&Legacy<LedgerEventId>",
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    ),
     field(name = "raw", ty = "&HexEncoded"),
-    field(name = "max_id", ty = "&Legacy<LedgerEventId>"),
+    field(
+        name = "max_id",
+        ty = "&Legacy<LedgerEventId>",
+        deprecation = "Use `last`."
+    ),
     field(name = "protocol_version", ty = "&u32"),
     field(name = "block_height", ty = "&BlockNumber"),
     field(name = "transaction_index", ty = "&u32"),
@@ -169,10 +184,14 @@ pub struct UnexpectedLedgerEvent(LedgerEventAttributes);
 // generation rate or decay.
 pub struct ParamChange {
     /// The ID of this dust ledger event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event.
     raw: HexEncoded,
     /// The maximum ID of all dust ledger events.
+    #[graphql(deprecation = "Use `last`.")]
     max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     protocol_version: u32,
@@ -191,10 +210,14 @@ pub struct ParamChange {
 #[derive(Debug, SimpleObject)]
 pub struct DustInitialUtxo {
     /// The ID of this dust ledger event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event.
     raw: HexEncoded,
     /// The maximum ID of all dust ledger events.
+    #[graphql(deprecation = "Use `last`.")]
     max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     protocol_version: u32,
@@ -215,10 +238,14 @@ pub struct DustInitialUtxo {
 #[derive(Debug, SimpleObject)]
 pub struct DustGenerationDtimeUpdate {
     /// The ID of this dust ledger event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event.
     raw: HexEncoded,
     /// The maximum ID of all dust ledger events.
+    #[graphql(deprecation = "Use `last`.")]
     max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     protocol_version: u32,
@@ -237,10 +264,14 @@ pub struct DustGenerationDtimeUpdate {
 #[derive(Debug, SimpleObject)]
 pub struct DustSpendProcessed {
     /// The ID of this dust ledger event.
+    #[graphql(
+        deprecation = "Use `blockHeight`, `transactionIndex` and `eventIndex`, the event's position."
+    )]
     id: Legacy<LedgerEventId>,
     /// The hex-encoded serialized event.
     raw: HexEncoded,
     /// The maximum ID of all dust ledger events.
+    #[graphql(deprecation = "Use `last`.")]
     max_id: Legacy<LedgerEventId>,
     /// The protocol version.
     protocol_version: u32,

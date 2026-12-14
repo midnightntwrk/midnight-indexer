@@ -13,6 +13,9 @@
 
 //! GraphQL types for c2m-bridge events, claims and pool observability.
 
+// The deprecated ids (`LegacyId`) are part of this module's API, until they are removed.
+#![allow(deprecated)]
+
 use crate::{
     domain::bridge as domain_bridge,
     infra::api::v4::{HexEncodable, HexEncoded, directives::beta, legacy_id::Legacy},
@@ -78,6 +81,7 @@ impl From<BridgeTreasuryReason> for domain_bridge::TreasuryReason {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(directive = beta::apply())]
 pub struct BridgeUserTransfer {
+    #[graphql(deprecation = "Use `blockHeight` and `eventIndex`, the event's position.")]
     pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
     /// The index of the event in its block's Substrate events (`System.Events`).
@@ -93,6 +97,7 @@ pub struct BridgeUserTransfer {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(directive = beta::apply())]
 pub struct BridgeReserveTransfer {
+    #[graphql(deprecation = "Use `blockHeight` and `eventIndex`, the event's position.")]
     pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
     /// The index of the event in its block's Substrate events (`System.Events`).
@@ -106,6 +111,7 @@ pub struct BridgeReserveTransfer {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(directive = beta::apply())]
 pub struct BridgeInvalidTransfer {
+    #[graphql(deprecation = "Use `blockHeight` and `eventIndex`, the event's position.")]
     pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
     /// The index of the event in its block's Substrate events (`System.Events`).
@@ -119,6 +125,7 @@ pub struct BridgeInvalidTransfer {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(directive = beta::apply())]
 pub struct BridgeUnapprovedTransfer {
+    #[graphql(deprecation = "Use `blockHeight` and `eventIndex`, the event's position.")]
     pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
     /// The index of the event in its block's Substrate events (`System.Events`).
@@ -134,6 +141,7 @@ pub struct BridgeUnapprovedTransfer {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(directive = beta::apply())]
 pub struct BridgeSubminimalFlushTransfer {
+    #[graphql(deprecation = "Use `blockHeight` and `eventIndex`, the event's position.")]
     pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
     /// The index of the event in its block's Substrate events (`System.Events`).
@@ -148,7 +156,11 @@ pub struct BridgeSubminimalFlushTransfer {
 #[derive(Debug, Clone, Interface)]
 #[allow(clippy::duplicated_attributes)]
 #[graphql(
-    field(name = "id", ty = "&Legacy<BridgeEventId>"),
+    field(
+        name = "id",
+        ty = "&Legacy<BridgeEventId>",
+        deprecation = "Use `blockHeight` and `eventIndex`, the event's position."
+    ),
     field(name = "block_height", ty = "&u64"),
     field(name = "event_index", ty = "&u32"),
     field(name = "midnight_tx_hash", ty = "&HexEncoded")

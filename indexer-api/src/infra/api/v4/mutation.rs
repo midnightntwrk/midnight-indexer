@@ -118,6 +118,7 @@ pub struct ConnectOptions {
     /// Zswap index to start searching for relevant transactions from (inclusive): the search
     /// starts at the transaction holding that commitment, or at the next transaction indexed if
     /// that commitment is not indexed yet.
+    #[graphql(deprecation = "Use `from`.")]
     start_index: Option<i64>,
     /// The position to start searching for relevant transactions from, inclusive: the first
     /// transaction at or after it. A position beyond the tip starts at the next transaction
