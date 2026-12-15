@@ -53,6 +53,11 @@ RUN : "${MIDNIGHT_INDEXER_GIT_SHA:?build arg required}" && \
     mv /build/indexer-api/config.yaml /runtime/opt/indexer-api
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+# Debian publishes security fixes to trixie-security weeks before it republishes trixie-slim.
+# BuildKit reuses this layer from cache until the base digest or this command changes.
+RUN apt-get update && \
+    apt-get upgrade -y --no-install-recommends && \
+    rm -rf /var/lib/apt/lists/*
 RUN useradd -u 10001 -d /nonexistent -s /usr/sbin/nologin -M -c "" appuser && \
     passwd -l appuser && \
     mkdir /var/run/indexer-api && \

@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - *(deps)* Bump serde_json to 1.0.157 for RUSTSEC-2026-0649 and -0650 (#1862)
 - *(deps)* Bump ecdsa to 0.17.1 for RUSTSEC-2026-0675 (#1880)
+- Clear build tool and base image advisories (#1871)
 
 ## [4.4.200-rc.2] - 2026-12-02
 
