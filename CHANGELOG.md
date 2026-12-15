@@ -4,11 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.4.200] - 2026-12-03
+## [4.4.200] - 2026-12-15
 
 ### 🚀 Features
 
 - *(deps)* Bump node to 2.1.300
+- *(deps)* Switch to public ledger crates
+
+### 🐛 Bug Fixes
+
+- *(deps)* Bump serde_json to 1.0.157 for RUSTSEC-2026-0649 and -0650 (#1862)
+- *(deps)* Bump ecdsa to 0.17.1 for RUSTSEC-2026-0675 (#1880)
 
 ## [4.4.200-rc.2] - 2026-12-02
 
