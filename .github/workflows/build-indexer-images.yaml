@@ -96,12 +96,18 @@ jobs:
 
       - name: Run cargo-deny on their lockfiles
         # --locked checks the Cargo.lock each crate ships, which is what `cargo install --locked`
-        # builds. -Aunmaintained matches rust-security-scan.
+        # builds. -Aunmaintained matches rust-security-scan. Every tool is checked before the step
+        # fails, so one tool's findings cannot hide another's.
         run: |
+          failed=""
           for name in cargo-chef cargo-auditable; do
             cargo deny --manifest-path "$name/Cargo.toml" --locked --config .github/deny.toml \
-              check -Aunmaintained advisories
+              check -Aunmaintained advisories || failed="$failed $name"
           done
+          if [ -n "$failed" ]; then
+            echo "::error::cargo-deny found advisories in:$failed"
+            exit 1
+          fi
 
   build-and-push:
     name: Build and push (${{ matrix.image.name }}, ${{ matrix.platform.arch }})
