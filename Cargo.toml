@@ -37,8 +37,8 @@ midnight-onchain-state_v3    = { package = "midnight-onchain-state", version = "
 midnight-serialize_v1        = { package = "midnight-serialize", version = "=1.2.1" }
 # One storage-core instance gives the v8 and v9 states, and the translation, one
 # arena. Before upgrading: the ledger DB's `DB::scan` leaves out pinned nodes,
-# which is right only while gc's sweep is its sole caller, as in 1.2.4.
-midnight-storage-core_v1     = { package = "midnight-storage-core", version = "=1.2.4" }
+# which is right only while gc's sweep is its sole caller, as in 1.2.5.
+midnight-storage-core_v1     = { package = "midnight-storage-core", version = "=1.2.5" }
 # Ledger 8 storage. `v8-to-v9-state-translation` requires `^2.0.5`.
 midnight-storage_v2          = { package = "midnight-storage", version = "=2.0.5" }
 midnight-transient-crypto_v2 = { package = "midnight-transient-crypto", version = "=2.2.1" }
@@ -124,14 +124,6 @@ tower-http                  = { version = "0.7" }
 trait-variant               = { version = "0.1" }
 uuid                        = { version = "1.23", features = [ "serde" ] }
 walkdir                     = { version = "2.5" }
-
-[patch.crates-io]
-# These versions are not on crates.io, so they resolve from the per-crate tags midnight-node
-# `node-2.1.300` patches in. `midnight-transient-crypto` is patched once per major: the 3.x
-# entry serves ledger 9, the renamed `-v2` entry serves ledger 8.
-midnight-storage-core       = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "storage-core-1.2.4-rc.0" }
-midnight-transient-crypto    = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "transient-crypto-3.1.1-rc.0" }
-midnight-transient-crypto-v2 = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "transient-crypto-2.2.1-rc.0", package = "midnight-transient-crypto" }
 
 # midnight-serialize limits deserialization to a depth of 50 with debug assertions on and 250 with
 # them off. A contract zswap state with entries stores an inlined Merkle path 67 deep, which gc and
