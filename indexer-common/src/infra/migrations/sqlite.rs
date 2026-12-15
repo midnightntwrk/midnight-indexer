@@ -26,6 +26,22 @@ pub async fn run(pool: &SqlitePool) -> Result<(), Error> {
     Ok(())
 }
 
+/// Run the database migrations for SQLite up to and including the given version, to set up the
+/// schema of an earlier release in tests.
+#[cfg(any(test, feature = "testing"))]
+pub async fn run_through(pool: &SqlitePool, version: i64) -> Result<(), Error> {
+    let mut migrator = sqlx::migrate!("migrations/sqlite");
+    migrator.migrations = migrator
+        .migrations
+        .iter()
+        .filter(|migration| migration.version <= version)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    migrator.run(&**pool).await?;
+    Ok(())
+}
+
 /// Run the database migrations for SQLite for the ledger DB.
 ///
 /// Deliberately unguarded: the ledger DB is a separate schema of arena nodes and roots with no
