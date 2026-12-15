@@ -4,6 +4,69 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.200] - 2026-12-15
+
+### 🚀 Features
+
+- *(deps)* Bump node to 2.1.300
+- *(deps)* Switch to public ledger crates
+
+### 🐛 Bug Fixes
+
+- *(deps)* Bump serde_json to 1.0.157 for RUSTSEC-2026-0649 and -0650 (#1862)
+- *(deps)* Bump ecdsa to 0.17.1 for RUSTSEC-2026-0675 (#1880)
+- Clear build tool and base image advisories (#1871)
+
+## [4.4.200-rc.2] - 2026-12-02
+
+### 🚀 Features
+
+- *(deps)* Bump node to 2.1.300-rc.2
+
+### 🐛 Bug Fixes
+
+- *(indexer-api)* Bound GraphQL requests before parsing
+- *(deps)* Ignore RUSTSEC-2026-0620 in cargo-deny (#1846)
+- *(deps)* Bump cross-spawn to 7.1.2 in qa/tests (CVE-2026-137199) (#1849)
+- *(chain-indexer)* Scope UTXO identifier uniqueness to unspent outputs
+
+## [4.4.200-rc.1] - 2026-11-24
+
+### 🚀 Features
+
+- *(chain-indexer)* Validate ledger state against the node's StateKey (#1724)
+- *(indexer-common)* Use jemalloc as the global allocator on Linux with allocator metrics and opt-in heap profiling (#1745)
+- *(chain-indexer)* Record indexer build in a startup journal (#1796)
+
+### 🐛 Bug Fixes
+
+- *(indexer-common)* Stop leaking Sp cache entry per persisted state (#1736)
+- *(chain-indexer)* Reload ledger state before each gc pass (#1739)
+- *(chain-indexer)* Keep contract zswap indices across reload (#1749)
+- *(indexer-api)* Avoid runtime starvation during arena loads (#1687)
+- *(indexer-api)* Accept deflate-only WebSocket offers (#1751)
+- *(indexer-api)* Speak the websocket protocol selected (#1775)
+- *(chain-indexer)* Use indexed per-pair updates for spent unshielded UTXOs in standalone (#1439)
+- *(deps)* Address RUSTSEC-2026-0592 in url (#1825)
+- *(docker)* Refresh Debian base images for security fixes (#1830)
+
+### ⚡ Performance
+
+- *(indexer-common)* Batch ledger DB writes per storage engine (#1740)
+- *(indexer-common)* Index contract zswap entries instead of scan (#1741)
+- *(chain-indexer)* Stop reading every gc root (#1802)
+- *(chain-indexer)* Skip the Postgres connection test per query (#1798)
+- *(indexer-common)* Keep contract state history out of gc (#1799)
+- *(chain-indexer)* Keep latest system parameters in memory (#1797)
+- Pin contract state history in resumable batches (#1824)
+- *(chain-indexer)* Check contract state keys once per database (#1820)
+
+### ⚙️ Miscellaneous Tasks
+
+- *(qa)* Ignore picomatch advisory in bun audit
+- *(qa)* Port moth e2e backend to ledger 9 (#1769)
+- Run postgres on 17.12 for the 2026-11-12 security release (#1795)
+
 ## [4.4.101] - 2026-11-05
 
 ### 🚀 Features
@@ -30,6 +93,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Extract only unshielded contract balances
 - Decode SPO registrations robustly
 - Attribute only verified SPO identities
+
+## [4.4.0] - 2026-11-10
+
+### 🐛 Bug Fixes
+
+- *(docker)* Bump the trixie-slim runtime for the apt CVE (#1750)
+- *(docker)* Install the patched zlib1g in runtime images (#1763)
 
 ## [4.4.0-rc.6] - 2026-11-02
 
@@ -247,6 +317,56 @@ SQLite 9→11). See [docs/re-indexing.md](docs/re-indexing.md) before deploying.
 
 - Add `pallet_session` support for the 2.1.0 runtime upgrade (#1333).
 - Pin `cargo-audit` (#1387).
+
+## [4.4.0-rc.1] - 2026-07-22
+
+### 🚀 Features
+
+- Support ledger v9 and node v2.0 (#1232)
+- Rehash merkle tree before building collapsed updates (#1266)
+- Per-block dust merkle roots (#1267)
+  - Adds migration `block_dust_merkle_roots` (postgres `004`, sqlite `006`)
+- *(indexer-api)* Compress HTTP responses and subscription WebSockets (#1252)
+- *(indexer-api)* Block-hash dust generations sync (#1291)
+- *(indexer)* [**breaking**] Adopt storage-core gc-v1 with a ledger state retention window (#1308)
+  - Requires chain-indexer config `gc_bound` (shipped `200ms`) and `ledger_state_retention` (shipped `1000` blocks); a config file without them fails to load
+  - indexer-standalone defaults both to the same values
+  - Adds indexer-api config `dust_generations.max_snapshot_age` (default `500` blocks), which must stay below `ledger_state_retention`
+- *(bridge)* C2m-bridge events, claims, queries and subscriptions (#1102)
+  - Adds migration `bridge_events` (postgres `005`, sqlite `007`)
+- [**breaking**] Public contract events and CCC execution-inputs queries (#1158-#1162, #1275, #1304) (#1185)
+  - Adds migration `contract_events` (postgres `006`, sqlite `008`)
+  - Requires indexer-api config `infra.api.subscription.contract_events.batch_size` (shipped `20`); a config file without it fails to load
+
+### 🐛 Bug Fixes
+
+- Contract action unshieldedBalances always empty (#1246)
+
+### 📚 Documentation
+
+- Add architecture and testing guides and expand the release process docs (#1287)
+- *(api)* Update v4 API documentation to match main (#1294)
+- Add telemetry notes (logging, tracing, metrics) (#1325)
+
+### ⚡ Performance
+
+- *(indexer-common)* Add UNIQUE index on blocks.height for sqlite (#1187)
+  - Adds migration `blocks_height_idx` (sqlite `005`)
+- *(indexer-api)* Jitter and idle-backoff subscription polling, throttle keep-alive (#1233)
+  - Raises the default `keep_wallet_alive_interval` from `1m` to `10m`
+- *(indexer-api)* [**breaking**] Cache shielded/unshielded progress across subscribers (#1234)
+  - Requires indexer-api config `infra.api.subscription.progress_cache` (shipped `max_capacity` `10000`, `time_to_live` `5s`); a config file without it fails to load
+- *(indexer-api)* Drop OR-in-JOIN from unshielded transaction queries (#1133)
+  - Adds migration `unshielded_utxos_owner_composite_indexes` (postgres `007`, sqlite `009`)
+
+### ⚙️ Miscellaneous Tasks
+
+- Use stable rustfmt for formatting (#1258)
+- Add Claude skill for formatting indexer release notes (#1103)
+- *(test)* Use ledger v9 token types in the v9 balances test (#1299)
+- *(indexer-common)* Log NATS reconnects at info (#1297)
+- Build without a `~/.netrc` GitHub token (#1301)
+- Drop the CI check job, which clippy covers (#1322)
 
 ## [4.3.5] - 2026-07-25
 
