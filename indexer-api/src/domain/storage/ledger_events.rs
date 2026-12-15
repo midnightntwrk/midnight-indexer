@@ -13,7 +13,10 @@
 
 use crate::domain::{LedgerEvent, storage::NoopStorage};
 use futures::{Stream, stream};
-use indexer_common::domain::LedgerEventGrouping;
+use indexer_common::domain::{
+    LedgerEventGrouping,
+    id::{LedgerEvent as LedgerEventId, Transaction as TransactionId},
+};
 use std::num::NonZeroU32;
 
 #[trait_variant::make(Send)]
@@ -26,7 +29,7 @@ where
     async fn get_ledger_events(
         &self,
         grouping: LedgerEventGrouping,
-        id: u64,
+        id: LedgerEventId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<LedgerEvent, sqlx::Error>> + Send;
 
@@ -34,7 +37,7 @@ where
     async fn get_ledger_events_by_transaction_id(
         &self,
         grouping: LedgerEventGrouping,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<LedgerEvent>, sqlx::Error>;
 }
 
@@ -43,7 +46,7 @@ impl LedgerEventStorage for NoopStorage {
     async fn get_ledger_events(
         &self,
         grouping: LedgerEventGrouping,
-        id: u64,
+        id: LedgerEventId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<LedgerEvent, sqlx::Error>> + Send {
         stream::empty()
@@ -52,7 +55,7 @@ impl LedgerEventStorage for NoopStorage {
     async fn get_ledger_events_by_transaction_id(
         &self,
         grouping: LedgerEventGrouping,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<LedgerEvent>, sqlx::Error> {
         unimplemented!()
     }

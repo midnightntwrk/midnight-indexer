@@ -72,6 +72,8 @@ Components communicate via strongly-typed messages (`BlockIndexed`, `WalletIndex
 
 SQL migrations live in `indexer-common/migrations/{sqlite,sqlite-ledger-db}/`, for the indexer DB and the ledger DB. They are embedded at compile time via `sqlx::migrate!()` macros and validated against a live DB in integration tests. Schema uses `BLOB` columns with version tagging for serialized Midnight ledger types (SCALE-encoded).
 
+Editing an applied migration, even a comment, changes its checksum, and the indexer then refuses every existing database and requires a reindex from genesis (`docs/reindexing.md`). Add a new migration instead, unless a reindex is intended.
+
 ### GraphQL API
 
 `indexer-api` exposes three operation types via async-graphql + axum:

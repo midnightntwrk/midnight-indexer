@@ -13,7 +13,10 @@
 
 use crate::{
     domain::{LedgerEvent, storage::Storage},
-    infra::api::{ApiResult, ContextExt, ResultExt, v4::ledger_events::DustLedgerEvent},
+    infra::api::{
+        ApiResult, ContextExt, ResultExt,
+        v4::{ledger_events::DustLedgerEvent, legacy_id::LegacyId},
+    },
 };
 use async_graphql::{Context, Subscription};
 use async_stream::try_stream;
@@ -47,9 +50,10 @@ where
     async fn dust_ledger_events<'a>(
         &self,
         cx: &'a Context<'a>,
-        id: Option<u64>,
+        id: Option<LegacyId>,
     ) -> impl Stream<Item = ApiResult<DustLedgerEvent>> {
-        let mut id = id.unwrap_or(1);
+        // From the given event on, or from the start; an identifier from here on.
+        let mut id = id.and_then(Option::from).unwrap_or_default();
         let storage = cx.get_storage::<S>();
         let subscriber = cx.get_subscriber::<B>();
         let batch_size = cx.get_subscription_config().dust_ledger_events.batch_size;
@@ -63,7 +67,7 @@ where
                 .try_acquire(per_connection_counter, None)
                 .map_err_into_client_error(|| "subscription limit exceeded")?;
 
-            debug!(id; "streaming existing events");
+            debug!(id:% = LegacyId::from(id); "streaming existing events");
 
             let ledger_events = storage
                 .get_ledger_events(LedgerEventGrouping::Dust, id, batch_size)
@@ -71,16 +75,24 @@ where
             let mut ledger_events = pin!(ledger_events);
             while let Some(ledger_event) = get_next_ledger_event(&mut ledger_events)
                 .await
-                .map_err_into_server_error(|| format!("get next ledger event at id {id}"))?
+                .map_err_into_server_error(|| {
+                    format!(
+                        "get next ledger event at id {}",
+                        LegacyId::from(id)
+                    )
+                })?
             {
                 let ledger_event_id = ledger_event.id;
-                id = ledger_event_id + 1;
+                id = ledger_event_id.after();
                 yield ledger_event.try_into().map_err_into_server_error(|| {
-                    format!("unexpected dust ledger event with ID {ledger_event_id}")
+                    format!(
+                        "unexpected dust ledger event with ID {}",
+                        LegacyId::from(ledger_event_id)
+                    )
                 })?;
             }
 
-            debug!(id; "streaming live events");
+            debug!(id:% = LegacyId::from(id); "streaming live events");
             let mut block_indexed_stream = pin!(block_indexed_stream);
             while block_indexed_stream
                 .try_next()
@@ -88,7 +100,7 @@ where
                 .map_err_into_server_error(|| "get next BlockIndexed event")?
                 .is_some()
             {
-                debug!(id; "streaming next events");
+                debug!(id:% = LegacyId::from(id); "streaming next events");
 
                 let ledger_events = storage
                     .get_ledger_events(LedgerEventGrouping::Dust, id, batch_size)
@@ -96,12 +108,20 @@ where
                 let mut ledger_events = pin!(ledger_events);
                 while let Some(ledger_event) = get_next_ledger_event(&mut ledger_events)
                     .await
-                    .map_err_into_server_error(|| format!("get next ledger event at id {id}"))?
+                    .map_err_into_server_error(|| {
+                        format!(
+                            "get next ledger event at id {}",
+                            LegacyId::from(id)
+                        )
+                    })?
                 {
                     let ledger_event_id = ledger_event.id;
-                    id = ledger_event_id + 1;
+                    id = ledger_event_id.after();
                     yield ledger_event.try_into().map_err_into_server_error(|| {
-                        format!("unexpected dust ledger event with ID {ledger_event_id}")
+                        format!(
+                            "unexpected dust ledger event with ID {}",
+                            LegacyId::from(ledger_event_id)
+                        )
                     })?;
                 }
             }

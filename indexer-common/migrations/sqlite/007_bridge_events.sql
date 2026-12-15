@@ -1,15 +1,16 @@
 -- Cardano-to-Midnight bridge events (PM-15404).
 --
--- See the matching postgres/005_bridge_events.sql for full context. SQLite
--- has no ENUM type, so `variant` is a TEXT column with a CHECK constraint;
--- partial indexes use `WHERE` clauses.
+-- SQLite has no ENUM type, so `variant` is a TEXT column with a CHECK
+-- constraint; partial indexes use `WHERE` clauses.
 
 --------------------------------------------------------------------------------
 -- protocol_bridge_events
 --------------------------------------------------------------------------------
 CREATE TABLE protocol_bridge_events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id INTEGER PRIMARY KEY,
   block_id INTEGER NOT NULL REFERENCES blocks (id),
+  -- The Substrate event index within the block.
+  event_index INTEGER NOT NULL,
   transaction_id INTEGER REFERENCES transactions (id),
   variant TEXT NOT NULL CHECK (variant IN (
     'UserTransfer',
@@ -22,10 +23,10 @@ CREATE TABLE protocol_bridge_events (
   amount BLOB NOT NULL,
   recipient BLOB,
   midnight_tx_hash BLOB NOT NULL,
-  count INTEGER
+  count INTEGER,
+  UNIQUE (block_id, event_index)
 );
 
-CREATE INDEX protocol_bridge_events_block_id_idx          ON protocol_bridge_events (block_id);
 CREATE INDEX protocol_bridge_events_transaction_id_idx    ON protocol_bridge_events (transaction_id);
 CREATE INDEX protocol_bridge_events_mc_tx_hash_idx        ON protocol_bridge_events (mc_tx_hash) WHERE mc_tx_hash IS NOT NULL;
 CREATE INDEX protocol_bridge_events_midnight_tx_hash_idx  ON protocol_bridge_events (midnight_tx_hash);

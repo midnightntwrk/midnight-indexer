@@ -15,10 +15,12 @@
 
 use crate::{
     domain::bridge as domain_bridge,
-    infra::api::v4::{HexEncodable, HexEncoded, directives::beta},
+    infra::api::v4::{HexEncodable, HexEncoded, directives::beta, legacy_id::Legacy},
 };
 use async_graphql::{Enum, Interface, SimpleObject};
-use indexer_common::domain::bridge::BridgeEventVariant as DomainBridgeEventVariant;
+use indexer_common::domain::{
+    bridge::BridgeEventVariant as DomainBridgeEventVariant, id::BlockEvent as BridgeEventId,
+};
 
 /// GraphQL discriminator for bridge events.
 #[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
@@ -76,7 +78,7 @@ impl From<BridgeTreasuryReason> for domain_bridge::TreasuryReason {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(directive = beta::apply())]
 pub struct BridgeUserTransfer {
-    pub id: u64,
+    pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
     pub midnight_tx_hash: HexEncoded,
     pub cardano_tx_hash: HexEncoded,
@@ -89,7 +91,7 @@ pub struct BridgeUserTransfer {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(directive = beta::apply())]
 pub struct BridgeReserveTransfer {
-    pub id: u64,
+    pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
     pub midnight_tx_hash: HexEncoded,
     pub cardano_tx_hash: HexEncoded,
@@ -100,7 +102,7 @@ pub struct BridgeReserveTransfer {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(directive = beta::apply())]
 pub struct BridgeInvalidTransfer {
-    pub id: u64,
+    pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
     pub midnight_tx_hash: HexEncoded,
     pub cardano_tx_hash: HexEncoded,
@@ -111,7 +113,7 @@ pub struct BridgeInvalidTransfer {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(directive = beta::apply())]
 pub struct BridgeUnapprovedTransfer {
-    pub id: u64,
+    pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
     pub midnight_tx_hash: HexEncoded,
     pub cardano_tx_hash: HexEncoded,
@@ -124,7 +126,7 @@ pub struct BridgeUnapprovedTransfer {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(directive = beta::apply())]
 pub struct BridgeSubminimalFlushTransfer {
-    pub id: u64,
+    pub id: Legacy<BridgeEventId>,
     pub block_height: u64,
     pub midnight_tx_hash: HexEncoded,
     pub amount: HexEncoded,
@@ -136,7 +138,7 @@ pub struct BridgeSubminimalFlushTransfer {
 #[derive(Debug, Clone, Interface)]
 #[allow(clippy::duplicated_attributes)]
 #[graphql(
-    field(name = "id", ty = "&u64"),
+    field(name = "id", ty = "&Legacy<BridgeEventId>"),
     field(name = "block_height", ty = "&u64"),
     field(name = "midnight_tx_hash", ty = "&HexEncoded")
 )]
@@ -150,7 +152,7 @@ pub enum BridgeEvent {
 
 impl From<domain_bridge::BridgeEvent> for BridgeEvent {
     fn from(e: domain_bridge::BridgeEvent) -> Self {
-        let id = e.id;
+        let id = Legacy(e.id);
         let block_height = e.block_height;
         let midnight_tx_hash = e.midnight_tx_hash.hex_encode();
         let amount_bytes = e.amount.to_be_bytes();

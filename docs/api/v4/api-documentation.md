@@ -37,7 +37,7 @@ The GraphQL schema is defined in [`indexer-api/graphql/schema-v4.graphql`](../..
     - `contractActions(address, offset)`: Stream contract actions.
     - `shieldedTransactions(sessionId, index)`: Stream shielded transaction updates, including relevant transactions and progress updates.
     - `unshieldedTransactions(address, transactionId)`: Stream unshielded transaction events for a specific address.
-    - `dustGenerations(dustAddress, startIndex, endIndex)` *(@beta)*: Stream a dust address's generation entries interleaved with collapsed Merkle tree updates.
+    - `dustGenerations(dustAddress, blockHash, dtimeCutoffHeight)` *(@beta)*: Stream a dust address's generation entries at a block, interleaved with collapsed Merkle tree updates.
     - `dustLedgerEvents(id)`: Stream DUST ledger events.
     - `zswapLedgerEvents(id)`: Stream Zswap ledger events.
     - `dustNullifierTransactions(nullifierLeBytesPrefixes, fromBlock, toBlock)`: Stream transactions matching DUST nullifier prefixes.
@@ -659,7 +659,7 @@ Mutations allow the client to connect a wallet (establishing a session) and disc
 
 ### connect(viewingKey: ViewingKey!, options: ConnectOptions): HexEncoded!
 
-Establishes a session for a given wallet viewing key in **either** bech32m or hex format. Returns the session ID. The optional `options` argument (`ConnectOptions`) accepts `startIndex: Int`, the transaction index (inclusive) from which to start searching for relevant transactions.
+Establishes a session for a given wallet viewing key in **either** bech32m or hex format. Returns the session ID. The optional `options` argument (`ConnectOptions`) accepts `startIndex: Int`, the zswap index (inclusive) from which to start searching for relevant transactions: the search starts at the transaction holding that commitment, or at the next transaction indexed if that commitment is not indexed yet.
 
 **Viewing Key Format Support**
 - **Bech32m** (preferred): A base-32 encoded format with a human-readable prefix, e.g., `mn_shield-esk_dev1...`
@@ -755,7 +755,7 @@ Subscribes to shielded transaction updates. This includes relevant transactions 
   "id": "3",
   "type": "start",
   "payload": {
-    "query": "subscription { shieldedTransactions(sessionId: \"1CYq6ZsLmn\", index: 100) { __typename ... on ViewingUpdate { index update { __typename ... on MerkleTreeCollapsedUpdate { start end update protocolVersion } ... on RelevantTransaction { start end transaction { id hash } } } } ... on ShieldedTransactionsProgress { highestIndex highestRelevantIndex highestRelevantWalletIndex } } }"
+    "query": "subscription { shieldedTransactions(sessionId: \"1CYq6ZsLmn\", index: 100) { __typename ... on RelevantTransaction { transaction { id hash } zswapCollapsedUpdate { startIndex endIndex update protocolVersion } } ... on ShieldedTransactionsProgress { highestZswapEndIndex highestCheckedZswapEndIndex highestRelevantZswapEndIndex protocolVersion } } }"
   }
 }
 ```
@@ -763,22 +763,18 @@ Subscribes to shielded transaction updates. This includes relevant transactions 
 **Event Types:**
 
 **ShieldedTransactionsEvent** (union type):
-- `ViewingUpdate`: Contains relevant transactions and/or zswap Merkle tree collapsed updates
-  - `index`: Next start index into the zswap state (Int!)
-  - `update`: Array of ZswapChainStateUpdate items ([ZswapChainStateUpdate!]!)
-    - `MerkleTreeCollapsedUpdate`: Zswap Merkle tree collapsed update
-      - `start`: Start index (Int!)
-      - `end`: End index (Int!)
-      - `update`: Hex-encoded Merkle tree collapsed update (HexEncoded)
-      - `protocolVersion`: Protocol version (Int!)
-    - `RelevantTransaction`: Transaction relevant to the wallet
-      - `start`: Start index (Int!)
-      - `end`: End index (Int!)
-      - `transaction`: The relevant transaction (Transaction!)
+- `RelevantTransaction`: A transaction relevant to the wallet
+  - `transaction`: The relevant transaction (RegularTransaction!)
+  - `zswapCollapsedUpdate`: Zswap Merkle tree collapsed update for the gap between the subscription's current zswap index and the transaction's zswap start index, if there is one (MerkleTreeCollapsedUpdate)
+    - `startIndex`: Start index (Int!)
+    - `endIndex`: End index (Int!)
+    - `update`: Hex-encoded Merkle tree collapsed update (HexEncoded!)
+    - `protocolVersion`: Protocol version (Int!)
 - `ShieldedTransactionsProgress`: Synchronization progress information
-  - `highestIndex`: The highest end index of all currently known transactions (Int!)
-  - `highestRelevantIndex`: The highest end index of all currently known relevant transactions (Int!)
-  - `highestRelevantWalletIndex`: The highest end index for this particular wallet (Int!)
+  - `highestZswapEndIndex`: The highest zswap end index of all currently known transactions (Int!)
+  - `highestCheckedZswapEndIndex`: The zswap end index of the last transaction before where this wallet's scan continues; equal to `highestZswapEndIndex` once the scan has caught up, though after a reconnect with an earlier start, transactions before the previous start may still be checked (Int!)
+  - `highestRelevantZswapEndIndex`: The highest zswap end index of the transactions relevant for this wallet (Int!)
+  - `protocolVersion`: The protocol version at the tip of the chain (Int!)
 
 ### Unshielded Transactions Subscription
 
@@ -855,13 +851,13 @@ Subscribe to Zswap ledger events. The `id` parameter allows resuming from a spec
 
 ### DUST Generations Subscription
 
-`dustGenerations(dustAddress: DustAddress!, startIndex: Int!, endIndex: Int!): DustGenerationsEvent!` *(@beta)*
+`dustGenerations(dustAddress: DustAddress!, blockHash: HexEncoded!, dtimeCutoffHeight: Int!): DustGenerationsEvent!` *(@beta)*
 
-Subscribe to a dust address's generation entries in the generation-tree index range `[startIndex, endIndex]` (inclusive; `endIndex` maps to `dustGenerationEndIndex`, which is exclusive, so pass `dustGenerationEndIndex - 1`). Owned entries are interleaved with collapsed Merkle tree updates that fill the non-owned gaps, plus owned-entry decay-time (dtime) updates.
+Subscribe to a dust address's generations as a consistent snapshot at the block `blockHash`, served at that block's state regardless of the tip. The decay-time (dtime) updates for the address's own generations in the block range `(dtimeCutoffHeight, height of blockHash]` come first (pass `0` to replay all), then the owned entries, interleaved with collapsed Merkle tree updates that fill the non-owned gaps. The subscription completes once everything is emitted; subscribe again at a newer `blockHash` to advance.
 
 `DustGenerationsEvent` is a union of:
 - `DustGenerationsItem`: an owned generation entry (`commitmentMtIndex`, `generationMtIndex`, `owner`, `value`, `initialValue`, `backingNight`, `ctime`, `transactionId`, `transactionHash`) with an optional `collapsedMerkleTree` filling the gap before it.
-- `DustGenerationsProgress`: `highestIndex` and an optional final `collapsedMerkleTree` (the trailing gap).
+- `DustGenerationsProgress`: `highestIndex`, an optional final `collapsedMerkleTree` (the trailing gap), and `protocolVersion`, the protocol version at the snapshot's block.
 - `DustGenerationDtimeUpdateItem`: a decay-time update for an owned generation (`generationMtIndex`, `owner`, `nightUtxoHash`, `newDtime`, `transactionId`, `transactionHash`, `treeInsertionPath`).
 
 **Example:**
@@ -871,7 +867,7 @@ Subscribe to a dust address's generation entries in the generation-tree index ra
   "id": "7",
   "type": "start",
   "payload": {
-    "query": "subscription { dustGenerations(dustAddress: \"mn_dust...\", startIndex: 0, endIndex: 100) { __typename ... on DustGenerationsItem { generationMtIndex collapsedMerkleTree { startIndex endIndex update } } ... on DustGenerationsProgress { highestIndex collapsedMerkleTree { startIndex endIndex update } } ... on DustGenerationDtimeUpdateItem { generationMtIndex newDtime treeInsertionPath } } }"
+    "query": "subscription { dustGenerations(dustAddress: \"mn_dust...\", blockHash: \"<hex block hash>\", dtimeCutoffHeight: 0) { __typename ... on DustGenerationsItem { generationMtIndex collapsedMerkleTree { startIndex endIndex update } } ... on DustGenerationsProgress { highestIndex collapsedMerkleTree { startIndex endIndex update } } ... on DustGenerationDtimeUpdateItem { generationMtIndex newDtime treeInsertionPath } } }"
   }
 }
 ```

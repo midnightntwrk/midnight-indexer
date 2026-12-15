@@ -19,7 +19,7 @@ use async_stream::try_stream;
 use fastrace::trace;
 use futures::Stream;
 use indexer_common::{
-    domain::{BlockHash, ProtocolVersion},
+    domain::{BlockHash, ProtocolVersion, id::Transaction as TransactionId},
     stream::flatten_chunks,
 };
 use indoc::indoc;
@@ -128,8 +128,8 @@ impl BlockStorage for Storage {
     #[trace(properties = { "ids": "{ids:?}" })]
     async fn get_block_references_by_transaction_ids(
         &self,
-        ids: &[u64],
-    ) -> Result<Vec<(u64, BlockReference)>, sqlx::Error> {
+        ids: &[TransactionId],
+    ) -> Result<Vec<(TransactionId, BlockReference)>, sqlx::Error> {
         if ids.is_empty() {
             return Ok(vec![]);
         }
@@ -205,7 +205,7 @@ impl Storage {
 
     async fn get_block_references_by_transaction_ids(
         &self,
-        ids: &[u64],
+        ids: &[TransactionId],
     ) -> Result<Vec<TransactionBlockReference>, sqlx::Error> {
         use sqlx::{QueryBuilder, Sqlite};
 
@@ -223,7 +223,7 @@ impl Storage {
         let mut query = QueryBuilder::<Sqlite>::new(query);
         let mut ids_separated = query.separated(", ");
         for id in ids {
-            ids_separated.push_bind(*id as i64);
+            ids_separated.push_bind(*id);
         }
         query.push(")");
 
@@ -270,8 +270,7 @@ impl Storage {
 // from one column, so a `(i64, BlockReference)` tuple cannot hold the reference's columns.
 #[derive(FromRow)]
 struct TransactionBlockReference {
-    #[sqlx(try_from = "i64")]
-    transaction_id: u64,
+    transaction_id: TransactionId,
     #[sqlx(flatten)]
     block: BlockReference,
 }

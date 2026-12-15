@@ -16,7 +16,7 @@ use crate::domain::{
     extrinsic::{Applied, EventIndex, Phase},
 };
 use indexer_common::domain::{
-    BlockAuthor, BlockHash, ByteVec, ProtocolVersion, SerializedTransaction,
+    BlockAuthor, BlockHash, BlockNumber, ByteVec, ProtocolVersion, SerializedTransaction,
     SerializedTransactionIdentifier, TransactionHash, bridge::BridgeEvent,
 };
 use std::fmt::Debug;
@@ -25,7 +25,7 @@ use std::fmt::Debug;
 #[cfg_attr(test, derive(Clone))]
 pub struct Block {
     pub hash: BlockHash,
-    pub height: u64,
+    pub height: BlockNumber,
     pub protocol_version: ProtocolVersion,
     pub parent_hash: BlockHash,
     pub author: Option<BlockAuthor>,
@@ -37,6 +37,8 @@ pub struct Block {
     pub transactions: Vec<(Phase, Transaction, Result<Applied, String>)>,
     /// DUST registration events in execution order, each with its phase and event index.
     pub dust_registration_events: Vec<(Phase, EventIndex, DustRegistrationEvent)>,
+    /// The number of events in `System.Events`.
+    pub event_count: u32,
     /// c2m-bridge events in execution order, each with its phase and event index.
     pub bridge_events: Vec<(Phase, EventIndex, BridgeEvent)>,
     /// D-parameter in this block's state.
@@ -56,7 +58,8 @@ impl From<Block>
 {
     fn from(block: Block) -> Self {
         let transactions = block.transactions;
-        // Phase and event index are not persisted; the order is kept.
+        // Phase is not persisted, and neither is the event index of a DUST registration; their
+        // order is kept.
         let dust_registration_events = block
             .dust_registration_events
             .into_iter()
@@ -65,7 +68,7 @@ impl From<Block>
         let bridge_events = block
             .bridge_events
             .into_iter()
-            .map(|(_, _, event)| event)
+            .map(|(_, index, event)| (index, event))
             .collect();
 
         let block = domain::Block {
@@ -75,11 +78,12 @@ impl From<Block>
             parent_hash: block.parent_hash,
             author: block.author,
             timestamp: block.timestamp,
+            event_count: block.event_count,
             zswap_merkle_tree_root: Default::default(),
             dust_registration_events,
             bridge_events,
             ledger_parameters: Default::default(),
-            zswap_end_index: 0,
+            zswap_end_index: Default::default(),
             dust_commitment_end_index: 0,
             dust_generation_end_index: 0,
             dust_commitment_merkle_tree_root: Default::default(),
@@ -118,5 +122,51 @@ impl From<&Block> for BlockRef {
             hash: block.hash,
             height: block.height,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use indexer_common::domain::ByteArray;
+
+    fn reserve_transfer(seed: u8) -> BridgeEvent {
+        BridgeEvent::ReserveTransfer {
+            mc_tx_hash: ByteArray([seed; 32]),
+            amount: 1,
+            midnight_tx_hash: ByteArray([seed; 32]),
+        }
+    }
+
+    /// Bridge events keep their Substrate event index, and the block its event count.
+    #[test]
+    fn bridge_event_index_and_event_count_reach_the_domain_block() {
+        let block = Block {
+            hash: ByteArray([1; 32]),
+            height: 7,
+            protocol_version: ProtocolVersion::V2_0(2_000_000),
+            parent_hash: ByteArray([0; 32]),
+            author: None,
+            timestamp: 0,
+            state_key: Default::default(),
+            transactions: vec![],
+            dust_registration_events: vec![],
+            event_count: 9,
+            bridge_events: vec![
+                (Phase::ApplyExtrinsic(1), 3, reserve_transfer(1)),
+                (Phase::ApplyExtrinsic(2), 7, reserve_transfer(2)),
+            ],
+            d_parameter: None,
+            terms_and_conditions: None,
+            genesis_ledger_state: None,
+        };
+
+        let (block, _) = <(domain::Block, Vec<_>)>::from(block);
+
+        assert_eq!(block.event_count, 9);
+        assert_eq!(
+            block.bridge_events,
+            vec![(3, reserve_transfer(1)), (7, reserve_transfer(2))]
+        );
     }
 }

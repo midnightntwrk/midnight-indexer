@@ -221,6 +221,7 @@ impl TryFrom<sourcing::Block> for node::Block {
                     parent_hash: ByteArray(decoder.header.parent_hash.0),
                     author: None,
                     timestamp: details.timestamp.unwrap_or(0),
+                    event_count: details.event_count,
                     state_key: decoder.state_key(&state_key)?,
                     transactions: decoder.transactions(details.transactions)?,
                     dust_registration_events,
@@ -253,11 +254,12 @@ impl TryFrom<sourcing::Block> for node::Block {
 
                 Ok(node::Block {
                     hash,
-                    height: height.into(),
+                    height,
                     protocol_version: decoder.protocol_version,
                     parent_hash: parent,
                     author: decoder.author(&authority_set)?,
                     timestamp: details.timestamp.unwrap_or(0),
+                    event_count: details.event_count,
                     state_key: decoder.state_key(&state_key)?,
                     transactions: decoder.transactions(details.transactions)?,
                     dust_registration_events: details.dust_registration_events,
@@ -362,7 +364,7 @@ impl Decoder {
     ) -> Result<runtimes::BlockDetails, Error> {
         let block = BlockRef {
             hash: self.hash,
-            height: self.height.into(),
+            height: self.height,
         };
         self.wrap(block_on(runtimes::decode_block_details(
             self.protocol_version,

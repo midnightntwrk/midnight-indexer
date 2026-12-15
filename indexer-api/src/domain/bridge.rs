@@ -20,6 +20,7 @@
 use indexer_common::domain::{
     UnshieldedAddress,
     bridge::{BridgeRecipient, McTxHash, MidnightTxHash},
+    id::{BlockEvent as BridgeEventId, Transaction as TransactionId},
 };
 
 /// Event variant discriminator. Re-exported here for convenience in storage queries.
@@ -28,9 +29,9 @@ pub use indexer_common::domain::bridge::BridgeEventVariant;
 /// A persisted c2m-bridge event row, enriched with block context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeEvent {
-    pub id: u64,
+    pub id: BridgeEventId,
     pub block_height: u64,
-    pub transaction_id: Option<u64>,
+    pub transaction_id: Option<TransactionId>,
     pub variant: BridgeEventVariant,
     pub mc_tx_hash: Option<McTxHash>,
     pub amount: u64,

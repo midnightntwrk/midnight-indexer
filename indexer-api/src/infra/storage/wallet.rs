@@ -16,7 +16,7 @@ use chacha20poly1305::aead::{OsRng, rand_core::RngCore};
 use fastrace::trace;
 use futures::TryFutureExt;
 use indexer_common::{
-    domain::{SessionId, ViewingKey},
+    domain::{SessionId, ViewingKey, ZswapIndex},
     infra::pool::sqlite::is_busy_error,
 };
 use indoc::indoc;
@@ -29,7 +29,7 @@ impl domain::storage::wallet::WalletStorage for WalletStorage {
     async fn connect_wallet(
         &self,
         viewing_key: &ViewingKey,
-        start_index: Option<u64>,
+        start_index: Option<ZswapIndex>,
     ) -> Result<SessionId, sqlx::Error> {
         let id = Uuid::now_v7();
         let viewing_key_hash = viewing_key.hash();
@@ -37,31 +37,51 @@ impl domain::storage::wallet::WalletStorage for WalletStorage {
         let viewing_key = viewing_key
             .encrypt(id, &self.cipher)
             .map_err(|error| sqlx::Error::Encode(error.into()))?;
-        let start_index: i64 = start_index
-            .unwrap_or(0)
-            .try_into()
-            .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
 
+        // The wanted start is the transaction holding the commitment at the zswap start index, the
+        // first one ending after it, as the end index is exclusive; if that commitment is not
+        // indexed yet, the next transaction indexed. A transaction without commitments in between
+        // has no outputs, so it cannot be relevant.
         let query = indoc! {"
             INSERT INTO wallets (
                 id,
                 viewing_key_hash,
                 viewing_key,
-                wanted_start_index,
+                wanted_start_transaction_id,
                 first_indexed_transaction_id,
                 last_indexed_transaction_id,
                 last_active,
                 session_id
             )
-            VALUES ($1, $2, $3, $4, $4, $4, $5, $6)
+            VALUES (
+                $1,
+                $2,
+                $3,
+                CASE WHEN $4 IS NOT NULL THEN coalesce(
+                    (
+                        SELECT id
+                        FROM regular_transactions
+                        WHERE zswap_end_index > $4
+                        ORDER BY zswap_end_index, id
+                        LIMIT 1
+                    ),
+                    (SELECT coalesce(max(id) + 1, 0) FROM transactions)
+                ) END,
+                NULL,
+                NULL,
+                $5,
+                $6
+            )
             ON CONFLICT (viewing_key_hash)
             DO UPDATE SET
                 last_active = $5,
                 session_id = $6,
-                wanted_start_index = CASE
-                    WHEN wallets.wanted_start_index <= $4 THEN wallets.wanted_start_index
-                    ELSE $4
-                END
+                -- The lower start; SQLite's two-argument min is NULL, the first transaction, if
+                -- either is.
+                wanted_start_transaction_id = min(
+                    wallets.wanted_start_transaction_id,
+                    excluded.wanted_start_transaction_id
+                )
         "};
 
         sqlx::query(query)
@@ -148,4 +168,211 @@ impl domain::storage::wallet::WalletStorage for WalletStorage {
 
 fn generate_session_id() -> SessionId {
     SessionId::init_with_mut(|session_id| OsRng.fill_bytes(session_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        domain::storage::{transaction::TransactionStorage, wallet::WalletStorage as _},
+        infra::storage::{Storage, WalletStorage},
+    };
+    use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit};
+    use indexer_common::{
+        domain::{ViewingKey, ZswapIndex},
+        infra::{
+            migrations,
+            pool::sqlite::{self, SqlitePool},
+        },
+    };
+    use indoc::indoc;
+    use sqlx::types::Uuid;
+    use tempfile::TempDir;
+
+    /// Storages over a migrated database of one block with four transactions:
+    ///
+    /// | id | variant | zswap commitments |
+    /// |----|---------|-------------------|
+    /// | 0  | Regular | 0 and 1           |
+    /// | 1  | System  |                   |
+    /// | 2  | Regular | none, at 2        |
+    /// | 3  | Regular | 2 to 4            |
+    async fn storages() -> (WalletStorage, Storage, SqlitePool, TempDir) {
+        let (wallet_storage, storage, pool, dir) = empty_storages().await;
+
+        sqlx::raw_sql(indoc! {"
+            INSERT INTO blocks (
+                id, hash, height, protocol_version, parent_hash, timestamp,
+                zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+                transaction_total, contract_action_total, block_event_total, ledger_event_total
+            )
+            VALUES (1, X'01', 1, 2001000, X'00', 0, X'00', X'00', X'00', 4, 0, 0, 0);
+            INSERT INTO transactions (
+                id, block_id, transaction_index, variant, hash, protocol_version, raw
+            )
+            VALUES
+                (0, 1, 0, 'Regular', X'10', 2001000, X'00'),
+                (1, 1, 1, 'System', X'11', 2001000, X'00'),
+                (2, 1, 2, 'Regular', X'12', 2001000, X'00'),
+                (3, 1, 3, 'Regular', X'13', 2001000, X'00');
+            INSERT INTO regular_transactions (
+                id, transaction_result, zswap_merkle_tree_root,
+                zswap_start_index, zswap_end_index,
+                dust_commitment_start_index, dust_commitment_end_index,
+                dust_generation_start_index, dust_generation_end_index
+            )
+            VALUES
+                (0, '\"Success\"', X'00', 0, 2, 0, 0, 0, 0),
+                (2, '\"Success\"', X'00', 2, 2, 0, 0, 0, 0),
+                (3, '\"Success\"', X'00', 2, 5, 0, 0, 0, 0);
+        "})
+        .execute(&*pool)
+        .await
+        .expect("seed block and transactions");
+
+        (wallet_storage, storage, pool, dir)
+    }
+
+    /// Storages over a migrated database without blocks.
+    async fn empty_storages() -> (WalletStorage, Storage, SqlitePool, TempDir) {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let url = dir.path().join("indexer.sqlite").display().to_string();
+        let pool = SqlitePool::new(sqlite::Config::with_url(url))
+            .await
+            .expect("create pool");
+        migrations::sqlite::run(&pool)
+            .await
+            .expect("run migrations");
+
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&[0u8; 32]));
+        let wallet_storage = WalletStorage::new(cipher, pool.clone(), pool.clone());
+        (wallet_storage, Storage::new(pool.clone()), pool, dir)
+    }
+
+    /// Connect the wallet with the given viewing key and return its identifier.
+    async fn connect(storage: &WalletStorage, n: u8, start_index: Option<u64>) -> Uuid {
+        let session_id = storage
+            .connect_wallet(
+                &ViewingKey::from([n; 32]),
+                start_index.map(ZswapIndex::from),
+            )
+            .await
+            .expect("connect wallet");
+        storage
+            .resolve_session_id(&session_id)
+            .await
+            .expect("resolve session ID")
+            .expect("wallet is connected")
+    }
+
+    async fn wanted_start(pool: &SqlitePool, wallet_id: Uuid) -> Option<i64> {
+        sqlx::query_scalar("SELECT wanted_start_transaction_id FROM wallets WHERE id = $1")
+            .bind(wallet_id)
+            .fetch_one(&**pool)
+            .await
+            .expect("get wanted start")
+    }
+
+    /// A start index resolves to the transaction holding that commitment, or to the next
+    /// transaction if it is not indexed yet; without one, the wallet starts at the first.
+    #[tokio::test]
+    async fn connect_starts_at_the_transaction_holding_the_start_index() {
+        let (storage, _, pool, _dir) = storages().await;
+
+        let cases = [
+            (None, None),
+            (Some(0), Some(0)),
+            (Some(1), Some(0)),
+            // Transaction 0 ends at 2, exclusive, and transaction 2 holds no commitment.
+            (Some(2), Some(3)),
+            (Some(4), Some(3)),
+            // Not indexed yet: the next transaction.
+            (Some(5), Some(4)),
+        ];
+        for (n, (start_index, expected)) in cases.into_iter().enumerate() {
+            let wallet_id = connect(&storage, n as u8, start_index).await;
+            assert_eq!(
+                wanted_start(&pool, wallet_id).await,
+                expected,
+                "start index {start_index:?}"
+            );
+        }
+    }
+
+    /// On an empty chain, a start index resolves to the first transaction to come.
+    #[tokio::test]
+    async fn connect_on_an_empty_chain_starts_at_the_first_transaction() {
+        let (storage, _, pool, _dir) = empty_storages().await;
+
+        let wallet_id = connect(&storage, 0, Some(1)).await;
+        assert_eq!(wanted_start(&pool, wallet_id).await, Some(0));
+    }
+
+    /// Reconnecting only ever moves the start earlier, and no start index is the earliest.
+    #[tokio::test]
+    async fn reconnect_only_moves_the_start_earlier() {
+        let (storage, _, pool, _dir) = storages().await;
+
+        let steps = [
+            (Some(4), Some(3)),
+            (Some(5), Some(3)),
+            (Some(0), Some(0)),
+            (None, None),
+            (Some(1), None),
+        ];
+        for (start_index, expected) in steps {
+            let wallet_id = connect(&storage, 1, start_index).await;
+            assert_eq!(
+                wanted_start(&pool, wallet_id).await,
+                expected,
+                "start index {start_index:?}"
+            );
+        }
+    }
+
+    /// A wallet's progress reads its own scan, not another wallet's: nothing before it has
+    /// started, then the last transaction scanned; a wallet starting past the tip is caught up, and
+    /// a disconnected one reports none.
+    #[tokio::test]
+    async fn progress_reads_the_wallets_own_scan() {
+        let (wallet_storage, storage, pool, _dir) = storages().await;
+        let fresh = connect(&wallet_storage, 1, None).await;
+        let scanned = connect(&wallet_storage, 2, Some(0)).await;
+        let past_tip = connect(&wallet_storage, 3, Some(5)).await;
+
+        // Wanting transaction 0 and having scanned only it: nothing precedes it, so reading one
+        // transaction short, or from the wanted start rather than after the scan, fails.
+        sqlx::query(indoc! {"
+            UPDATE wallets
+            SET first_indexed_transaction_id = 0, last_indexed_transaction_id = 0
+            WHERE id = $1
+        "})
+        .bind(scanned)
+        .execute(&*pool)
+        .await
+        .expect("scan wallet");
+        sqlx::query("INSERT INTO relevant_transactions (wallet_id, transaction_id) VALUES ($1, 0)")
+            .bind(scanned)
+            .execute(&*pool)
+            .await
+            .expect("save relevant transaction");
+
+        let progress = async |wallet_id| {
+            let (highest, checked, relevant) = storage
+                .get_highest_zswap_end_indices(wallet_id)
+                .await
+                .expect("get highest zswap end indices");
+            [highest, checked, relevant].map(|index| index.map(u64::from))
+        };
+        assert_eq!(progress(fresh).await, [Some(5), None, None]);
+        assert_eq!(progress(scanned).await, [Some(5), Some(2), Some(2)]);
+        assert_eq!(progress(past_tip).await, [Some(5), Some(5), None]);
+
+        // A disconnected wallet reports no progress of its own, checked or relevant.
+        sqlx::query("UPDATE wallets SET session_id = NULL WHERE id = $1")
+            .bind(scanned)
+            .execute(&*pool)
+            .await
+            .expect("disconnect wallet");
+        assert_eq!(progress(scanned).await, [Some(5), None, None]);
+    }
 }

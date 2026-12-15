@@ -20,6 +20,7 @@ use crate::{
 };
 use async_graphql::{Context, InputObject, Object, scalar};
 use fastrace::trace;
+use indexer_common::domain::ZswapIndex;
 use log::debug;
 use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
@@ -52,8 +53,8 @@ impl<S: WalletStorage> Mutation<S> {
             .and_then(|o| o.start_index)
             .map(|i| {
                 u64::try_from(i)
-                    .ok()
-                    .some_or_client_error(|| "startIndex must not be negative")
+                    .map(ZswapIndex::from)
+                    .map_err_into_client_error(|| "startIndex must not be negative")
             })
             .transpose()?;
 
@@ -108,7 +109,9 @@ impl<S: WalletStorage> Mutation<S> {
 /// Options for the connect mutation.
 #[derive(Debug, Clone, InputObject)]
 pub struct ConnectOptions {
-    /// Transaction index to start searching for relevant transactions (inclusive).
+    /// Zswap index to start searching for relevant transactions from (inclusive): the search
+    /// starts at the transaction holding that commitment, or at the next transaction indexed if
+    /// that commitment is not indexed yet.
     start_index: Option<i64>,
 }
 

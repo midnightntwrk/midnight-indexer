@@ -16,7 +16,9 @@ use crate::{
     infra::storage::Storage,
 };
 use fastrace::trace;
-use indexer_common::domain::{ProtocolVersion, UnshieldedAddress};
+use indexer_common::domain::{
+    ProtocolVersion, UnshieldedAddress, id::Transaction as TransactionId,
+};
 use indoc::indoc;
 use sqlx::FromRow;
 
@@ -119,7 +121,7 @@ impl UnshieldedUtxoStorage for Storage {
     #[trace(properties = { "transaction_id": "{transaction_id}" })]
     async fn get_unshielded_utxos_created_by_transaction(
         &self,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, sqlx::Error> {
         let query = indoc! {"
             SELECT
@@ -143,7 +145,7 @@ impl UnshieldedUtxoStorage for Storage {
         "};
 
         let rows = sqlx::query_as(query)
-            .bind(transaction_id as i64)
+            .bind(transaction_id)
             .fetch_all(&*self.pool)
             .await?;
 
@@ -153,7 +155,7 @@ impl UnshieldedUtxoStorage for Storage {
     #[trace(properties = { "transaction_id": "{transaction_id}" })]
     async fn get_unshielded_utxos_spent_by_transaction(
         &self,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, sqlx::Error> {
         let query = indoc! {"
             SELECT
@@ -177,7 +179,7 @@ impl UnshieldedUtxoStorage for Storage {
         "};
 
         let rows = sqlx::query_as(query)
-            .bind(transaction_id as i64)
+            .bind(transaction_id)
             .fetch_all(&*self.pool)
             .await?;
 
@@ -188,7 +190,7 @@ impl UnshieldedUtxoStorage for Storage {
     async fn get_unshielded_utxos_by_address_created_by_transaction(
         &self,
         address: UnshieldedAddress,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, sqlx::Error> {
         let query = indoc! {"
             SELECT
@@ -213,7 +215,7 @@ impl UnshieldedUtxoStorage for Storage {
         "};
 
         let rows = sqlx::query_as(query)
-            .bind(transaction_id as i64)
+            .bind(transaction_id)
             .bind(address.as_ref())
             .fetch_all(&*self.pool)
             .await?;
@@ -225,7 +227,7 @@ impl UnshieldedUtxoStorage for Storage {
     async fn get_unshielded_utxos_by_address_spent_by_transaction(
         &self,
         address: UnshieldedAddress,
-        transaction_id: u64,
+        transaction_id: TransactionId,
     ) -> Result<Vec<UnshieldedUtxo>, sqlx::Error> {
         let query = indoc! {"
             SELECT
@@ -250,7 +252,7 @@ impl UnshieldedUtxoStorage for Storage {
         "};
 
         let rows = sqlx::query_as(query)
-            .bind(transaction_id as i64)
+            .bind(transaction_id)
             .bind(address.as_ref())
             .fetch_all(&*self.pool)
             .await?;
@@ -275,7 +277,7 @@ mod tests {
     ) -> UnshieldedUtxoRow {
         UnshieldedUtxoRow {
             utxo: UnshieldedUtxo {
-                creating_transaction_id: 1,
+                creating_transaction_id: TransactionId::nth(1),
                 spending_transaction_id: None,
                 owner: ByteArray::default(),
                 token_type: ByteArray::default(),

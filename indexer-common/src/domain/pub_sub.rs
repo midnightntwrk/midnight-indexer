@@ -11,7 +11,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::domain::{UnshieldedAddress, bridge::BridgeEvent};
+use crate::domain::{
+    BlockNumber, UnshieldedAddress,
+    bridge::BridgeEvent,
+    id::{BlockEvent as BridgeEventId, Transaction as TransactionId},
+};
 use derive_more::derive::{Display, From};
 use futures::{Stream, stream};
 use serde::{Deserialize, Serialize};
@@ -65,8 +69,9 @@ topics!(
 /// Message/event signaling that a block has been indexed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, From)]
 pub struct BlockIndexed {
-    pub height: u64,
-    pub max_transaction_id: Option<u64>,
+    pub height: BlockNumber,
+    /// The identifier of the block's last regular transaction.
+    pub max_transaction_id: Option<TransactionId>,
     pub caught_up: bool,
     /// The block's protocol version as the raw `spec_version`, so an unknown version still
     /// deserializes.
@@ -89,7 +94,9 @@ pub struct UnshieldedUtxoIndexed {
 /// Emitted when a c2m-bridge event (any of the 5 variants) is indexed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BridgeEventIndexed {
-    pub block_height: u64,
+    /// The identifier the event is stored under.
+    pub id: BridgeEventId,
+    pub block_height: BlockNumber,
     pub event: BridgeEvent,
 }
 

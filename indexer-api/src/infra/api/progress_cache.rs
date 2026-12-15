@@ -17,7 +17,9 @@
 //! shared value is at most one time-to-live stale.
 
 use crate::infra::api::ApiResult;
-use indexer_common::domain::{ProtocolVersion, UnshieldedAddress};
+use indexer_common::domain::{
+    ProtocolVersion, UnshieldedAddress, ZswapIndex, id::Transaction as TransactionId,
+};
 use moka::future::Cache;
 use serde::Deserialize;
 use std::{future::Future, time::Duration};
@@ -25,7 +27,7 @@ use uuid::Uuid;
 
 /// The cached shielded progress: the highest, highest checked and highest relevant zswap
 /// end indices.
-type ShieldedIndices = (Option<u64>, Option<u64>, Option<u64>);
+type ShieldedIndices = (Option<ZswapIndex>, Option<ZswapIndex>, Option<ZswapIndex>);
 
 /// Configuration for the [`ProgressCache`].
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -46,7 +48,7 @@ pub struct ProgressCache {
     shielded: Cache<Uuid, ShieldedIndices>,
 
     /// `UnshieldedAddress` => highest transaction ID for that address.
-    unshielded: Cache<UnshieldedAddress, Option<u64>>,
+    unshielded: Cache<UnshieldedAddress, Option<TransactionId>>,
 
     /// The tip protocol version, shared by all subscribers; a single entry under the unit key.
     protocol_version: Cache<(), Option<ProtocolVersion>>,
@@ -96,8 +98,8 @@ impl ProgressCache {
     pub async fn unshielded_highest_transaction_id(
         &self,
         address: UnshieldedAddress,
-        query: impl Future<Output = ApiResult<Option<u64>>>,
-    ) -> ApiResult<Option<u64>> {
+        query: impl Future<Output = ApiResult<Option<TransactionId>>>,
+    ) -> ApiResult<Option<TransactionId>> {
         self.unshielded
             .try_get_with(address, query)
             .await
@@ -126,12 +128,22 @@ mod tests {
         progress_cache::{ProgressCache, ProgressCacheConfig},
     };
     use futures::future::join_all;
-    use indexer_common::domain::{ProtocolVersion, UnshieldedAddress};
+    use indexer_common::domain::{
+        ProtocolVersion, UnshieldedAddress, ZswapIndex, id::Transaction as TransactionId,
+    };
     use std::{
         sync::atomic::{AtomicUsize, Ordering},
         time::Duration,
     };
     use uuid::Uuid;
+
+    fn indices() -> super::ShieldedIndices {
+        (
+            Some(ZswapIndex::from(1)),
+            Some(ZswapIndex::from(2)),
+            Some(ZswapIndex::from(3)),
+        )
+    }
 
     fn config() -> ProgressCacheConfig {
         ProgressCacheConfig {
@@ -147,13 +159,13 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let query = || async {
             calls.fetch_add(1, Ordering::SeqCst);
-            Ok::<_, ApiError>((Some(1u64), Some(2u64), Some(3u64)))
+            Ok::<_, ApiError>(indices())
         };
 
         let first = cache.shielded_indices(wallet_id, query()).await.unwrap();
         let second = cache.shielded_indices(wallet_id, query()).await.unwrap();
 
-        assert_eq!(first, (Some(1), Some(2), Some(3)));
+        assert_eq!(first, indices());
         assert_eq!(second, first);
         assert_eq!(
             calls.load(Ordering::SeqCst),
@@ -173,12 +185,12 @@ mod tests {
             cache.shielded_indices(wallet_id, async {
                 calls.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                Ok::<_, ApiError>((Some(1u64), Some(2u64), Some(3u64)))
+                Ok::<_, ApiError>(indices())
             })
         });
 
         for result in join_all(reads).await {
-            assert_eq!(result.unwrap(), (Some(1), Some(2), Some(3)));
+            assert_eq!(result.unwrap(), indices());
         }
         assert_eq!(
             calls.load(Ordering::SeqCst),
@@ -194,7 +206,7 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let query = || async {
             calls.fetch_add(1, Ordering::SeqCst);
-            Ok::<_, ApiError>(Some(7u64))
+            Ok::<_, ApiError>(Some(TransactionId::nth(7)))
         };
 
         let first = cache
@@ -206,7 +218,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(first, Some(7));
+        assert_eq!(first, Some(TransactionId::nth(7)));
         assert_eq!(second, first);
         assert_eq!(
             calls.load(Ordering::SeqCst),
@@ -246,12 +258,12 @@ mod tests {
             cache.unshielded_highest_transaction_id(address, async {
                 calls.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                Ok::<_, ApiError>(Some(7u64))
+                Ok::<_, ApiError>(Some(TransactionId::nth(7)))
             })
         });
 
         for result in join_all(reads).await {
-            assert_eq!(result.unwrap(), Some(7));
+            assert_eq!(result.unwrap(), Some(TransactionId::nth(7)));
         }
         assert_eq!(
             calls.load(Ordering::SeqCst),

@@ -14,7 +14,7 @@
 use indexer_common::domain::{
     BlockAuthor, BlockHash, ProtocolVersion, SerializedDustCommitmentMerkleTreeRoot,
     SerializedDustGenerationMerkleTreeRoot, SerializedLedgerParameters,
-    SerializedZswapMerkleTreeRoot,
+    SerializedZswapMerkleTreeRoot, ZswapIndex,
 };
 use sqlx::prelude::FromRow;
 
@@ -44,8 +44,7 @@ pub struct Block {
 
     pub ledger_parameters: SerializedLedgerParameters,
 
-    #[sqlx(try_from = "i64")]
-    pub zswap_end_index: u64,
+    pub zswap_end_index: ZswapIndex,
 
     #[sqlx(try_from = "i64")]
     pub dust_commitment_end_index: u64,

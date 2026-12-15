@@ -17,7 +17,7 @@ use crate::domain::{LedgerState, storage::Storage};
 pub use indexer_common::startup::run;
 use indexer_common::{
     domain::{
-        SerializedContractStateKey, SerializedZswapStateKey,
+        BlockNumber, SerializedContractStateKey, SerializedZswapStateKey,
         ledger::{ArenaHash, Error},
     },
     error::BoxError,
@@ -159,12 +159,12 @@ pub struct Build {
     /// marked: a local build from a changed tree records the commit it started from.
     pub git_sha: Option<String>,
     /// The highest block written before it started, `None` if none was; it writes the ones after.
-    pub highest_block_height: Option<u64>,
+    pub highest_block_height: Option<BlockNumber>,
 }
 
 impl Build {
     /// This build, writing the blocks after `highest_block_height`.
-    pub fn current(highest_block_height: Option<u64>) -> Self {
+    pub fn current(highest_block_height: Option<BlockNumber>) -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             git_sha: git_sha().map(ToOwned::to_owned),

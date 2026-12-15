@@ -13,7 +13,10 @@
 
 use crate::domain::{ContractEventRow, storage::NoopStorage};
 use futures::{Stream, stream};
-use indexer_common::domain::{ByteVec, SerializedContractAddress, TransactionHash};
+use indexer_common::domain::{
+    ByteVec, SerializedContractAddress, TransactionHash,
+    id::{ContractAction as ContractActionId, LedgerEvent as LedgerEventId},
+};
 use std::num::NonZeroU32;
 
 /// Filter accepted by the indexer-api storage layer for both the contract events query and
@@ -70,7 +73,7 @@ where
     async fn get_contract_events_from_id(
         &self,
         filter: &ContractEventFilter,
-        id: u64,
+        id: LedgerEventId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<ContractEventRow, sqlx::Error>> + Send;
 
@@ -79,8 +82,8 @@ where
     /// covering every requested key; rows without a populated `contract_action_id` are omitted.
     async fn get_contract_events_by_contract_action_ids(
         &self,
-        ids: &[u64],
-    ) -> Result<Vec<(u64, ContractEventRow)>, sqlx::Error>;
+        ids: &[ContractActionId],
+    ) -> Result<Vec<(ContractActionId, ContractEventRow)>, sqlx::Error>;
 }
 
 #[allow(unused_variables)]
@@ -97,7 +100,7 @@ impl ContractEventStorage for NoopStorage {
     async fn get_contract_events_from_id(
         &self,
         filter: &ContractEventFilter,
-        id: u64,
+        id: LedgerEventId,
         batch_size: NonZeroU32,
     ) -> impl Stream<Item = Result<ContractEventRow, sqlx::Error>> + Send {
         stream::empty()
@@ -105,8 +108,8 @@ impl ContractEventStorage for NoopStorage {
 
     async fn get_contract_events_by_contract_action_ids(
         &self,
-        ids: &[u64],
-    ) -> Result<Vec<(u64, ContractEventRow)>, sqlx::Error> {
+        ids: &[ContractActionId],
+    ) -> Result<Vec<(ContractActionId, ContractEventRow)>, sqlx::Error> {
         Ok(vec![])
     }
 }

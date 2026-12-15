@@ -12,7 +12,7 @@
 // limitations under the License.
 
 use indexer_common::domain::{
-    ByteVec, ContractAttributes, ContractBalance, SerializedContractAddress,
+    ByteVec, ContractAttributes, ContractBalance, Index, SerializedContractAddress,
     SerializedContractStateKey, SerializedZswapStateKey,
 };
 
@@ -27,17 +27,16 @@ use indexer_common::domain::{
 /// read back as absent rather than as some other contract's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractAction {
+    /// Ordinal among the transaction's contract actions, counted before any that did not apply
+    /// are dropped.
+    pub index: Index,
     pub address: SerializedContractAddress,
-
     /// Physical segment containing this action.
     pub segment: u16,
-
     /// Whether this Call also has work in guaranteed logical segment 0.
     pub has_guaranteed_transcript: bool,
-
     /// Original Call entry-point bytes for event correlation; None for Deploy and Update.
     pub raw_entry_point: Option<ByteVec>,
-
     pub state_key: Option<SerializedContractStateKey>,
     pub zswap_state_key: Option<SerializedZswapStateKey>,
     pub extracted_balances: Vec<ContractBalance>,
@@ -58,6 +57,7 @@ pub struct ContractStateTranslation(pub(crate) SerializedContractStateKey);
 impl From<indexer_common::domain::ContractAction> for ContractAction {
     fn from(contract_action: indexer_common::domain::ContractAction) -> Self {
         Self {
+            index: contract_action.index,
             address: contract_action.address,
             segment: contract_action.segment,
             has_guaranteed_transcript: contract_action.has_guaranteed_transcript,

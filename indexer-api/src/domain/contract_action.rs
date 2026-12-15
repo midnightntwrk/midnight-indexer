@@ -14,8 +14,9 @@
 use crate::domain::BlockReference;
 use indexer_common::{
     domain::{
-        ContractAttributes, SerializedContractAddress, SerializedContractStateKey,
+        BlockNumber, ContractAttributes, SerializedContractAddress, SerializedContractStateKey,
         SerializedZswapStateKey,
+        id::{ContractAction as ContractActionId, Transaction as TransactionId},
     },
     infra::sqlx::SqlxOption,
 };
@@ -31,8 +32,7 @@ use sqlx::FromRow;
 /// empty `state` blob, so the API resolves a missing key to the empty string.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct ContractAction {
-    #[sqlx(try_from = "i64")]
-    pub id: u64,
+    pub id: ContractActionId,
 
     pub address: SerializedContractAddress,
 
@@ -43,13 +43,12 @@ pub struct ContractAction {
 
     pub zswap_state_key: Option<SerializedZswapStateKey>,
 
-    #[sqlx(try_from = "i64")]
-    pub transaction_id: u64,
+    pub transaction_id: TransactionId,
 
     /// The height of the block at which the state was translated to a new ledger version, if a
     /// current or as-of view applied a translation. `None` on every other query.
     #[sqlx(try_from = "SqlxOption<i64>", default)]
-    pub(crate) translated_at: Option<u32>,
+    pub(crate) translated_at: Option<BlockNumber>,
 }
 
 /// A contract action with a reference to its block.

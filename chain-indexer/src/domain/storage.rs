@@ -14,15 +14,16 @@
 use indexer_common::{
     domain::{
         ProtocolVersion, SerializedContractStateKey, SerializedLedgerStateKey,
-        SerializedZswapStateKey,
+        SerializedZswapStateKey, id::ContractAction as ContractActionId,
     },
     startup::Journal,
 };
 use std::num::NonZeroUsize;
 
 use crate::domain::{
-    Block, BlockRef, ContractStateTranslation, DParameter, DustRegistrationEvent,
-    LatestContractAction, SystemParametersChange, TermsAndConditions, Transaction,
+    BlockRef, ContractStateTranslation, DParameter, LatestContractAction, SystemParametersChange,
+    TermsAndConditions,
+    id::{Block, Next, Transaction},
 };
 
 /// Storage abstraction.
@@ -31,21 +32,23 @@ pub trait Storage
 where
     Self: Clone + Send + Sync + Journal + 'static,
 {
-    /// Save the given block with parameters and return the max regular transaction ID.
+    /// Save the given block and its transactions with their identifiers, and its parameters,
+    /// atomically.
     async fn save_block(
         &mut self,
-        block: &Block,
-        transactions: &[Transaction],
-        dust_registration_events: &[DustRegistrationEvent],
-        ledger_state_key: &SerializedLedgerStateKey,
+        block: Block,
+        transactions: Vec<Transaction>,
         system_parameters_change: Option<&SystemParametersChange>,
-        contract_state_translations: &[(u64, ContractStateTranslation)],
-    ) -> Result<Option<u64>, sqlx::Error>;
+        contract_state_translations: &[(ContractActionId, ContractStateTranslation)],
+    ) -> Result<(), sqlx::Error>;
+
+    /// The identifiers the next block starts from; the default for an empty database.
+    async fn get_next_ids(&self) -> Result<Next, sqlx::Error>;
 
     /// The latest contract action of every contract.
     async fn get_latest_contract_actions(
         &self,
-    ) -> Result<Vec<(u64, LatestContractAction)>, sqlx::Error>;
+    ) -> Result<Vec<(ContractActionId, LatestContractAction)>, sqlx::Error>;
 
     /// Get the block ref, ledger state key and protocol version of the highest stored block.
     async fn get_highest_block(

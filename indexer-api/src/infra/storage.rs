@@ -28,9 +28,10 @@ mod wallet;
 
 #[cfg(test)]
 mod nullifier_prefix;
-
 #[cfg(test)]
 mod transaction_identifier;
+#[cfg(test)]
+mod zero_based;
 
 use crate::domain;
 use chacha20poly1305::ChaCha20Poly1305;

@@ -15,7 +15,9 @@ use crate::domain::{
     bridge::{BridgeBalance, BridgeEvent, BridgePoolSummary, TreasuryReason},
     storage::NoopStorage,
 };
-use indexer_common::domain::{UnshieldedAddress, bridge::BridgeEventVariant};
+use indexer_common::domain::{
+    UnshieldedAddress, bridge::BridgeEventVariant, id::BlockEvent as BridgeEventId,
+};
 
 /// Filters for `get_bridge_events`. All fields combined with AND; empty `variants` matches all
 /// variants.
@@ -25,7 +27,8 @@ pub struct BridgeEventFilter {
     pub recipient: Option<UnshieldedAddress>,
     pub block_height_from: Option<u64>,
     pub block_height_to: Option<u64>,
-    pub id_from: Option<u64>,
+    /// The first identifier to return, inclusive.
+    pub id_from: Option<BridgeEventId>,
 }
 
 #[trait_variant::make(Send)]

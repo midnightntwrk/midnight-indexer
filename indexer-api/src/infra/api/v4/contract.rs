@@ -33,7 +33,7 @@ use indexer_common::domain::{
     ContractMaintenanceAuthority as DomainContractMaintenanceAuthority,
     ContractMaintenanceVerifyingKey as DomainContractMaintenanceVerifyingKey,
     SerializedContractAddress, SerializedContractStateKey,
-    VerifyingKeyKind as DomainVerifyingKeyKind,
+    VerifyingKeyKind as DomainVerifyingKeyKind, id::Transaction as TransactionId,
 };
 use std::marker::PhantomData;
 
@@ -61,7 +61,7 @@ where
     translated_at: Option<u32>,
 
     #[graphql(skip)]
-    transaction_id: u64,
+    transaction_id: TransactionId,
 
     #[graphql(skip)]
     raw_address: SerializedContractAddress,

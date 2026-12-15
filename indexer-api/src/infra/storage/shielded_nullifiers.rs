@@ -20,7 +20,7 @@ use crate::{
 };
 use async_stream::try_stream;
 use futures::Stream;
-use indexer_common::domain::{ByteVec, TransactionHash};
+use indexer_common::domain::{ByteVec, TransactionHash, id::Transaction as TransactionId};
 use indoc::indoc;
 use std::num::NonZeroU32;
 
@@ -55,7 +55,9 @@ impl ShieldedNullifiersStorage for Storage {
                         .push(" ORDER BY zn.id LIMIT ").push_bind(batch_size.get() as i64);
 
                     let rows = query
-                        .build_query_as::<(i64, ByteVec, i64, TransactionHash, i64, ByteVec)>()
+                        .build_query_as::<(
+                            i64, ByteVec, TransactionId, TransactionHash, i64, ByteVec,
+                        )>()
                         .fetch_all(&*pool)
                         .await?;
 
@@ -66,7 +68,7 @@ impl ShieldedNullifiersStorage for Storage {
 
                     for (_, nullifier, transaction_id, transaction_hash, block_height, block_hash) in rows {
                         yield ShieldedNullifierTransaction {
-                            transaction_id: transaction_id as u64,
+                            transaction_id,
                             transaction_hash,
                             block_hash,
                             block_height: block_height as u32,

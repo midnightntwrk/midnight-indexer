@@ -18,7 +18,7 @@ use crate::{
     infra::storage::Storage,
 };
 use futures::TryStreamExt;
-use indexer_common::infra::migrations;
+use indexer_common::{domain::id::Transaction as TransactionId, infra::migrations};
 use indoc::indoc;
 use sqlx::Sqlite as Db;
 use std::num::NonZeroU32;
@@ -72,8 +72,9 @@ async fn insert_spends(pool: &sqlx::Pool<Db>) {
         sqlx::query(indoc! {"
             INSERT INTO blocks (
                 id, hash, height, protocol_version, parent_hash, timestamp,
-                zswap_merkle_tree_root, ledger_parameters, ledger_state_key
-            ) VALUES ($1, $2, $1, 2001000, $2, 0, $2, $2, $2)
+                zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+                transaction_total, contract_action_total, block_event_total, ledger_event_total
+            ) VALUES ($1, $2, $1, 2001000, $2, 0, $2, $2, $2, 0, 0, 0, 0)
         "})
         .bind(height)
         .bind(vec![height as u8; 32])
@@ -85,8 +86,10 @@ async fn insert_spends(pool: &sqlx::Pool<Db>) {
     for (index, &(height, hex)) in SPENDS.iter().enumerate() {
         let id = index as i64 + 1;
         sqlx::query(indoc! {"
-            INSERT INTO transactions (id, block_id, variant, hash, protocol_version, raw)
-            VALUES ($1, $2, 'Regular', $3, 2001000, $3)
+            INSERT INTO transactions (
+                id, block_id, transaction_index, variant, hash, protocol_version, raw
+            )
+            VALUES ($1, $2, $1, 'Regular', $3, 2001000, $3)
         "})
         .bind(id)
         .bind(height as i64)
@@ -156,7 +159,7 @@ async fn check_prefixes(dust: bool) {
                     .map_ok(|row| {
                         assert_eq!(
                             row.commitment_le_bytes.0,
-                            vec![row.transaction_id as u8; 32]
+                            vec![u64::from(row.transaction_id) as u8; 32]
                         );
                         (
                             row.transaction_id,
@@ -180,7 +183,7 @@ async fn check_prefixes(dust: bool) {
                 .iter()
                 .map(|&id| {
                     let (height, hex) = SPENDS[id as usize - 1];
-                    (id, nullifier(hex), height)
+                    (TransactionId::nth(id), nullifier(hex), height)
                 })
                 .collect();
             assert_eq!(
@@ -233,7 +236,7 @@ async fn prefix_lookup_to_block_beyond_i64_matches_up_to_tip() {
     let dust = storage
         .get_dust_nullifier_transactions(&prefixes, 2, u64::MAX, batch_size)
         .await
-        .map_ok(|row| row.transaction_id)
+        .map_ok(|row| u64::from(row.transaction_id))
         .try_collect::<Vec<_>>()
         .await
         .expect("query DUST nullifiers");
@@ -242,7 +245,7 @@ async fn prefix_lookup_to_block_beyond_i64_matches_up_to_tip() {
     let shielded = storage
         .get_shielded_nullifier_transactions(&prefixes, 2, u64::MAX, batch_size)
         .await
-        .map_ok(|row| row.transaction_id)
+        .map_ok(|row| u64::from(row.transaction_id))
         .try_collect::<Vec<_>>()
         .await
         .expect("query shielded nullifiers");

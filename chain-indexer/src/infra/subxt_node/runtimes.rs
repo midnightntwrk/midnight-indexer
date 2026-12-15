@@ -49,6 +49,9 @@ pub type AtBlock<C> = subxt::client::ClientAtBlock<SubstrateConfig, C>;
 /// Runtime specific block details.
 pub struct BlockDetails {
     pub timestamp: Option<u64>,
+    /// The number of events in `System.Events`: the block's Substrate event indices are
+    /// `0..event_count`.
+    pub event_count: u32,
     /// Transactions in execution order, each with its phase and how it was applied or why it
     /// failed.
     pub transactions: Vec<(Phase, Transaction, Result<Applied, String>)>,
@@ -375,7 +378,7 @@ fn decode_storage_key<A: Address, C: OfflineClientAtBlockT<SubstrateConfig>>(
 mod tests {
     use super::*;
     use indexer_common::{
-        domain::{LedgerVersion, ProtocolVersion, ledger},
+        domain::{BlockNumber, LedgerVersion, ProtocolVersion, ledger},
         error::BoxError,
         testing::init_ledger_db,
     };
@@ -390,7 +393,7 @@ mod tests {
     /// A recorded block: raw extrinsics and `System.Events` bytes, as served by the node's RPC.
     #[derive(Deserialize)]
     struct Fixture {
-        height: u64,
+        height: BlockNumber,
         hash: String,
         spec_version: u32,
         extrinsics: Vec<String>,
@@ -1079,6 +1082,7 @@ mod tests {
                 ],
                 "{dir}"
             );
+            assert_eq!(details.event_count, 7, "{dir}");
         }
     }
 

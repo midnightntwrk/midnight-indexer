@@ -29,6 +29,7 @@ use crate::{
         v4::{
             contract_event::{ContractEvent, ContractEventFilter},
             directives::beta,
+            legacy_id::LegacyId,
         },
     },
 };
@@ -36,7 +37,7 @@ use async_graphql::{Context, Subscription};
 use async_stream::try_stream;
 use fastrace::{Span, future::FutureExt, prelude::SpanContext};
 use futures::{Stream, TryStreamExt};
-use indexer_common::domain::{BlockIndexed, Subscriber};
+use indexer_common::domain::{BlockIndexed, Subscriber, id::LedgerEvent as LedgerEventId};
 use log::{debug, warn};
 use std::{marker::PhantomData, pin::pin};
 
@@ -68,16 +69,19 @@ where
         &self,
         cx: &'a Context<'a>,
         filter: ContractEventFilter,
-        id: Option<u64>,
+        id: Option<LegacyId>,
     ) -> Result<impl Stream<Item = ApiResult<ContractEvent<S>>> + use<'a, S, B>, ApiError> {
         let filter = filter
             .into_domain()
             .map_err(|error| ApiError::client("invalid contract event filter", error))?;
 
-        let id = id.unwrap_or(0);
-        // Event IDs are i64 in the database; reject IDs beyond that range up front instead of
+        // From the given event on, or from the start; an identifier from here on.
+        let id = id
+            .and_then(Option::<LedgerEventId>::from)
+            .unwrap_or_default();
+        // Identifiers are i64 in the database; reject ones beyond that range up front instead of
         // letting the SQL bind wrap negative and replay the full history.
-        i64::try_from(id).map_err_into_client_error(|| "id out of range")?;
+        i64::try_from(u64::from(id)).map_err_into_client_error(|| "id out of range")?;
 
         let quota_guard = cx
             .get_subscription_quotas()
@@ -101,17 +105,22 @@ where
 
             // Stream existing contract events.
             let last_round = reached_to_block(storage, to_block).await?;
-            debug!(id; "streaming existing contract events");
+            debug!(id:% = LegacyId::from(id); "streaming existing contract events");
             let rows = storage.get_contract_events_from_id(&filter, id, batch_size).await;
             let mut rows = pin!(rows);
             while let Some(row) = get_next_row(&mut rows)
                 .await
-                .map_err_into_server_error(|| format!("get next contract event at id {id}"))?
+                .map_err_into_server_error(|| {
+                    format!(
+                        "get next contract event at id {}",
+                        LegacyId::from(id)
+                    )
+                })?
             {
                 let event_id = row.id;
-                id = event_id + 1;
+                id = event_id.after();
                 yield ContractEvent::try_from(row).map_err_into_server_error(|| {
-                    format!("unexpected contract event row at id {event_id}")
+                    format!("unexpected contract event row at id {}", LegacyId::from(event_id))
                 })?;
             }
             if last_round {
@@ -120,7 +129,7 @@ where
             }
 
             // Stream live contract events.
-            debug!(id; "streaming live contract events");
+            debug!(id:% = LegacyId::from(id); "streaming live contract events");
             let mut block_indexed_stream = pin!(block_indexed_stream);
             while let Some(BlockIndexed { height, .. }) = block_indexed_stream
                 .try_next()
@@ -128,20 +137,20 @@ where
                 .map_err_into_server_error(|| "get next BlockIndexed event")?
             {
                 let last_round =
-                    to_block.is_some_and(|to_block| height >= u64::from(to_block));
+                    to_block.is_some_and(|to_block| height >= to_block);
 
                 let rows = storage.get_contract_events_from_id(&filter, id, batch_size).await;
                 let mut rows = pin!(rows);
                 while let Some(row) = get_next_row(&mut rows)
                     .await
                     .map_err_into_server_error(|| {
-                        format!("get next contract event at id {id}")
+                        format!("get next contract event at id {}", LegacyId::from(id))
                     })?
                 {
                     let event_id = row.id;
-                    id = event_id + 1;
+                    id = event_id.after();
                     yield ContractEvent::try_from(row).map_err_into_server_error(|| {
-                        format!("unexpected contract event row at id {event_id}")
+                        format!("unexpected contract event row at id {}", LegacyId::from(event_id))
                     })?;
                 }
 

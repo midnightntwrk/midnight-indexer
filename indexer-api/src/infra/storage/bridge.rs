@@ -25,6 +25,7 @@ use indexer_common::{
     domain::{
         UnshieldedAddress,
         bridge::{BridgeEventVariant, BridgeRecipient, McTxHash, MidnightTxHash},
+        id::{BlockEvent as BridgeEventId, Transaction as TransactionId},
     },
     infra::sqlx::U128BeBytes,
 };
@@ -48,9 +49,9 @@ fn decode_u64_be(bytes: &[u8]) -> u64 {
 }
 
 fn map_event_row(row: &<Db as sqlx::Database>::Row) -> Result<BridgeEvent, sqlx::Error> {
-    let id: i64 = row.try_get(0)?;
+    let id: BridgeEventId = row.try_get(0)?;
     let height: i64 = row.try_get(1)?;
-    let transaction_id: Option<i64> = row.try_get(2)?;
+    let transaction_id: Option<TransactionId> = row.try_get(2)?;
     let variant: BridgeEventVariant = row.try_get(3)?;
     let mc_tx_hash: Option<Vec<u8>> = row.try_get(4)?;
     let amount: Vec<u8> = row.try_get(5)?;
@@ -68,9 +69,9 @@ fn map_event_row(row: &<Db as sqlx::Database>::Row) -> Result<BridgeEvent, sqlx:
         .transpose()?;
 
     Ok(BridgeEvent {
-        id: id as u64,
+        id,
         block_height: height as u64,
-        transaction_id: transaction_id.map(|i| i as u64),
+        transaction_id,
         variant,
         mc_tx_hash,
         amount: decode_u64_be(&amount),
@@ -116,7 +117,7 @@ fn push_filter<'a>(builder: &mut QueryBuilder<'a, Db>, filter: &'a BridgeEventFi
     }
     if let Some(id_from) = filter.id_from {
         push_clause(builder, &mut started);
-        builder.push("bpe.id > ").push_bind(id_from as i64);
+        builder.push("bpe.id >= ").push_bind(id_from);
     }
 
     started

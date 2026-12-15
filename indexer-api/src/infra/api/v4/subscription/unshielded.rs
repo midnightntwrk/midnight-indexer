@@ -17,6 +17,7 @@ use crate::{
     infra::api::{
         ApiError, ApiResult, ContextExt, ResultExt,
         v4::{
+            legacy_id::{Legacy, LegacyId},
             transaction::Transaction,
             unshielded::{UnshieldedAddress, UnshieldedUtxo},
         },
@@ -28,7 +29,9 @@ use derive_more::Debug;
 use drop_stream::DropStreamExt;
 use fastrace::{Span, future::FutureExt, prelude::SpanContext, trace};
 use futures::{Stream, TryStreamExt};
-use indexer_common::domain::{NetworkId, Subscriber, UnshieldedUtxoIndexed};
+use indexer_common::domain::{
+    NetworkId, Subscriber, UnshieldedUtxoIndexed, id::Transaction as TransactionId,
+};
 use log::{debug, warn};
 use std::{future::ready, marker::PhantomData, pin::pin};
 use stream_cancel::{StreamExt as _, Trigger, Tripwire};
@@ -65,8 +68,7 @@ where
 #[derive(Debug, SimpleObject)]
 struct UnshieldedTransactionsProgress {
     /// The highest transaction ID of all currently known transactions for a subscribed address.
-    highest_transaction_id: u64,
-
+    highest_transaction_id: Legacy<Option<TransactionId>>,
     /// The protocol version at the tip of the chain, i.e. the one currently in effect, not the
     /// one the transactions of this subscription were indexed at. Allows a wallet without any
     /// transactions to observe a protocol upgrade, which it would otherwise only learn about
@@ -101,7 +103,7 @@ where
         &self,
         cx: &'a Context<'a>,
         address: UnshieldedAddress,
-        transaction_id: Option<u64>,
+        transaction_id: Option<LegacyId>,
     ) -> Result<
         impl Stream<Item = ApiResult<UnshieldedTransactionsEvent<S>>> + use<'a, S, B>,
         ApiError,
@@ -122,8 +124,10 @@ where
         // hanging indefinitely waiting for both streams to complete.
         let (trigger, tripwire) = Tripwire::new();
 
+        // From the given transaction on, or from the start.
+        let transaction_id = transaction_id.and_then(Option::from).unwrap_or_default();
         let unshielded_transactions =
-            make_unshielded_transactions::<S, B>(cx, address, transaction_id.unwrap_or(0), trigger)
+            make_unshielded_transactions::<S, B>(cx, address, transaction_id, trigger)
                 .map_ok(|update| UnshieldedTransactionsEvent::UnshieldedTransaction(update.into()));
 
         let progress_updates = progress_updates::<S>(cx, address)
@@ -142,7 +146,7 @@ where
 fn make_unshielded_transactions<'a, S, B>(
     cx: &'a Context<'a>,
     address: indexer_common::domain::UnshieldedAddress,
-    mut transaction_id: u64,
+    mut transaction_id: TransactionId,
     trigger: Trigger,
 ) -> impl Stream<Item = ApiResult<UnshieldedTransaction<S>>> + use<'a, S, B>
 where
@@ -165,7 +169,10 @@ where
             .try_filter(move |event| ready(event.address == address));
 
         // Stream UTXO events for existing transactions.
-        debug!(address:?, transaction_id; "streaming events for existing transactions");
+        debug!(
+            address:?, transaction_id:% = LegacyId::from(transaction_id);
+            "streaming events for existing transactions"
+        );
 
         let transactions =
             storage.get_transactions_by_unshielded_address(address, transaction_id, batch_size);
@@ -188,7 +195,10 @@ where
         }
 
         // Stream UTXO events for live transactions.
-        debug!(address:?, transaction_id; "streaming events for live transactions");
+        debug!(
+            address:?, transaction_id:% = LegacyId::from(transaction_id);
+            "streaming events for live transactions"
+        );
         let mut utxo_indexed_events = pin!(utxo_indexed_events);
         while utxo_indexed_events
             .try_next()
@@ -227,7 +237,7 @@ where
 
 #[trace(properties = { "transaction_id": "{transaction_id}", "address": "{address:?}" })]
 async fn make_unshielded_transaction<S>(
-    transaction_id: &mut u64,
+    transaction_id: &mut TransactionId,
     storage: &S,
     address: indexer_common::domain::UnshieldedAddress,
     transaction: domain::Transaction,
@@ -237,17 +247,27 @@ where
     S: Storage,
 {
     let id = transaction.id();
-    *transaction_id = id + 1;
+    *transaction_id = id.after();
 
     let created = storage
         .get_unshielded_utxos_by_address_created_by_transaction(address, id)
         .await
-        .map_err_into_server_error(|| format!("get created UTXOs for transaction with ID {id}"))?;
+        .map_err_into_server_error(|| {
+            format!(
+                "get created UTXOs for transaction with ID {}",
+                LegacyId::from(id)
+            )
+        })?;
 
     let spent = storage
         .get_unshielded_utxos_by_address_spent_by_transaction(address, id)
         .await
-        .map_err_into_server_error(|| format!("get spent UTXOs for transaction with ID {id}"))?;
+        .map_err_into_server_error(|| {
+            format!(
+                "get spent UTXOs for transaction with ID {}",
+                LegacyId::from(id)
+            )
+        })?;
 
     // Only emit an event for transactions that have UTXOs for this address.
     let unshielded_utxo_update = (!created.is_empty() || !spent.is_empty()).then(|| {
@@ -301,8 +321,9 @@ where
                         .await
                         .map_err_into_server_error(|| "get highest transaction ID for address")
                 })
-                .await?
-                .unwrap_or(0);
+                .await
+                // `None` if no transaction for this address yet: id 0.
+                .map(Legacy)?;
             let protocol_version = latest_protocol_version::<S>(cx).await?;
             let progress = (highest_transaction_id, protocol_version);
             current_interval =

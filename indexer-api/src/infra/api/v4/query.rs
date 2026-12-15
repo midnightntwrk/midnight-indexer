@@ -142,7 +142,11 @@ where
             .map_err_into_server_error(|| "load ledger state")?
             .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
         tokio::task::block_in_place(|| {
-            ledger_state.make_zswap_collapsed_update(start_index, end_index, protocol_version)
+            ledger_state.make_zswap_collapsed_update(
+                start_index.into(),
+                end_index.into(),
+                protocol_version,
+            )
         })
         .map_err(|error| match error {
             error @ ledger::Error::InvalidUpdate(_) => {

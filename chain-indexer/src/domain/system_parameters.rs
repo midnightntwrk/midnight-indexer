@@ -13,7 +13,7 @@
 
 //! System parameters domain types for chain-indexer.
 
-use indexer_common::domain::{BlockHash, TermsAndConditionsHash};
+use indexer_common::domain::{BlockHash, BlockNumber, TermsAndConditionsHash};
 
 /// D-Parameter from the node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub struct TermsAndConditions {
 /// System parameters change detected during block processing.
 #[derive(Debug, Clone)]
 pub struct SystemParametersChange {
-    pub block_height: u64,
+    pub block_height: BlockNumber,
     pub block_hash: BlockHash,
     pub timestamp: u64,
     pub d_parameter: Option<DParameter>,

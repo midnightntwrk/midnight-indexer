@@ -23,6 +23,7 @@ use crate::{
             bridge::{BridgeBalance, BridgeEvent, BridgeEventVariant, BridgePoolSummary},
             claimable_bridge_balance,
             directives::beta,
+            legacy_id::LegacyId,
         },
     },
 };
@@ -31,6 +32,7 @@ use async_stream::try_stream;
 use futures::{Stream, TryStreamExt, stream};
 use indexer_common::domain::{
     BridgeEventIndexed, Subscriber, UnshieldedAddress, UnshieldedUtxoIndexed, bridge,
+    id::BlockEvent as BridgeEventId,
 };
 use std::{future::ready, marker::PhantomData, pin::pin};
 
@@ -46,10 +48,10 @@ pub struct BridgePoolUpdate {
 }
 
 /// Synthesise a `domain_bridge::BridgeEvent` from a pub-sub message so the subscription can emit
-/// the same `BridgeEvent` interface used elsewhere. The `id` and `transaction_id` fields are
-/// zero-valued/absent when sourced from pub-sub since the message carries the event
-/// payload and block height but not the persisted-row identifiers; consumers needing them should
-/// read from the live tail of `bridgeEvents` instead.
+/// the same `BridgeEvent` interface used elsewhere. The `transaction_id` field is absent when
+/// sourced from pub-sub since the message carries the event's identifier, payload and block height
+/// but not the link to its system transaction; consumers needing it should read from the live tail
+/// of `bridgeEvents` instead.
 fn synthesise_event(msg: BridgeEventIndexed) -> domain_bridge::BridgeEvent {
     let variant = msg.event.variant();
     let mc_tx_hash = msg.event.mc_tx_hash().cloned();
@@ -61,8 +63,8 @@ fn synthesise_event(msg: BridgeEventIndexed) -> domain_bridge::BridgeEvent {
         _ => None,
     };
     domain_bridge::BridgeEvent {
-        id: 0,
-        block_height: msg.block_height,
+        id: msg.id,
+        block_height: msg.block_height.into(),
         transaction_id: None,
         variant,
         mc_tx_hash,
@@ -101,7 +103,7 @@ where
     async fn bridge_events<'a>(
         &self,
         cx: &'a Context<'a>,
-        from: Option<u64>,
+        from: Option<LegacyId>,
         recipient: Option<HexEncoded>,
         variant: Option<BridgeEventVariant>,
     ) -> Result<impl Stream<Item = ApiResult<BridgeEvent>> + use<'a, S, B>, ApiError> {
@@ -127,7 +129,10 @@ where
                     ready(recipient_match && variant_match)
                 });
 
-            let mut last_id = from.unwrap_or(0);
+            // The next identifier to stream, inclusive.
+            let mut next_id = from
+                .and_then(Option::<BridgeEventId>::from)
+                .map_or_else(BridgeEventId::default, BridgeEventId::after);
 
             loop {
                 let filter = BridgeEventFilter {
@@ -135,7 +140,7 @@ where
                     recipient,
                     block_height_from: None,
                     block_height_to: None,
-                    id_from: Some(last_id),
+                    id_from: Some(next_id),
                 };
                 let events = storage
                     .get_bridge_events(&filter, 0, BACKFILL_BATCH)
@@ -146,7 +151,7 @@ where
                     break;
                 }
                 for event in events {
-                    last_id = last_id.max(event.id);
+                    next_id = next_id.max(event.id.after());
                     yield BridgeEvent::from(event);
                 }
             }
@@ -161,14 +166,14 @@ where
                     recipient,
                     block_height_from: None,
                     block_height_to: None,
-                    id_from: Some(last_id),
+                    id_from: Some(next_id),
                 };
                 let events = storage
                     .get_bridge_events(&filter, 0, BACKFILL_BATCH)
                     .await
                     .map_err_into_server_error(|| "get bridge events (live)")?;
                 for event in events {
-                    last_id = last_id.max(event.id);
+                    next_id = next_id.max(event.id.after());
                     yield BridgeEvent::from(event);
                 }
             }
@@ -215,7 +220,7 @@ where
             {
                 // A block commits all its events at once, so an event at or below the snapshot's
                 // last event height is already in the initial snapshot.
-                if Some(msg.block_height) <= snapshot_height {
+                if Some(u64::from(msg.block_height)) <= snapshot_height {
                     continue;
                 }
                 let pool = storage
@@ -316,5 +321,33 @@ where
         };
 
         Ok(stream)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::synthesise_event;
+    use crate::infra::api::v4::bridge::BridgeEvent;
+    use indexer_common::domain::{BridgeEventIndexed, bridge, id::BlockEvent as BridgeEventId};
+
+    /// A pool update's event carries the id it is stored under, as `bridgeEvents` returns it.
+    #[test]
+    fn synthesised_event_has_its_stored_id() {
+        let message = BridgeEventIndexed {
+            id: BridgeEventId::nth(7),
+            block_height: 42,
+            event: bridge::BridgeEvent::ReserveTransfer {
+                mc_tx_hash: [1; 32].into(),
+                amount: 1,
+                midnight_tx_hash: [2; 32].into(),
+            },
+        };
+
+        let BridgeEvent::ReserveTransfer(event) = BridgeEvent::from(synthesise_event(message))
+        else {
+            panic!("a reserve transfer");
+        };
+        assert_eq!(event.id.0, BridgeEventId::nth(7));
+        assert_eq!(event.block_height, 42);
     }
 }

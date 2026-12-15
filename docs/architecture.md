@@ -174,7 +174,66 @@ their position in the storage read, which is ordered by hashed key.
   carry the next extrinsic's index. Phases are therefore never validated against the body, and an
   outcome is only ever taken from the dispatch-only events above, so the phase of a post-inherents
   event never changes the outcome of the extrinsic that shares its index.
-- Phase and event index are carried only as far as `node::Block`; nothing about them is persisted.
+- Phase is not persisted. A bridge event's index in `System.Events` is stored
+  (`protocol_bridge_events.event_index`), and so is each transaction's index in the block, in
+  execution order (`transactions.transaction_index`); registrations keep only their order.
+
+## Identifiers
+
+The identifiers of chain data are derived from the chain, never assigned by the database. The rule:
+an id the API exposes is chain-derived, and an identifier another row references is computed
+before the first insert; only leaf tables that nothing references (unshielded UTXOs, nullifiers,
+`transaction_identifiers`, indexed contract event fields, contract balances, DUST generations,
+cNight registrations, bridge claims, system parameters) keep database-assigned rowids.
+
+| Kind | Identifier | Index stored with the item |
+|---|---|---|
+| Block | its height | |
+| Transaction | count of the chain's transactions before it | `transaction_index`, in the block |
+| Contract action | count of the contract actions of those transactions, applied or not | |
+| Ledger event | count of the ledger events those transactions emitted, of every variant | `event_index`, in the transaction's event vector |
+| Bridge event | count of the Substrate events in `System.Events` before it | `event_index`, in the block |
+
+Identifiers count from zero. Each block row stores, per kind, the running total through that block
+(`transaction_total`, `contract_action_total`, `block_event_total`, `ledger_event_total`), so an
+item's identifier is the previous block's total plus its index, and the indexer continues the count
+at startup from the highest block. The totals count what the chain emitted, not what is stored, so
+the number of items of a kind in a range of blocks is the difference of two totals, without
+counting rows. `id::assign` in `chain-indexer/src/domain/id.rs` assigns a block's identifiers in
+memory before anything is written, so `save_block` writes each table with multi-row statements and
+reads nothing back.
+
+What counts as a transaction is the inclusion rule above: a `send_mn_transaction` extrinsic, applied
+or failed, or a `MidnightSystem::SystemTransactionApplied` event, and at genesis every `Midnight` and
+`MidnightSystem` extrinsic in the body. Other calls are not transactions,
+including the `Root`-only `Midnight` configuration calls (`set_tx_size_weight`,
+`set_max_transaction_nodes`), which emit no event; to index them, give them a table of their own.
+Storing anything else in `transactions`, or a new kind of ledger transaction that carries contract
+actions or ledger events, renumbers every later identifier of those kinds and needs a reindex.
+
+**Gaps.** Identifiers and indices count what the chain emitted, not what is stored, so they have
+gaps:
+
+- ledger event variants the indexer does not store (`ContractDeploy`, and `ContractLog` on ledger
+  8);
+- Substrate events that are not indexed (every event that is not a bridge event);
+- contract actions that did not apply (segments that failed, transactions that failed at
+  dispatch);
+- items a filtered query or stream does not match.
+
+Gaps carry no meaning: nothing may assume identifiers are contiguous, only ordered. Because
+identifiers count what was emitted, storing more of the chain later fills gaps rather than
+renumbering, and completeness is checked by recomputing from the chain, not by looking for holes.
+Transaction identifiers have no gaps today, which the wallet-indexer relies on.
+
+The ids the API has always exposed, and those it accepts, are identifier + 1 (`LegacyId` in
+`indexer-api`), so they stay one-based and `0` still means "from the start". Block and transaction
+ids keep their values, as neither has gaps. Contract action, ledger event and bridge event ids
+change with the gaps above, so an id or cursor stored before the reindex names another item after
+it. Inside the indexer, identifiers are used as they are, with "none" as `NULL` (`None`), never
+`0`: the wallet-indexer's cursors are nullable identifiers. Code that pages with `>` from `0`, or
+takes `0` for "none", would skip the first item of a kind; page inclusively from an identifier
+instead.
 
 ## See also
 

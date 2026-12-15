@@ -11,21 +11,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use indexer_common::domain::{LedgerEventAttributes, ProtocolVersion, SerializedLedgerEvent};
+use indexer_common::domain::{
+    LedgerEventAttributes, ProtocolVersion, SerializedLedgerEvent, id::LedgerEvent as LedgerEventId,
+};
 use sqlx::prelude::FromRow;
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct LedgerEvent {
-    #[sqlx(try_from = "i64")]
-    pub id: u64,
+    pub id: LedgerEventId,
 
     pub raw: SerializedLedgerEvent,
 
     #[sqlx(json)]
     pub attributes: LedgerEventAttributes,
 
-    #[sqlx(try_from = "i64")]
-    pub max_id: u64,
+    pub max_id: LedgerEventId,
 
     #[sqlx(try_from = "i64")]
     pub protocol_version: ProtocolVersion,

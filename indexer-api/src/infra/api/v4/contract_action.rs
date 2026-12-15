@@ -20,6 +20,8 @@ use crate::{
             block::{BlockOffset, BlockReference},
             contract_event::ContractEvent,
             directives::beta,
+            get_transaction_by_id,
+            legacy_id::LegacyId,
             transaction::{Transaction, TransactionOffset},
             unshielded::ContractBalance,
         },
@@ -30,6 +32,7 @@ use derive_more::Debug;
 use indexer_common::domain::{
     ByteVec, ContractAttributes, SerializedContractAddress, SerializedContractStateKey,
     SerializedZswapStateKey,
+    id::{ContractAction as ContractActionId, Transaction as TransactionId},
 };
 use std::marker::PhantomData;
 
@@ -158,7 +161,7 @@ pub(super) async fn resolve_state(
 pub(super) async fn resolve_state_at<S>(
     state_at: Option<domain::BlockReference>,
     translated_at: Option<u32>,
-    transaction_id: u64,
+    transaction_id: TransactionId,
     cx: &Context<'_>,
 ) -> ApiResult<BlockReference>
 where
@@ -177,9 +180,17 @@ where
             .load_one(transaction_id)
             .await
             .map_err_into_server_error(|| {
-                format!("get block reference by transaction id {transaction_id}")
+                format!(
+                    "get block reference by transaction id {}",
+                    LegacyId::from(transaction_id)
+                )
             })?
-            .some_or_server_error(|| format!("transaction with id {transaction_id} not found"))?,
+            .some_or_server_error(|| {
+                format!(
+                    "transaction with id {} not found",
+                    LegacyId::from(transaction_id)
+                )
+            })?,
     };
 
     Ok(block.into())
@@ -221,10 +232,10 @@ where
     zswap_state_key: Option<SerializedZswapStateKey>,
 
     #[graphql(skip)]
-    transaction_id: u64,
+    transaction_id: TransactionId,
 
     #[graphql(skip)]
-    contract_action_id: u64,
+    contract_action_id: ContractActionId,
 
     #[graphql(skip)]
     translated_at: Option<u32>,
@@ -302,10 +313,10 @@ where
     zswap_state_key: Option<SerializedZswapStateKey>,
 
     #[graphql(skip)]
-    transaction_id: u64,
+    transaction_id: TransactionId,
 
     #[graphql(skip)]
-    contract_action_id: u64,
+    contract_action_id: ContractActionId,
 
     #[graphql(skip)]
     translated_at: Option<u32>,
@@ -436,10 +447,10 @@ where
     zswap_state_key: Option<SerializedZswapStateKey>,
 
     #[graphql(skip)]
-    transaction_id: u64,
+    transaction_id: TransactionId,
 
     #[graphql(skip)]
-    contract_action_id: u64,
+    contract_action_id: ContractActionId,
 
     #[graphql(skip)]
     translated_at: Option<u32>,
@@ -507,20 +518,6 @@ pub enum ContractActionOffset {
     TransactionOffset(TransactionOffset),
 }
 
-pub(super) async fn get_transaction_by_id<S>(id: u64, cx: &Context<'_>) -> ApiResult<Transaction<S>>
-where
-    S: Storage,
-{
-    let transaction = cx
-        .get_transaction_by_id_loader::<S>()
-        .load_one(id)
-        .await
-        .map_err_into_server_error(|| format!("get transaction by id {id}"))?
-        .some_or_server_error(|| format!("transaction with id {id} not found"))?;
-
-    Ok(transaction.into())
-}
-
 /// The contract deploy for a contract call address from the address's first contract action, a
 /// server error if that is not a deploy.
 fn into_deploy<S: Storage>(
@@ -542,16 +539,19 @@ mod tests {
         domain::{self, storage::NoopStorage},
         infra::api::v4::contract_action::into_deploy,
     };
-    use indexer_common::domain::ContractAttributes;
+    use indexer_common::domain::{
+        ContractAttributes,
+        id::{ContractAction as ContractActionId, Transaction as TransactionId},
+    };
 
     fn action(attributes: ContractAttributes) -> domain::ContractAction {
         domain::ContractAction {
-            id: 1,
+            id: ContractActionId::nth(1),
             address: vec![1].into(),
             state_key: None,
             attributes,
             zswap_state_key: None,
-            transaction_id: 1,
+            transaction_id: TransactionId::nth(1),
             translated_at: None,
         }
     }

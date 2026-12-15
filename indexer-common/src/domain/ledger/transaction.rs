@@ -162,38 +162,44 @@ impl<D: DB> Transaction<D> {
             Self::V8(transaction) => match transaction {
                 TransactionV8::Standard(standard_transaction) => standard_transaction
                     .actions()
-                    .map(|(segment, contract_action)| match contract_action {
-                        ContractActionV8::Deploy(deploy) => Ok(ContractAction {
-                            address: serialize_contract_address(ContractAddress(address(
-                                &deploy,
-                            )?))?,
-                            segment,
-                            has_guaranteed_transcript: false,
-                            raw_entry_point: None,
-                            attributes: ContractAttributes::Deploy,
-                        }),
-
-                        ContractActionV8::Call(call) => {
-                            let address = serialize_contract_address(call.address)?;
-                            let entry_point = decode_entry_point(call.entry_point.as_ref());
-
-                            Ok(ContractAction {
-                                address,
+                    .enumerate()
+                    .map(
+                        |(index, (segment, contract_action))| match contract_action {
+                            ContractActionV8::Deploy(deploy) => Ok(ContractAction {
+                                address: serialize_contract_address(ContractAddress(address(
+                                    &deploy,
+                                )?))?,
+                                index: index as u32,
                                 segment,
-                                has_guaranteed_transcript: call.guaranteed_transcript.is_some(),
-                                raw_entry_point: Some(call.entry_point.as_ref().to_vec().into()),
-                                attributes: ContractAttributes::Call { entry_point },
-                            })
-                        }
+                                has_guaranteed_transcript: false,
+                                raw_entry_point: None,
+                                attributes: ContractAttributes::Deploy,
+                            }),
+                            ContractActionV8::Call(call) => {
+                                let address = serialize_contract_address(call.address)?;
+                                let entry_point = decode_entry_point(call.entry_point.as_ref());
 
-                        ContractActionV8::Maintain(update) => Ok(ContractAction {
-                            address: serialize_contract_address(update.address)?,
-                            segment,
-                            has_guaranteed_transcript: false,
-                            raw_entry_point: None,
-                            attributes: ContractAttributes::Update,
-                        }),
-                    })
+                                Ok(ContractAction {
+                                    address,
+                                    index: index as u32,
+                                    segment,
+                                    has_guaranteed_transcript: call.guaranteed_transcript.is_some(),
+                                    raw_entry_point: Some(
+                                        call.entry_point.as_ref().to_vec().into(),
+                                    ),
+                                    attributes: ContractAttributes::Call { entry_point },
+                                })
+                            }
+                            ContractActionV8::Maintain(update) => Ok(ContractAction {
+                                address: serialize_contract_address(update.address)?,
+                                index: index as u32,
+                                segment,
+                                has_guaranteed_transcript: false,
+                                raw_entry_point: None,
+                                attributes: ContractAttributes::Update,
+                            }),
+                        },
+                    )
                     .collect(),
 
                 TransactionV8::ClaimRewards(_) => Ok(vec![]),
@@ -202,38 +208,44 @@ impl<D: DB> Transaction<D> {
             Self::V9(transaction) => match transaction {
                 TransactionV9::Standard(standard_transaction) => standard_transaction
                     .actions()
-                    .map(|(segment, contract_action)| match contract_action {
-                        ContractActionV9::Deploy(deploy) => Ok(ContractAction {
-                            address: serialize_contract_address_v9(ContractAddressV9(address(
-                                &deploy,
-                            )?))?,
-                            segment,
-                            has_guaranteed_transcript: false,
-                            raw_entry_point: None,
-                            attributes: ContractAttributes::Deploy,
-                        }),
-
-                        ContractActionV9::Call(call) => {
-                            let address = serialize_contract_address_v9(call.address)?;
-                            let entry_point = decode_entry_point(call.entry_point.as_ref());
-
-                            Ok(ContractAction {
-                                address,
+                    .enumerate()
+                    .map(
+                        |(index, (segment, contract_action))| match contract_action {
+                            ContractActionV9::Deploy(deploy) => Ok(ContractAction {
+                                address: serialize_contract_address_v9(ContractAddressV9(
+                                    address(&deploy)?,
+                                ))?,
+                                index: index as u32,
                                 segment,
-                                has_guaranteed_transcript: call.guaranteed_transcript.is_some(),
-                                raw_entry_point: Some(call.entry_point.as_ref().to_vec().into()),
-                                attributes: ContractAttributes::Call { entry_point },
-                            })
-                        }
+                                has_guaranteed_transcript: false,
+                                raw_entry_point: None,
+                                attributes: ContractAttributes::Deploy,
+                            }),
+                            ContractActionV9::Call(call) => {
+                                let address = serialize_contract_address_v9(call.address)?;
+                                let entry_point = decode_entry_point(call.entry_point.as_ref());
 
-                        ContractActionV9::Maintain(update) => Ok(ContractAction {
-                            address: serialize_contract_address_v9(update.address)?,
-                            segment,
-                            has_guaranteed_transcript: false,
-                            raw_entry_point: None,
-                            attributes: ContractAttributes::Update,
-                        }),
-                    })
+                                Ok(ContractAction {
+                                    address,
+                                    index: index as u32,
+                                    segment,
+                                    has_guaranteed_transcript: call.guaranteed_transcript.is_some(),
+                                    raw_entry_point: Some(
+                                        call.entry_point.as_ref().to_vec().into(),
+                                    ),
+                                    attributes: ContractAttributes::Call { entry_point },
+                                })
+                            }
+                            ContractActionV9::Maintain(update) => Ok(ContractAction {
+                                address: serialize_contract_address_v9(update.address)?,
+                                index: index as u32,
+                                segment,
+                                has_guaranteed_transcript: false,
+                                raw_entry_point: None,
+                                attributes: ContractAttributes::Update,
+                            }),
+                        },
+                    )
                     .collect(),
 
                 TransactionV9::ClaimRewards(_) => Ok(vec![]),
@@ -242,38 +254,46 @@ impl<D: DB> Transaction<D> {
             Self::V10(transaction) => match transaction {
                 TransactionV10::Standard(standard_transaction) => standard_transaction
                     .actions()
-                    .map(|(segment, contract_action)| match contract_action {
-                        ContractActionV10::Deploy(deploy) => Ok(ContractAction {
-                            address: serialize_contract_address_v10(ContractAddressV10(address(
-                                &deploy,
-                            )?))?,
-                            segment,
-                            has_guaranteed_transcript: false,
-                            raw_entry_point: None,
-                            attributes: ContractAttributes::Deploy,
-                        }),
-
-                        ContractActionV10::Call(call) => {
-                            let address = serialize_contract_address_v10(call.address)?;
-                            let entry_point = decode_entry_point(call.entry_point.as_ref());
-
-                            Ok(ContractAction {
-                                address,
+                    .enumerate()
+                    .map(
+                        |(index, (segment, contract_action))| match contract_action {
+                            ContractActionV10::Deploy(deploy) => Ok(ContractAction {
+                                address: serialize_contract_address_v10(ContractAddressV10(
+                                    address(&deploy)?,
+                                ))?,
+                                index: index as u32,
                                 segment,
-                                has_guaranteed_transcript: call.guaranteed_transcript.is_some(),
-                                raw_entry_point: Some(call.entry_point.as_ref().to_vec().into()),
-                                attributes: ContractAttributes::Call { entry_point },
-                            })
-                        }
+                                has_guaranteed_transcript: false,
+                                raw_entry_point: None,
+                                attributes: ContractAttributes::Deploy,
+                            }),
 
-                        ContractActionV10::Maintain(update) => Ok(ContractAction {
-                            address: serialize_contract_address_v10(update.address)?,
-                            segment,
-                            has_guaranteed_transcript: false,
-                            raw_entry_point: None,
-                            attributes: ContractAttributes::Update,
-                        }),
-                    })
+                            ContractActionV10::Call(call) => {
+                                let address = serialize_contract_address_v10(call.address)?;
+                                let entry_point = decode_entry_point(call.entry_point.as_ref());
+
+                                Ok(ContractAction {
+                                    address,
+                                    index: index as u32,
+                                    segment,
+                                    has_guaranteed_transcript: call.guaranteed_transcript.is_some(),
+                                    raw_entry_point: Some(
+                                        call.entry_point.as_ref().to_vec().into(),
+                                    ),
+                                    attributes: ContractAttributes::Call { entry_point },
+                                })
+                            }
+
+                            ContractActionV10::Maintain(update) => Ok(ContractAction {
+                                address: serialize_contract_address_v10(update.address)?,
+                                index: index as u32,
+                                segment,
+                                has_guaranteed_transcript: false,
+                                raw_entry_point: None,
+                                attributes: ContractAttributes::Update,
+                            }),
+                        },
+                    )
                     .collect(),
 
                 TransactionV10::ClaimRewards(_) => Ok(vec![]),
@@ -622,6 +642,38 @@ mod tests {
                 Transaction::deserialize(&raw, ledger_version)?.hash()
             };
             assert_eq!(hash.as_ref(), Sha256::digest(&raw).as_slice(), "{file}");
+        }
+
+        Ok(())
+    }
+
+    /// A contract action's index is its ordinal in the transaction's actions, so every action is
+    /// numbered, in order, before any is dropped. Every fixture has one action, so ordinals past 0
+    /// are not checked until a fixture with more is recorded.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn contract_action_indices_are_ordinals() -> Result<(), BoxError> {
+        let _ledger_db = init_ledger_db().await?;
+
+        let fixtures = [
+            ("v8_regular_tx_deploy_undeployed.raw", LedgerVersion::V8),
+            ("v9_regular_tx_devnet_182048.raw", LedgerVersion::V9),
+            ("v9_regular_tx_devnet_210505.raw", LedgerVersion::V9),
+            ("v10_regular_tx_deploy_undeployed.raw", LedgerVersion::V10),
+        ];
+        for (file, ledger_version) in fixtures {
+            let raw = fs::read(format!("{}/tests/{file}", env!("CARGO_MANIFEST_DIR")))?;
+            let contract_actions =
+                Transaction::deserialize(&raw, ledger_version)?.contract_actions()?;
+
+            assert!(!contract_actions.is_empty(), "{file} has contract actions");
+            assert_eq!(
+                contract_actions
+                    .iter()
+                    .map(|action| action.index)
+                    .collect::<Vec<_>>(),
+                (0..contract_actions.len() as u32).collect::<Vec<_>>(),
+                "{file}"
+            );
         }
 
         Ok(())
