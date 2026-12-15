@@ -14,6 +14,7 @@
     "test:integration": "vitest run --project integration",
     "test:sync": "vitest run --project sync",
     "test:unit": "vitest run --project unit",
+    "test:merge-reports": "bash ../scripts/merge-test-reports.sh",
     "test:ui": "vitest --ui --project smoke --project e2e --project integration",
     "test:coverage": "vitest run --coverage --project smoke --project e2e --project integration",
     "coverage:generate": "bun ./coverage/src/cli.ts generate",
@@ -73,7 +74,6 @@
     "typescript": "^5.9.3",
     "vitest": "^4.1.10",
     "ws": "^8.23.1",
-    "xmlbuilder2": "^4.0.3",
     "zod": "^4.6.7"
   },
   "overrides": {

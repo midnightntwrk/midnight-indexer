@@ -14,7 +14,6 @@
 // limitations under the License.
 
 import { defineConfig } from 'vitest/config';
-import CustomJUnitReporter from './utils/reporters/custom-junit/custom-junit-reporter';
 import RunLastSequencer from './setup/run-last-sequencer';
 
 // Optional cap on Vitest's worker pool. When `VITEST_MAX_WORKERS` is set,
@@ -43,6 +42,28 @@ function parseMaxWorkers(raw: string | undefined): number | string | undefined {
 }
 const maxWorkers = parseMaxWorkers(process.env.VITEST_MAX_WORKERS);
 
+// Where this invocation writes its reports. Every invocation writes the same
+// files by default, so a second one overwrites the first. `REPORT_NAME` gives
+// an invocation its own directory, `reports/<name>/`, and a blob in
+// `reports/blob/`; `bun run test:merge-reports` then combines the blobs into
+// the default files, which `coverage:generate` reads, and deletes the blobs.
+// The merge adds the blobs up without de-duplicating, so the named runs must
+// cover different test files.
+// Upper-case letters are rejected: on a case-insensitive filesystem `Smoke`
+// and `smoke` are one directory and one blob, and the second run would
+// silently replace the first.
+function parseReportName(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(raw) || ['blob', 'junit', 'json'].includes(raw)) {
+    throw new Error(
+      `REPORT_NAME must be a lower-case directory name (a-z, 0-9, ".", "_", "-") other than "blob", "junit" or "json", got: ${JSON.stringify(raw)}`,
+    );
+  }
+  return raw;
+}
+const reportName = parseReportName(process.env.REPORT_NAME);
+const reportDir = reportName ? `./reports/${reportName}` : './reports';
+
 // Main Vitest configuration - common settings and projects
 // - smoke tests: quick health checks, no cache warmup
 // - e2e tests: includes global setup for toolkit cache warmup
@@ -55,19 +76,23 @@ export default defineConfig({
     // Root-level reporters for all projects
     reporters: [
       'tree',
-      new CustomJUnitReporter(),
       [
         'junit',
-        {
-          outputFile: './reports/junit/test-results.xml',
-        },
+        { outputFile: `${reportDir}/${reportName ? 'junit.xml' : 'junit/test-results.xml'}` },
       ],
       [
         'json',
-        {
-          outputFile: './reports/json/test-results.json',
-        },
+        { outputFile: `${reportDir}/${reportName ? 'results.json' : 'json/test-results.json'}` },
       ],
+      ...(reportName
+        ? [
+            ['blob', { outputFile: `./reports/blob/${reportName}.json` }] as [
+              'blob',
+              { outputFile: string },
+            ],
+          ]
+        : []),
+      ...(process.env.GITHUB_ACTIONS === 'true' ? ['github-actions' as const] : []),
     ],
     // Note: slowTestThreshold per-project doesn't work in Vitest 3.2.4
     // Setting a single threshold for all projects
