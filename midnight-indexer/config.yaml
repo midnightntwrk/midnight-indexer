@@ -102,6 +102,9 @@ infra:
   api:
     address: "0.0.0.0"
     port: 8088
+    # Also bounds WebSocket messages, frames and inflated deflate messages. Raise it if a
+    # client's subscribe messages approach it, e.g. subscriptions whose arguments grow with
+    # wallet size.
     request_body_limit: "1MiB"
     max_complexity: 200
     max_depth: 15
