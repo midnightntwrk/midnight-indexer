@@ -1,0 +1,4 @@
+# Supply-chain cooldown, matching dependabot's 7 days. The resolver skips crate versions published
+# more recently unless Cargo.lock already pins them.
+[registry]
+global-min-publish-age = "7 days"

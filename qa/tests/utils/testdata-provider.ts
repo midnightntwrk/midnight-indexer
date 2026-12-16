@@ -126,6 +126,7 @@ class TestDataProvider {
   private unshieldedAddresses: Record<string, string>;
   private customUnshieldedTokenTypes: string[] | null;
   private multiUtxoCandidates: MultiUtxoCandidate[] | null;
+  /** `null` until first read; `undefined` when this environment has no fixture file. */
 
   constructor() {
     this.cardanoRewardAddresses = {};

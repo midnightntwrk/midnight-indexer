@@ -86,7 +86,7 @@ runs:
         fi
         emit indexer_tag "$indexer_tag"
 
-        # The newest supported node, as ci-cloud's e2e pre-pull takes it. The QA
+        # The newest supported node, as ci's e2e pre-pull takes it. The QA
         # harness defaults to the second line instead (_lib.sh resolve_node_tag,
         # model.ts readSupportedNodeVersion) - so qa-integration-tests forwards
         # this tag to the test process rather than letting that default apply.

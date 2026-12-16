@@ -16,9 +16,9 @@
 //! Only ever deserialize in-memory states into [DefaultContractState]. Deserializing into
 //! [LedgerDbContractState] would allocate nodes into the *shared* ledger arena, and those spill to
 //! disk via storage-core's `flush_cache_evictions_to_db`, where only chain-indexer's `gc()` can
-//! reclaim them — and in cloud deployments indexer-api shares that same database. This is enforced
-//! by construction: [ContractState::deserialize] exists only for [DefaultContractState], and
-//! states from the ledger arena are obtained with [LedgerDbContractState::load] instead.
+//! reclaim them. This is enforced by construction: [ContractState::deserialize] exists only for
+//! [DefaultContractState], and states from the ledger arena are obtained with
+//! [LedgerDbContractState::load] instead.
 
 use crate::{
     domain::{
@@ -31,12 +31,18 @@ use crate::{
 use fastrace::trace;
 use midnight_coin_structure_v2::coin::TokenType as MidnightTokenType;
 use midnight_coin_structure_v3::coin::TokenType as MidnightTokenTypeV9;
+use midnight_coin_structure_v4::coin::TokenType as MidnightTokenTypeV10;
 use midnight_onchain_runtime_v3::state::ContractState as ContractStateV3;
 // v8's maintenance authority committee is `Vec<VerifyingKey>` (Schnorr only). v9 generalised it to
 // a `ContractMaintenanceVerifyingKey` enum (Schnorr | ECDSA), re-exported by the v9 runtime.
 use midnight_onchain_runtime_v4::state::{
     ContractMaintenanceVerifyingKey as ContractMaintenanceVerifyingKeyV4,
     ContractState as ContractStateV4,
+};
+// v10 keeps v9's maintenance authority shape.
+use midnight_onchain_runtime_v5::state::{
+    ContractMaintenanceVerifyingKey as ContractMaintenanceVerifyingKeyV5,
+    ContractState as ContractStateV5,
 };
 use midnight_serialize_v1::{GLOBAL_TAG, Tagged, tagged_deserialize};
 use midnight_storage_core_v1::{
@@ -73,6 +79,7 @@ pub type LedgerDbContractState = ContractState<v1_1::LedgerDb>;
 pub enum ContractState<D: DB = DefaultDB> {
     V3(Sp<ContractStateV3<D>, D>),
     V4(Sp<ContractStateV4<D>, D>),
+    V5(Sp<ContractStateV5<D>, D>),
 }
 
 // `Debug` and `Clone` are written out rather than derived: deriving would add `D: Debug` and
@@ -84,6 +91,7 @@ impl<D: DB> Debug for ContractState<D> {
         let (variant, hash) = match self {
             Self::V3(state) => ("V3", state.hash()),
             Self::V4(state) => ("V4", state.hash()),
+            Self::V5(state) => ("V5", state.hash()),
         };
 
         write!(
@@ -99,6 +107,7 @@ impl<D: DB> Clone for ContractState<D> {
         match self {
             Self::V3(state) => Self::V3(state.clone()),
             Self::V4(state) => Self::V4(state.clone()),
+            Self::V5(state) => Self::V5(state.clone()),
         }
     }
 }
@@ -116,6 +125,9 @@ impl<D: DB> ContractState<D> {
             Self::V4(state) => state
                 .tagged_serialize()
                 .map_err(|error| Error::Serialize("ContractStateV9", error)),
+            Self::V5(state) => state
+                .tagged_serialize()
+                .map_err(|error| Error::Serialize("ContractStateV10", error)),
         }
     }
 
@@ -172,6 +184,30 @@ impl<D: DB> ContractState<D> {
                         MidnightTokenTypeV9::Unshielded(_)
                         | MidnightTokenTypeV9::Shielded(_)
                         | MidnightTokenTypeV9::Dust => None,
+                    }
+                })
+                .collect(),
+            Self::V5(contract_state) => contract_state
+                .balance
+                .iter()
+                .filter_map(|entry| {
+                    // Read via deref: `Sp::into_inner` returns `None` for lazy or shared entries,
+                    // silently dropping all balances.
+                    let (token_type, amount) = &*entry;
+                    let (token_type, amount) = (**token_type, **amount);
+
+                    // Exhaustive, so a new token type variant has to be handled explicitly.
+                    match token_type {
+                        MidnightTokenTypeV10::Unshielded(unshielded) if amount > 0 => {
+                            Some(ContractBalance {
+                                token_type: unshielded.0.0.into(),
+                                amount,
+                            })
+                        }
+
+                        MidnightTokenTypeV10::Unshielded(_)
+                        | MidnightTokenTypeV10::Shielded(_)
+                        | MidnightTokenTypeV10::Dust => None,
                     }
                 })
                 .collect(),
@@ -233,6 +269,32 @@ impl<D: DB> ContractState<D> {
                     counter: authority.counter,
                 })
             }
+            Self::V5(contract_state) => {
+                let authority = &contract_state.maintenance_authority;
+                let committee = authority
+                    .committee
+                    .iter()
+                    .map(|key| {
+                        let (kind, key) = match key {
+                            ContractMaintenanceVerifyingKeyV5::Schnorr(key) => {
+                                (VerifyingKeyKind::Schnorr, key.tagged_serialize())
+                            }
+                            ContractMaintenanceVerifyingKeyV5::ECDSA(key) => {
+                                (VerifyingKeyKind::Ecdsa, key.tagged_serialize())
+                            }
+                        };
+                        let key =
+                            key.map_err(|error| Error::Serialize("VerifyingKeyV10", error))?;
+                        Ok(ContractMaintenanceVerifyingKey { kind, key })
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?;
+
+                Ok(ContractMaintenanceAuthority {
+                    committee,
+                    threshold: authority.threshold,
+                    counter: authority.counter,
+                })
+            }
         }
     }
 }
@@ -256,13 +318,18 @@ impl DefaultContractState {
                     .map_err(|error| Error::Deserialize("ContractStateV9", error))?;
                 Self::V4(contract_state)
             }
+            LedgerVersion::V10 => {
+                let contract_state = tagged_deserialize(&mut contract_state.as_ref())
+                    .map_err(|error| Error::Deserialize("ContractStateV10", error))?;
+                Self::V5(contract_state)
+            }
         };
 
         Ok(contract_state)
     }
 }
 
-impl LedgerDbContractState {
+impl<D: DB> ContractState<D> {
     /// Load the contract state at the given arena key, faulting in nodes only as they are
     /// touched. Use this for reads of individual fields, e.g. the maintenance authority.
     ///
@@ -287,9 +354,9 @@ impl LedgerDbContractState {
     }
 
     fn load_with_prefetch(key: &SerializedContractStateKey, prefetch: bool) -> Result<Self, Error> {
-        let storage = default_storage::<v1_1::LedgerDb>();
+        let storage = default_storage::<D>();
 
-        match ContractStateArenaKey::deserialize(key)? {
+        match ContractStateArenaKey::<D>::deserialize(key)? {
             ContractStateArenaKey::V3(arena_key) => {
                 if prefetch {
                     storage.with_backend(|b| b.pre_fetch(arena_key.key.hash(), None, true));
@@ -311,6 +378,16 @@ impl LedgerDbContractState {
 
                 Ok(Self::V4(contract_state))
             }
+            ContractStateArenaKey::V5(arena_key) => {
+                if prefetch {
+                    storage.with_backend(|b| b.pre_fetch(arena_key.key.hash(), None, true));
+                }
+                let contract_state = storage
+                    .get_lazy(&arena_key)
+                    .map_err(|error| Error::LoadContractState(key.to_owned(), error))?;
+
+                Ok(Self::V5(contract_state))
+            }
         }
     }
 }
@@ -319,16 +396,17 @@ impl LedgerDbContractState {
 ///
 /// The discrimination comes from the key's own tag: `Tagged for TypedArenaKey` yields
 /// `storage-key(<inner tag>)`, and the two `ContractState` versions tag themselves
-/// `contract-state[v6]` and `contract-state[v8]`. That matters because arena node payloads carry
+/// `contract-state[v6]`, `contract-state[v8]` and `contract-state[v9]`. That matters because arena node payloads carry
 /// no version tag and the two layouts are not compatible — `ContractMaintenanceAuthority` went
 /// from `Vec<VerifyingKey>` to `Vec<ContractMaintenanceVerifyingKey>`, an enum with a discriminant
 /// byte.
-pub(super) enum ContractStateArenaKey {
-    V3(TypedArenaKey<ContractStateV3<v1_1::LedgerDb>, Hasher>),
-    V4(TypedArenaKey<ContractStateV4<v1_1::LedgerDb>, Hasher>),
+pub(super) enum ContractStateArenaKey<D: DB = v1_1::LedgerDb> {
+    V3(TypedArenaKey<ContractStateV3<D>, D::Hasher>),
+    V4(TypedArenaKey<ContractStateV4<D>, D::Hasher>),
+    V5(TypedArenaKey<ContractStateV5<D>, D::Hasher>),
 }
 
-impl ContractStateArenaKey {
+impl<D: DB> ContractStateArenaKey<D> {
     pub(super) fn deserialize(key: &SerializedContractStateKey) -> Result<Self, Error> {
         if key.starts_with(V3_TAG.as_bytes()) {
             let arena_key = tagged_deserialize(&mut key.as_ref())
@@ -340,16 +418,33 @@ impl ContractStateArenaKey {
                 .map_err(|error| Error::Deserialize("ContractStateKeyV9", error))?;
 
             Ok(Self::V4(arena_key))
+        } else if key.starts_with(V5_TAG.as_bytes()) {
+            let arena_key = tagged_deserialize(&mut key.as_ref())
+                .map_err(|error| Error::Deserialize("ContractStateKeyV10", error))?;
+
+            Ok(Self::V5(arena_key))
         } else {
             Err(Error::UnknownContractStateKeyTag(key.to_owned()))
         }
     }
 
-    pub(super) fn hash(&self) -> &ArenaHash<Hasher> {
+    pub(super) fn hash(&self) -> &ArenaHash<D::Hasher> {
         match self {
             Self::V3(arena_key) => arena_key.key.hash(),
             Self::V4(arena_key) => arena_key.key.hash(),
+            Self::V5(arena_key) => arena_key.key.hash(),
         }
+    }
+}
+
+/// The root of a stored contract state: the hash its key refers to.
+impl TryFrom<&SerializedContractStateKey> for ArenaHash<Hasher> {
+    type Error = Error;
+
+    fn try_from(key: &SerializedContractStateKey) -> Result<Self, Error> {
+        Ok(ContractStateArenaKey::<v1_1::LedgerDb>::deserialize(key)?
+            .hash()
+            .to_owned())
     }
 }
 
@@ -361,6 +456,10 @@ static V3_TAG: LazyLock<String> =
 static V4_TAG: LazyLock<String> =
     LazyLock::new(tag_prefix::<TypedArenaKey<ContractStateV4<v1_1::LedgerDb>, Hasher>>);
 
+/// The tag prefix `tagged_serialize` writes ahead of a V10 contract state key.
+static V5_TAG: LazyLock<String> =
+    LazyLock::new(tag_prefix::<TypedArenaKey<ContractStateV5<v1_1::LedgerDb>, Hasher>>);
+
 fn tag_prefix<T>() -> String
 where
     T: Tagged,
@@ -370,11 +469,12 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::{
-        ByteArray, ContractBalance, LedgerVersion, TokenType,
-        ledger::{
-            DefaultContractState, TaggedSerializableExt, contract_state::ContractStateArenaKey,
+    use crate::{
+        domain::{
+            ByteArray, ContractBalance, LedgerVersion, TokenType,
+            ledger::{DefaultContractState, TaggedSerializableExt},
         },
+        infra::ledger_db::v1_1,
     };
     use midnight_base_crypto_v1::hash::HashOutput;
     use midnight_coin_structure_v2::coin::{
@@ -388,6 +488,8 @@ mod tests {
     use midnight_onchain_runtime_v4::state::ContractState as ContractStateV4;
     use midnight_storage_core_v1::{DefaultDB, arena::Sp};
     use std::fmt::Debug;
+
+    type ContractStateArenaKey = super::ContractStateArenaKey<v1_1::LedgerDb>;
 
     #[test]
     fn test_balances_v8() {

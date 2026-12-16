@@ -12,7 +12,7 @@
 // limitations under the License.
 
 use crate::{
-    domain::storage::Storage,
+    domain::storage::wallet::WalletStorage,
     infra::api::{
         ApiResult, ContextExt, OptionExt, ResultExt,
         v4::{session_id::SessionId, viewing_key::ViewingKey},
@@ -35,10 +35,7 @@ impl<S> Default for Mutation<S> {
 }
 
 #[Object]
-impl<S> Mutation<S>
-where
-    S: Storage,
-{
+impl<S: WalletStorage> Mutation<S> {
     /// Connect the wallet with the given viewing key and return a session ID.
     #[trace]
     async fn connect(
@@ -60,7 +57,7 @@ where
             })
             .transpose()?;
 
-        let storage = cx.get_storage::<S>();
+        let storage = cx.get_wallet_storage::<S>();
 
         let session_id = storage
             .connect_wallet(&viewing_key, start_index)
@@ -89,7 +86,7 @@ where
             .try_into()
             .map_err_into_client_error(|| "invalid session ID")?;
 
-        let storage = cx.get_storage::<S>();
+        let storage = cx.get_wallet_storage::<S>();
 
         let wallet_id = storage
             .resolve_session_id(&session_id)

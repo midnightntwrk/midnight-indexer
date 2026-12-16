@@ -110,30 +110,12 @@ impl<const N: usize> Display for ByteArray<N> {
     }
 }
 
-#[cfg(feature = "cloud")]
-impl<const N: usize> Type<sqlx::Postgres> for ByteArray<N> {
-    fn type_info() -> <sqlx::Postgres as sqlx::Database>::TypeInfo {
-        <[u8; N] as Type<sqlx::Postgres>>::type_info()
-    }
-}
-
-#[cfg(feature = "standalone")]
 impl<const N: usize> Type<sqlx::Sqlite> for ByteArray<N> {
     fn type_info() -> <sqlx::Sqlite as sqlx::Database>::TypeInfo {
         <&[u8] as Type<sqlx::Sqlite>>::type_info()
     }
 }
 
-#[cfg(feature = "cloud")]
-impl<'r, const N: usize> sqlx::Decode<'r, sqlx::Postgres> for ByteArray<N> {
-    fn decode(
-        value: <sqlx::Postgres as sqlx::Database>::ValueRef<'r>,
-    ) -> Result<Self, sqlx::error::BoxDynError> {
-        <[u8; N] as sqlx::Decode<'r, sqlx::Postgres>>::decode(value).map(Self)
-    }
-}
-
-#[cfg(feature = "standalone")]
 impl<'r, const N: usize> sqlx::Decode<'r, sqlx::Sqlite> for ByteArray<N> {
     fn decode(
         value: <sqlx::Sqlite as sqlx::Database>::ValueRef<'r>,

@@ -5,7 +5,8 @@
     "format:check": "prettier --check '**/*.{js,jsx,json,ts,tsx,graphql,gql}' '!.tmp/**'",
     "lint": "eslint '**/*.{js,jsx,ts,tsx}'",
     "lint:fix": "eslint '**/*.{js,jsx,ts,tsx}' --fix",
-    "audit": "bun audit --audit-level=high",
+    "//audit": "GHSA-fc5q-39xc-vjpf (picomatch ReDoS, <=4.0.7) has no patched release yet. Remove the --ignore once a picomatch release above 4.0.7 is available.",
+    "audit": "bun audit --audit-level=high --ignore=GHSA-fc5q-39xc-vjpf",
     "compile-check": "tsc --noEmit",
     "test": "vitest run --project smoke --project e2e --project integration",
     "test:e2e": "vitest run --project e2e",
@@ -13,6 +14,7 @@
     "test:integration": "vitest run --project integration",
     "test:sync": "vitest run --project sync",
     "test:unit": "vitest run --project unit",
+    "test:merge-reports": "bash ../scripts/merge-test-reports.sh",
     "test:ui": "vitest --ui --project smoke --project e2e --project integration",
     "test:coverage": "vitest run --coverage --project smoke --project e2e --project integration",
     "coverage:generate": "bun ./coverage/src/cli.ts generate",
@@ -34,16 +36,15 @@
     ]
   },
   "dependencies": {
-    "@midnight-ntwrk/compact-runtime": "0.16.0",
-    "@midnight-ntwrk/midnight-js-contracts": "4.1.1",
-    "@midnight-ntwrk/midnight-js-http-client-proof-provider": "4.1.1",
-    "@midnight-ntwrk/midnight-js-indexer-public-data-provider": "4.1.1",
-    "@midnight-ntwrk/midnight-js-network-id": "4.1.1",
-    "@midnight-ntwrk/midnight-js-node-zk-config-provider": "4.1.1",
-    "@midnight-ntwrk/midnight-js-protocol": "4.1.1",
-    "@midnight-ntwrk/midnight-js-types": "4.1.1",
-    "@midnightntwrk/wallet-sdk": "^1.2.0",
-    "@shieldedtech/moth-wallet": "0.13.1-canary.20260917165053-023b847",
+    "@midnight-ntwrk/compact-runtime": "0.21.0",
+    "@midnight-ntwrk/midnight-js-contracts": "5.0.1",
+    "@midnight-ntwrk/midnight-js-http-client-proof-provider": "5.0.1",
+    "@midnight-ntwrk/midnight-js-indexer-public-data-provider": "5.0.1",
+    "@midnight-ntwrk/midnight-js-node-zk-config-provider": "5.0.1",
+    "@midnight-ntwrk/midnight-js-protocol": "5.0.1",
+    "@midnight-ntwrk/midnight-js-types": "5.0.1",
+    "@midnightntwrk/wallet-sdk": "2.0.1",
+    "@shieldedtech/moth-wallet": "0.15.0-next.20261104215904-5ce169b",
     "rxjs": "7.8.2"
   },
   "devDependencies": {
@@ -72,12 +73,13 @@
     "testcontainers": "^12.1.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.10",
-    "ws": "^8.21.1",
-    "xmlbuilder2": "^4.0.3",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "overrides": {
+    "ws": "^8.23.1",
     "minimatch": "^10.2.5",
+    "cross-spawn": "^7.1.2",
     "brace-expansion": "^5.0.11",
     "undici": "^8.12.3",
     "@grpc/grpc-js": "^1.14.5",
@@ -87,6 +89,9 @@
     "@midnight-ntwrk/ledger-v8": "8.1.0",
     "@midnight-ntwrk/onchain-runtime-v3": "3.0.0",
     "@scure/base": "2.2.0",
-    "vite": "^8.3.5"
+    "vite": "^8.3.5",
+    "@midnightntwrk/ledger-v9": "1.0.2",
+    "@midnightntwrk/wallet-sdk": "2.0.1",
+    "@midnightntwrk/onchain-runtime-v4": "4.0.2"
   }
 }

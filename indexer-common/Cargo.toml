@@ -1,18 +1,16 @@
 [package]
 name          = "indexer-common"
-version       = "0.1.0"
-description   = "Common Indexer functionality"
+version       = { workspace = true }
+description   = { workspace = true }
 edition       = { workspace = true }
 license       = { workspace = true }
 readme        = { workspace = true }
-homepage      = { workspace = true }
 repository    = { workspace = true }
 documentation = { workspace = true }
 publish       = { workspace = true }
 
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = [ "--cfg", "docsrs" ]
+[lints]
+workspace = true
 
 [dependencies]
 # ledger v8 + shared
@@ -36,6 +34,13 @@ midnight-onchain-state_v4    = { workspace = true }
 midnight-storage_v3          = { workspace = true, features = [ "state-translation" ] }
 midnight-transient-crypto_v3 = { workspace = true }
 midnight-zswap_v9            = { workspace = true }
+midnight-coin-structure_v4   = { workspace = true }
+midnight-ledger_v10          = { workspace = true }
+midnight-onchain-runtime_v5  = { workspace = true }
+midnight-onchain-state_v5    = { workspace = true, features = [ "public-internal-structure" ] }
+midnight-storage_v4          = { workspace = true, features = [ "state-translation" ] }
+midnight-transient-crypto_v4 = { workspace = true }
+midnight-zswap_v10           = { workspace = true }
 # The ledger team's v8->v9 translation table, which is not on crates.io. Keep
 # this tag equal to the node's (`midnight-node`'s workspace Cargo.toml): the
 # indexer re-derives the translated arena root and compares it against the
@@ -44,9 +49,11 @@ midnight-zswap_v9            = { workspace = true }
 # `midnight-onchain-state` instance per ledger major and one
 # `midnight-storage-core` arena with the rest of the graph.
 v8-to-v9-state-translation = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "state-translation-v8-v9-node-2.1.101" }
+# The ledger team's v9->v10 table, pinned to the commit `node-3.0.0-beta.1` migrates with. It is
+# untagged, so it is pinned by rev; its ledger 10 side resolves through the workspace patches.
+v9-to-v10-state-translation = { git = "https://github.com/midnightntwrk/midnight-ledger", rev = "7ab0f1077d1347fd4fcc364c28088c103acff39b" }
 anyhow                       = { workspace = true, optional = true }
-async-nats                   = { workspace = true, optional = true }
-chacha20poly1305             = { workspace = true, features = [ "std" ] }
+chacha20poly1305             = { workspace = true, features = [ "std", "getrandom" ] }
 const-hex                    = { workspace = true, features = [ "serde" ] }
 derive_more                  = { workspace = true, features = [ "as_ref", "debug", "deref", "display", "from", "into" ] }
 fastrace                     = { workspace = true }
@@ -54,7 +61,6 @@ fastrace-opentelemetry       = { workspace = true }
 fastrace-tracing             = { workspace = true }
 figment                      = { workspace = true, features = [ "env", "yaml" ] }
 futures                      = { workspace = true }
-humantime-serde              = { workspace = true }
 indoc                        = { workspace = true }
 itertools                    = { workspace = true }
 log                          = { workspace = true, features = [ "kv_std" ] }
@@ -63,24 +69,23 @@ metrics                      = { workspace = true }
 metrics-exporter-prometheus  = { workspace = true, features = [ "http-listener" ] }
 opentelemetry                = { workspace = true }
 opentelemetry_sdk            = { workspace = true }
-opentelemetry-otlp           = { workspace = true, features = [ "grpc-tonic" ] }
-parity-scale-codec           = { workspace = true }
+opentelemetry-otlp           = { workspace = true, features = [ "grpc-tonic", "trace" ] }
+parity-scale-codec           = { workspace = true, features = [ "std" ] }
+parking_lot                  = { workspace = true }
 # midnight-ledger's `Rng`/`CryptoRng` bounds require rand 0.8.
-rand                         = { version = "0.8", optional = true }
+rand                         = { version = "0.8", default-features = false, optional = true }
 secrecy                      = { workspace = true, features = [ "serde" ] }
 serde                        = { workspace = true, features = [ "derive" ] }
 serde_json                   = { workspace = true }
-serde_with                   = { workspace = true, optional = true }
 sha2                         = { workspace = true }
-sqlx                         = { workspace = true, features = [ "runtime-tokio", "uuid" ] }
+sqlx                         = { workspace = true, features = [ "json", "runtime-tokio", "sqlite", "uuid", "migrate", "macros" ] }
 tempfile                     = { workspace = true, optional = true }
-testcontainers               = { workspace = true, optional = true }
-testcontainers-modules       = { workspace = true, optional = true, features = [ "postgres" ] }
 thiserror                    = { workspace = true }
 tokio                        = { workspace = true, features = [ "rt", "time" ] }
 tracing                      = { workspace = true }
 tracing-subscriber           = { workspace = true, features = [ "registry" ] }
 tokio-stream                 = { workspace = true, features = [ "sync" ] }
+tokio-util                   = { workspace = true }
 trait-variant                = { workspace = true }
 uuid                         = { workspace = true }
 
@@ -90,23 +95,25 @@ uuid                         = { workspace = true }
 tikv-jemalloc-ctl = { workspace = true }
 tikv-jemallocator = { workspace = true }
 
+# Ledger v8 hashes with sha2 0.10, which uses the CPU's SHA-2 instructions on aarch64 only with
+# `asm`; on x86, and in sha2 0.11, they are detected at runtime. Enabling the feature here applies it
+# to every user of sha2 0.10 in the build.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+sha2_0_10 = { package = "sha2", version = "0.10", features = [ "asm" ] }
+
 [dev-dependencies]
 anyhow                 = { workspace = true }
 assert_matches         = { workspace = true }
-bip32                  = { workspace = true }
+bip32                  = { workspace = true, features = [ "alloc", "secp256k1" ] }
 criterion              = { workspace = true }
-rand                   = { version = "0.8" }
+rand                   = { version = "0.8", default-features = false }
 reqwest                = { workspace = true }
 tempfile               = { workspace = true }
-testcontainers         = { workspace = true }
-testcontainers-modules = { workspace = true, features = [ "postgres" ] }
 thiserror              = { workspace = true }
-tokio                  = { workspace = true, features = [ "macros", "rt-multi-thread" ] }
+tokio                  = { workspace = true, features = [ "macros", "rt-multi-thread", "sync" ] }
 
 [features]
-cloud      = [ "async-nats", "serde_with", "sqlx/postgres", "sqlx/tls-rustls" ]
-standalone = [ "sqlx/sqlite" ]
-testing    = [ "anyhow", "rand", "tempfile", "testcontainers", "testcontainers-modules" ]
+testing    = [ "anyhow", "rand", "tempfile" ]
 # Builds jemalloc with heap profiling support (Linux only). Profiling stays off until enabled at
 # run time through `MALLOC_CONF`; see docs/heap-profiling.md.
 jemalloc-profiling = [ "tikv-jemallocator/profiling" ]
@@ -114,4 +121,3 @@ jemalloc-profiling = [ "tikv-jemallocator/profiling" ]
 [[bench]]
 name              = "ledger_transaction"
 harness           = false
-required-features = [ "standalone" ]

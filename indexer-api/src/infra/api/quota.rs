@@ -96,7 +96,7 @@ impl SubscriptionQuotas {
     ) -> Result<SubscriptionGuard, QuotaError> {
         let max_concurrent = self.config.max_concurrent_per_connection.get();
         if per_connection_counter
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (current < max_concurrent).then_some(current + 1)
             })
             .is_err()

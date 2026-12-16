@@ -38,7 +38,6 @@ jobs:
     name: Indexer QA Integration Tests on undeployed
     uses: ./.github/workflows/qa-integration-tests-base-workflow.yml
     with:
-      target_env: undeployed
       ref: main
       node_tag: ${{ inputs.node_tag }}
       indexer_tag: ${{ inputs.indexer_tag }}
@@ -47,5 +46,3 @@ jobs:
     secrets:
       MIDNIGHTCI_PACKAGES_READ: ${{ secrets.MIDNIGHTCI_PACKAGES_READ }}
       APP__INFRA__SECRET: ${{ secrets.APP__INFRA__SECRET }}
-      APP__INFRA__STORAGE__PASSWORD: ${{ secrets.APP__INFRA__STORAGE__PASSWORD }}
-      APP__INFRA__PUB_SUB__PASSWORD: ${{ secrets.APP__INFRA__PUB_SUB__PASSWORD }}

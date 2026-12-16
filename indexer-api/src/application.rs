@@ -14,14 +14,17 @@
 use crate::domain::Api;
 use anyhow::Context as AnyhowContext;
 use futures::{TryStreamExt, future::ok};
-use indexer_common::domain::{BlockIndexed, NetworkId, Subscriber};
+use indexer_common::{
+    domain::{BlockIndexed, NetworkId, Subscriber},
+    telemetry::component as task,
+};
 use log::{debug, error, info};
 use serde::Deserialize;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::{select, task};
+use tokio::select;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {

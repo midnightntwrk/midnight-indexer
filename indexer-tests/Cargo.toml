@@ -1,40 +1,41 @@
 [package]
 name          = "indexer-tests"
-description   = "Tests for the Midnight Indexer"
+description   = { workspace = true }
 version       = { workspace = true }
 edition       = { workspace = true }
 license       = { workspace = true }
 readme        = { workspace = true }
-homepage      = { workspace = true }
 repository    = { workspace = true }
 documentation = { workspace = true }
 publish       = { workspace = true }
+
+[lints]
+workspace = true
 
 [dependencies]
 anyhow            = { workspace = true }
 clap              = { workspace = true, features = [ "derive" ] }
 derive_more       = { workspace = true, features = [ "display" ] }
 futures           = { workspace = true }
-graphql_client    = { workspace = true, features = [ "reqwest-rustls" ] }
+graphql_client    = { workspace = true, features = [ "reqwest-rustls", "graphql_query_derive" ] }
 indexer-api       = { path = "../indexer-api" }
 indexer-common    = { path = "../indexer-common" }
 itertools         = { workspace = true }
 reqwest           = { workspace = true, features = [ "json", "rustls" ] }
 serde             = { workspace = true, features = [ "derive" ] }
 serde_json        = { workspace = true }
-tokio             = { workspace = true, features = [ "macros", "process", "rt-multi-thread" ] }
+tokio             = { workspace = true, features = [ "macros", "net", "process", "rt-multi-thread" ] }
 tokio-stream      = { workspace = true }
 tokio-tungstenite = { workspace = true, features = [ "rustls-tls-webpki-roots" ] }
 
 [dev-dependencies]
 bech32                 = { workspace = true }
+chain-indexer          = { path = "../chain-indexer" }
 fs_extra               = { workspace = true }
+http                   = { workspace = true }
+indexer-common         = { path = "../indexer-common", features = [ "testing" ] }
 nix                    = { workspace = true, features = [ "signal" ] }
+subxt                  = { workspace = true, features = [ "jsonrpsee", "native" ] }
 tempfile               = { workspace = true }
 testcontainers         = { workspace = true }
-testcontainers-modules = { workspace = true, features = [ "postgres" ] }
 walkdir                = { workspace = true }
-
-[features]
-cloud      = [ "indexer-api/cloud" ]
-standalone = [ "indexer-api/standalone" ]

@@ -13,7 +13,6 @@
 
 //! Test support for building ledger transactions in code, classifying why the ledger rejects them, and initializing the ledger DB.
 
-#[cfg(any(feature = "cloud", feature = "standalone"))]
 use crate::infra::ledger_db;
 use crate::{
     domain::{LedgerVersion, SerializedTransaction, ledger::TaggedSerializableExt},
@@ -52,8 +51,23 @@ use midnight_ledger_v9::{
         SigningKey as SigningKeyV9, Transaction as TransactionV9,
     },
 };
+use midnight_ledger_v10::{
+    dust::{
+        DustActions as DustActionsV10, DustPublicKey as DustPublicKeyV10,
+        DustRegistration as DustRegistrationV10, DustSecretKey as DustSecretKeyV10,
+    },
+    error::{
+        MalformedTransaction as MalformedTransactionV10,
+        TransactionApplicationError as TransactionApplicationErrorV10,
+    },
+    structure::{
+        Intent as IntentV10, ProofPreimageMarker as ProofPreimageMarkerV10,
+        Signature as SignatureV10, SigningKey as SigningKeyV10, Transaction as TransactionV10,
+    },
+};
 use midnight_onchain_runtime_v3::cost_model::INITIAL_COST_MODEL as INITIAL_COST_MODEL_V8;
 use midnight_onchain_runtime_v4::cost_model::INITIAL_COST_MODEL as INITIAL_COST_MODEL_V9;
+use midnight_onchain_runtime_v5::cost_model::INITIAL_COST_MODEL as INITIAL_COST_MODEL_V10;
 use midnight_storage_core_v1::arena::Sp;
 use midnight_transient_crypto_v2::{
     commitment::PedersenRandomness as PedersenRandomnessV8,
@@ -71,21 +85,18 @@ use midnight_transient_crypto_v3::{
         Resolver as ResolverV9,
     },
 };
+use midnight_transient_crypto_v4::{
+    commitment::PedersenRandomness as PedersenRandomnessV10,
+    curve::Fr as FrV10,
+    proofs::{
+        KeyLocation as KeyLocationV10, Proof as ProofV10, ProofPreimage as ProofPreimageV10,
+        ProvingKeyMaterial as ProvingKeyMaterialV10, ProvingProvider as ProvingProviderV10,
+        Resolver as ResolverV10,
+    },
+};
 use rand::{SeedableRng, rngs::StdRng};
 use std::{error::Error as StdError, io, iter};
-#[cfg(feature = "standalone")]
 use tempfile::tempdir;
-#[cfg(feature = "cloud")]
-use {
-    crate::infra::{
-        migrations,
-        pool::postgres::{self, PostgresPool},
-    },
-    sqlx::postgres::PgSslMode,
-    std::time::Duration,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-    testcontainers_modules::postgres::Postgres,
-};
 
 /// Network ID of every transaction this module builds.
 pub const NETWORK_ID: &str = "undeployed";
@@ -132,6 +143,18 @@ pub fn malformed(error: &(dyn StdError + 'static)) -> Option<Malformed> {
                 )) => Some(Malformed::IntentTtlExpired),
                 TransactionApplicationError(
                     TransactionApplicationErrorV9::IntentTtlTooFarInFuture(..),
+                ) => Some(Malformed::IntentTtlTooFarInFuture),
+                OutOfDustValidityWindow { .. } => Some(Malformed::OutOfDustValidityWindow),
+                other => Some(Malformed::Other(other.to_string())),
+            }
+        } else if let Some(malformed) = error.downcast_ref::<MalformedTransactionV10<LedgerDb>>() {
+            use MalformedTransactionV10::*;
+            match malformed {
+                TransactionApplicationError(TransactionApplicationErrorV10::IntentTtlExpired(
+                    ..,
+                )) => Some(Malformed::IntentTtlExpired),
+                TransactionApplicationError(
+                    TransactionApplicationErrorV10::IntentTtlTooFarInFuture(..),
                 ) => Some(Malformed::IntentTtlTooFarInFuture),
                 OutOfDustValidityWindow { .. } => Some(Malformed::OutOfDustValidityWindow),
                 other => Some(Malformed::Other(other.to_string())),
@@ -230,48 +253,45 @@ pub async fn dust_registration(
                 .seal(rng)
                 .tagged_serialize()?
         }
+
+        LedgerVersion::V10 => {
+            let night_key = SigningKeyV10::Schnorr(SchnorrSigningKey::sample(&mut rng));
+            let registration = DustRegistrationV10 {
+                night_key: night_key.verifying_key(),
+                dust_address: Some(Sp::new(DustPublicKeyV10::from(DustSecretKeyV10::sample(
+                    &mut rng,
+                )))),
+                allow_fee_payment: 0,
+                signature: None,
+            };
+            let dust_actions = DustActionsV10::<SignatureV10, ProofPreimageMarkerV10, LedgerDb> {
+                spends: vec![].into(),
+                registrations: vec![registration].into(),
+                ctime: dust_ctime,
+            };
+            let intent = IntentV10::<_, _, PedersenRandomnessV10, _>::new(
+                &mut rng,
+                None,
+                None,
+                vec![],
+                vec![],
+                vec![],
+                Some(dust_actions),
+                ttl,
+            )
+            .sign(&mut rng, 1, &[], &[], &[night_key])
+            .map_err(|error| format!("sign intent: {error}"))?;
+
+            TransactionV10::from_intents(NETWORK_ID, [(1, intent)].into_iter().collect())
+                .prove(NoProofs, &INITIAL_COST_MODEL_V10)
+                .await
+                .map_err(|error| format!("prove: {error}"))?
+                .seal(rng)
+                .tagged_serialize()?
+        }
     };
 
     Ok(transaction)
-}
-
-/// Initializes the ledger DB on a fresh Postgres container and returns the container, which must outlive the ledger DB's use.
-///
-/// # Errors
-///
-/// Returns an error if the container cannot be started or the migrations cannot be run.
-#[cfg(feature = "cloud")]
-pub async fn init_ledger_db() -> Result<impl Sized, BoxError> {
-    let postgres_container = Postgres::default()
-        .with_db_name("indexer")
-        .with_user("indexer")
-        .with_password(env!("APP__INFRA__STORAGE__PASSWORD"))
-        .with_tag("17.1-alpine")
-        .start()
-        .await?;
-    let postgres_port = postgres_container.get_host_port_ipv4(5432).await?;
-
-    let config = postgres::Config {
-        host: "localhost".to_string(),
-        port: postgres_port,
-        dbname: "indexer".to_string(),
-        user: "indexer".to_string(),
-        password: env!("APP__INFRA__STORAGE__PASSWORD").into(),
-        sslmode: PgSslMode::Prefer,
-        max_connections: 10,
-        idle_timeout: Duration::from_secs(60),
-        max_lifetime: Duration::from_secs(5 * 60),
-    };
-    let pool = PostgresPool::new(config).await?;
-    migrations::postgres::run(&pool).await?;
-    ledger_db::init(
-        ledger_db::Config {
-            cache_max_nodes: 1_024,
-        },
-        pool,
-    );
-
-    Ok(postgres_container)
 }
 
 /// Initializes the ledger DB in a fresh temporary directory and returns the directory, which must outlive the ledger DB's use.
@@ -279,18 +299,19 @@ pub async fn init_ledger_db() -> Result<impl Sized, BoxError> {
 /// # Errors
 ///
 /// Returns an error if the directory or the ledger DB cannot be created.
-#[cfg(feature = "standalone")]
 pub async fn init_ledger_db() -> Result<impl Sized, BoxError> {
     let temp_dir = tempdir()?;
-    ledger_db::init(ledger_db::Config {
+    let config = ledger_db::Config {
         cache_max_nodes: 1_024,
         cnn_url: temp_dir
             .path()
             .join("ledger-db.sqlite")
             .display()
             .to_string(),
-    })
-    .await?;
+        ..Default::default()
+    };
+    ledger_db::init(config.clone()).await?;
+    ledger_db::init_read_only(config).await?;
 
     Ok(temp_dir)
 }
@@ -340,6 +361,34 @@ impl ProvingProviderV9 for NoProofs {
     }
 
     fn resolver(&self) -> &impl ResolverV9 {
+        self
+    }
+}
+
+impl ResolverV10 for NoProofs {
+    async fn resolve_key(&self, _key: KeyLocationV10) -> io::Result<Option<ProvingKeyMaterialV10>> {
+        unreachable!("test transactions carry no proofs")
+    }
+}
+
+impl ProvingProviderV10 for NoProofs {
+    async fn check(&self, _preimage: &ProofPreimageV10) -> anyhow::Result<Vec<Option<usize>>> {
+        unreachable!("test transactions carry no proofs")
+    }
+
+    async fn prove(
+        self,
+        _preimage: &ProofPreimageV10,
+        _overwrite_binding_input: Option<FrV10>,
+    ) -> anyhow::Result<ProofV10> {
+        unreachable!("test transactions carry no proofs")
+    }
+
+    fn split(&mut self) -> Self {
+        NoProofs
+    }
+
+    fn resolver(&self) -> &impl ResolverV10 {
         self
     }
 }

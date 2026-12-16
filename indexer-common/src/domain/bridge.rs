@@ -54,8 +54,8 @@ pub enum BridgeRecipientError {
 
 /// Discriminator for the c2m-bridge event variants.
 ///
-/// Persisted as a Postgres ENUM (`PROTOCOL_BRIDGE_EVENT_VARIANT`) and as a SQLite TEXT CHECK column
-/// to enable indexed filtering by variant without unpacking the per-variant payload.
+/// Persisted as a TEXT CHECK column to enable indexed filtering by variant without unpacking the
+/// per-variant payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[sqlx(type_name = "PROTOCOL_BRIDGE_EVENT_VARIANT", rename_all = "PascalCase")]
 pub enum BridgeEventVariant {

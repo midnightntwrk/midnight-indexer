@@ -19,15 +19,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 
-export type Flavour = 'cloud' | 'standalone';
-
-const KNOWN_FLAVOURS: readonly Flavour[] = ['cloud', 'standalone'];
-
 export interface UndeployedEnvironmentOptions {
   withData: boolean;
-  // Accept `string` (not just `Flavour`) so callers can forward an unvalidated
-  // env var; the constructor performs the runtime check.
-  flavour?: string;
 }
 
 const READY_URL = 'http://localhost:8088/ready';
@@ -56,28 +49,10 @@ const GENESIS_BLOCK_PRODUCTION_WAIT_MS = 30_000;
  */
 export class UndeployedEnvironmentManager {
   private readonly withData: boolean;
-  private readonly flavour: Flavour;
   private startedByUs = false;
 
   constructor(options: UndeployedEnvironmentOptions) {
     this.withData = options.withData;
-    const requested = options.flavour ?? 'cloud';
-    if (!KNOWN_FLAVOURS.includes(requested as Flavour)) {
-      throw new Error(
-        `[undeployed] Unknown FLAVOUR='${requested}'. ` +
-          `Expected one of: ${KNOWN_FLAVOURS.join(', ')}.`,
-      );
-    }
-    this.flavour = requested as Flavour;
-    if (this.flavour === 'standalone') {
-      // TODO: phase 2 — the existing scripts hardcode `--profile cloud`. Wiring
-      // standalone requires either a script modification or a Node-side docker
-      // compose invocation that accepts the profile inline.
-      throw new Error(
-        'FLAVOUR=standalone is not yet supported by the test framework provisioner. ' +
-          'Use FLAVOUR=cloud (or omit) for now.',
-      );
-    }
   }
 
   /**
@@ -184,7 +159,7 @@ export class UndeployedEnvironmentManager {
 
     const repoRoot = this.resolveRepoRoot();
     console.log('[undeployed] Tearing down stack (docker compose down)...');
-    const result = spawnSync('docker', ['compose', '--profile', this.flavour, 'down'], {
+    const result = spawnSync('docker', ['compose', 'down', '--remove-orphans'], {
       cwd: repoRoot,
       stdio: 'inherit',
       env: process.env,

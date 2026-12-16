@@ -5,9 +5,14 @@ Maintainer and contributor guides. For local setup see the top-level
 
 ## Architecture & testing
 
-- [Architecture](./architecture.md) - the data flow, NATS's role, and run modes.
+- [Architecture](./architecture.md) - the data flow, the in-process channels, and supervision.
 - [Testing & node consistency](./testing.md) - the runtime root-match guard and the
   test layers.
+
+## Operations
+
+- [Operating the indexer](./operations.md) - the two database files, volumes, backup and
+  restore, signals and exit codes, ports, running the bare binary.
 
 ## Releasing & version upgrades
 

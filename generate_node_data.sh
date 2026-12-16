@@ -36,14 +36,14 @@ readonly node_dir="$(pwd)/.node/$node_version"
 # release binds one onchain-runtime/ledger major via a fixed compact-runtime
 # dependency, and compact-runtime's own version check demands an EXACT minor
 # match under its 0.x versioning, so there is no forward- or
-# backward-compatible choice here — one compactc version per ledger line,
-# full stop.
+# backward-compatible choice here — one compactc version per toolkit line.
 #
 #   ledger | node/toolkit line          | compactc    | compact-runtime
 #   -------|-----------------------------|-------------|----------------
 #   v8     | 1.x                         | 0.30.0      | 0.15.0
 #   v9     | 2.1.0-beta.1 to 2.1.0       | 0.33.0-rc.2 | 0.18.0-rc.1
 #   v9     | 2.1.100+                    | 0.35.0      | 0.20.0
+#   v10    | 3.0.*                       | 0.37.0      | ledger 10 build
 #
 # The default follows node_version per the table above; set COMPACTC_VERSION
 # to override it. Ledger tokens token-issuer mints go to whichever wallet its
@@ -51,6 +51,7 @@ readonly node_dir="$(pwd)/.node/$node_version"
 case "$node_version" in
     2.1.0*) default_compactc_version="0.33.0-rc.2" ;;
     2.1.*) default_compactc_version="0.35.0" ;;
+    3.0.*) default_compactc_version="0.37.0" ;;
     *) default_compactc_version="0.30.0" ;;
 esac
 readonly compactc_version="${COMPACTC_VERSION:-$default_compactc_version}"
@@ -184,6 +185,8 @@ docker run \
 rm -rf "$token_issuer_build_dir"
 
 # Start the node container.
+# Docker Desktop for Mac's VirtioFS bind mounts make the node's Landlock sandbox deny writes to its
+# own base path (midnightntwrk/midnight-node#2600).
 docker run \
     -d \
     --name node \
@@ -192,6 +195,7 @@ docker run \
     -e CFG_PRESET=dev \
     -e SIDECHAIN_BLOCK_BENEFICIARY="04bcf7ad3be7a5c790460be82a713af570f22e0f801f6659ab8e84a52be6969e" \
     -e THRESHOLD=0 \
+    $([[ "$(uname -s)" == Darwin ]] && echo "-e LANDLOCK=false") \
     -v $node_dir:/node \
     $node_image
 

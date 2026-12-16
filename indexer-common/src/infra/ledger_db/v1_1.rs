@@ -11,7 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::error::StdErrorExt;
+pub(crate) mod pinning;
+
+use crate::{error::StdErrorExt, infra::pool::sqlite::SqlitePool};
 use derive_more::Debug;
 use futures::TryStreamExt;
 use indoc::indoc;
@@ -28,52 +30,48 @@ use midnight_storage_core_v1::{
 #[cfg(test)]
 use midnight_storage_core_v1::{Storage, storable::SMALL_OBJECT_LIMIT};
 use sqlx::QueryBuilder;
-#[cfg(feature = "cloud")]
-use std::collections::HashSet;
-use std::{collections::HashMap, future::ready};
+use std::{
+    collections::{HashMap, HashSet},
+    future::ready,
+};
 use tokio::{runtime::Handle, task::block_in_place};
 
-// Serialized node bytes per Postgres insert. Far below Postgres' 1 GB limit on one parameter value,
-// it also bounds the memory a statement takes in the indexer and in Postgres.
-#[cfg(feature = "cloud")]
-const BATCH_BYTES: usize = 64 * 1024 * 1024;
 // Keys per SQLite `DELETE … IN (…)`, one bind each.
-#[cfg(feature = "standalone")]
 const BATCH_DELETE_SIZE: usize = SQLITE_MAX_BINDS;
 // Rows per SQLite `INSERT … VALUES`, two binds each.
-#[cfg(feature = "standalone")]
 const BATCH_INSERT_SIZE: usize = SQLITE_MAX_BINDS / 2;
-// Rows per Postgres statement taking its rows as array parameters.
-#[cfg(feature = "cloud")]
-const BATCH_ROWS: usize = 10_000;
 // SQLite's maximum number of binds per statement.
-#[cfg(feature = "standalone")]
 const SQLITE_MAX_BINDS: usize = 32_766;
 
-#[cfg(feature = "cloud")]
-type SqlxTransaction = sqlx::Transaction<'static, sqlx::Postgres>;
-
-#[cfg(feature = "standalone")]
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 
 #[derive(Debug)]
 pub struct LedgerDb {
-    #[cfg(feature = "cloud")]
-    pool: crate::infra::pool::postgres::PostgresPool,
-
-    #[cfg(feature = "standalone")]
-    pool: crate::infra::pool::sqlite::SqlitePool,
+    pool: SqlitePool,
 }
 
 impl LedgerDb {
-    #[cfg(feature = "cloud")]
-    pub fn new(pool: crate::infra::pool::postgres::PostgresPool) -> Self {
+    pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
 
-    #[cfg(feature = "standalone")]
-    pub fn new(pool: crate::infra::pool::sqlite::SqlitePool) -> Self {
-        Self { pool }
+    /// The number of gc roots, counted in the database rather than read back as [DB::get_roots]
+    /// does.
+    ///
+    /// Only root counts flushed to the database are seen: unlike storage-core's backend
+    /// `get_roots`, this does not apply changes still pending in its write cache, e.g. an unpersist
+    /// since the last flush.
+    pub fn root_count(&self) -> usize {
+        block_in_place(|| {
+            Handle::current().block_on(async {
+                let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ledger_db_roots")
+                    .fetch_one(&*self.pool)
+                    .await
+                    .unwrap_or_panic("cannot count roots");
+
+                count as usize
+            })
+        })
     }
 }
 
@@ -82,26 +80,7 @@ impl DB for LedgerDb {
     type ScanResumeHandle = ArenaHash<DefaultHasher>;
 
     fn get_node(&self, key: &ArenaHash<Self::Hasher>) -> Option<OnDiskObject<Self::Hasher>> {
-        block_in_place(|| {
-            Handle::current().block_on(async {
-                let query = indoc! {"
-                    SELECT object
-                    FROM ledger_db_nodes
-                    WHERE key = $1
-                "};
-
-                sqlx::query_as::<_, (Vec<u8>,)>(query)
-                    .bind(key.0.as_slice())
-                    .fetch_optional(&*self.pool)
-                    .await
-                    .unwrap_or_panic("cannot get node")
-                    .map(|(object,)| {
-                        OnDiskObject::<Self::Hasher>::deserialize(&mut object.as_slice(), 0)
-                    })
-                    .transpose()
-                    .unwrap_or_panic("cannot deserialize node as OnDiskObject")
-            })
-        })
+        get_node(&self.pool, key)
     }
 
     fn insert_node(&mut self, key: ArenaHash<Self::Hasher>, object: OnDiskObject<Self::Hasher>) {
@@ -158,6 +137,7 @@ impl DB for LedgerDb {
                 tx.commit()
                     .await
                     .unwrap_or_panic("commit transaction for delete node");
+                pinning::remove_pinned([key]);
             })
         })
     }
@@ -179,6 +159,8 @@ impl DB for LedgerDb {
                 let mut inserts = Vec::new();
                 let mut deletes = Vec::new();
                 let mut root_counts = Vec::new();
+                // The pins of this flush, which leave the queue once it is committed.
+                let mut pinning = pinning::Pinning::default();
 
                 for (key, update) in updates {
                     match update {
@@ -186,8 +168,10 @@ impl DB for LedgerDb {
                             flush_deletes(&mut tx, &mut deletes).await;
                             inserts.push((key, object));
                         }
+                        // A flush that deletes pins nothing as written.
                         DeleteNode => {
-                            flush_inserts(&mut tx, &mut inserts).await;
+                            pinning.evict(&key);
+                            flush_inserts(&mut tx, &mut inserts, &HashSet::new()).await;
                             deletes.push(key);
                         }
                         // Root counts live in `ledger_db_roots`, which no node insert or delete
@@ -196,13 +180,16 @@ impl DB for LedgerDb {
                     }
                 }
 
-                flush_inserts(&mut tx, &mut inserts).await;
+                let pinned = pinning.nodes(&inserts);
+                flush_inserts(&mut tx, &mut inserts, pinned).await;
                 flush_deletes(&mut tx, &mut deletes).await;
-                flush_root_counts(&mut tx, root_counts).await;
+                let pinned = pinning.roots(&root_counts);
+                flush_root_counts(&mut tx, root_counts, pinned).await;
 
                 tx.commit()
                     .await
                     .unwrap_or_panic("commit transaction for batch update");
+                pinning.commit();
             })
         })
     }
@@ -214,119 +201,14 @@ impl DB for LedgerDb {
     where
         I: Iterator<Item = ArenaHash<Self::Hasher>>,
     {
-        block_in_place(|| {
-            Handle::current().block_on(async {
-                let keys = keys.collect::<Vec<_>>();
-
-                if keys.is_empty() {
-                    return vec![];
-                }
-
-                #[cfg(feature = "cloud")]
-                {
-                    let query = indoc! {"
-                        SELECT key, object
-                        FROM ledger_db_nodes
-                        WHERE key = ANY($1::bytea[])
-                    "};
-
-                    let mut nodes = sqlx::query_as::<_, (Vec<u8>, Vec<u8>)>(query)
-                        .bind(keys.iter().map(|key| key.0.as_slice()).collect::<Vec<_>>())
-                        .fetch(&*self.pool)
-                        .and_then(|(key, object)| {
-                            let key_and_object =
-                                ArenaHash::<Self::Hasher>::deserialize(&mut key.as_slice(), 0)
-                                    .map_err(|error| sqlx::Error::Decode(error.into()))
-                                    .and_then(|key| {
-                                        let object = OnDiskObject::<Self::Hasher>::deserialize(
-                                            &mut object.as_slice(),
-                                            0,
-                                        )
-                                        .map_err(|error| sqlx::Error::Decode(error.into()));
-                                        object.map(|object| (key, object))
-                                    });
-                            ready(key_and_object)
-                        })
-                        .try_collect::<HashMap<_, _>>()
-                        .await
-                        .unwrap_or_panic("cannot batch get nodes");
-
-                    keys.into_iter()
-                        .map(|key| {
-                            let node = nodes.remove(&key);
-                            (key, node)
-                        })
-                        .collect()
-                }
-
-                #[cfg(feature = "standalone")]
-                {
-                    use sqlx::QueryBuilder;
-
-                    let query = indoc! {"
-                        SELECT key, object
-                        FROM ledger_db_nodes
-                        WHERE key IN (
-                    "};
-
-                    let mut query = QueryBuilder::new(query);
-                    let mut bindings = query.separated(", ");
-                    for key in &keys {
-                        bindings.push_bind(key.0.as_slice());
-                    }
-                    query.push(")");
-
-                    let mut nodes = query
-                        .build_query_as::<(Vec<u8>, Vec<u8>)>()
-                        .fetch(&*self.pool)
-                        .and_then(|(key, object)| {
-                            let key_and_object =
-                                ArenaHash::<Self::Hasher>::deserialize(&mut key.as_slice(), 0)
-                                    .map_err(|error| sqlx::Error::Decode(error.into()))
-                                    .and_then(|key| {
-                                        let object = OnDiskObject::<Self::Hasher>::deserialize(
-                                            &mut object.as_slice(),
-                                            0,
-                                        )
-                                        .map_err(|error| sqlx::Error::Decode(error.into()));
-                                        object.map(|object| (key, object))
-                                    });
-                            ready(key_and_object)
-                        })
-                        .try_collect::<HashMap<_, _>>()
-                        .await
-                        .unwrap_or_panic("cannot batch get nodes");
-
-                    keys.into_iter()
-                        .map(|key| {
-                            let node = nodes.remove(&key);
-                            (key, node)
-                        })
-                        .collect()
-                }
-            })
-        })
+        batch_get_nodes(&self.pool, keys)
     }
 
     fn get_root_count(&self, key: &ArenaHash<Self::Hasher>) -> u32 {
         block_in_place(|| {
-            Handle::current().block_on(async {
-                // Read the stored `count` column, not `count(1)`: the row-count aggregate
-                // is 0/1 (key is the primary key) and under-reports true counts >= 2, which
-                // storage-core's flush then drives negative. A missing row means count 0.
-                let query = indoc! {"
-                    SELECT count
-                    FROM ledger_db_roots
-                    WHERE key = $1
-                "};
-
-                sqlx::query_as::<_, (i64,)>(query)
-                    .bind(key.0.as_slice())
-                    .fetch_optional(&*self.pool)
-                    .await
-                    .unwrap_or_panic("cannot get root count")
-                    .map_or(0, |(count,)| count as u32)
-            })
+            Handle::current()
+                .block_on(get_root_count(&self.pool, key))
+                .unwrap_or_panic("cannot get root count")
         })
     }
 
@@ -348,50 +230,25 @@ impl DB for LedgerDb {
         })
     }
 
+    /// Reads every row of `ledger_db_roots` and decodes its key, so its cost grows with the number
+    /// of roots. storage-core's gc calls it once per cycle. To count the roots, use
+    /// [LedgerDb::root_count] instead.
     fn get_roots(&self) -> HashMap<ArenaHash<Self::Hasher>, u32> {
-        block_in_place(|| {
-            Handle::current().block_on(async {
-                let query = indoc! {"
-                    SELECT key, count
-                    FROM ledger_db_roots
-                "};
-
-                sqlx::query_as::<_, (Vec<u8>, i64)>(query)
-                    .fetch(&*self.pool)
-                    .and_then(|(key, count)| {
-                        let key = ArenaHash::<Self::Hasher>::deserialize(&mut key.as_slice(), 0)
-                            .map_err(|error| sqlx::Error::Decode(error.into()));
-                        ready(key.map(|key| (key, count as u32)))
-                    })
-                    .try_collect::<HashMap<_, _>>()
-                    .await
-                    .unwrap_or_panic("cannot get roots")
-            })
-        })
+        get_roots(&self.pool)
     }
 
     fn size(&self) -> usize {
-        block_in_place(|| {
-            Handle::current().block_on(async {
-                let query = indoc! {"
-                    SELECT count(1)
-                    FROM ledger_db_nodes
-                "};
-
-                let (count,) = sqlx::query_as::<_, (i64,)>(query)
-                    .fetch_one(&*self.pool)
-                    .await
-                    .unwrap_or_panic("cannot get size");
-
-                count as usize
-            })
-        })
+        size(&self.pool)
     }
 
     /// Called by storage-core's gc-v1 sweep phase (`gc.rs`): after marking
     /// reachable nodes, `gc()` scans the DB in batches, culls every scanned
     /// node not in the mark set, and uses the returned resume handle to pick
     /// up where a time-bounded pass left off. Not called by indexer code.
+    ///
+    /// Scans only the unpinned rows, which are all gc may cull: pinned rows are reachable from
+    /// roots that are never unpersisted. That leaves them out of every scan, which is only right
+    /// while gc's sweep is the sole caller; see the storage-core pin in the workspace manifest.
     fn scan(
         &self,
         resume_from: Option<Self::ScanResumeHandle>,
@@ -400,39 +257,7 @@ impl DB for LedgerDb {
         Vec<(ArenaHash<Self::Hasher>, OnDiskObject<Self::Hasher>)>,
         Option<Self::ScanResumeHandle>,
     ) {
-        block_in_place(|| {
-            Handle::current().block_on(async {
-                let mut query = QueryBuilder::new("SELECT key, object FROM ledger_db_nodes");
-                if let Some(handle) = resume_from.as_ref() {
-                    query.push(" WHERE key > ");
-                    query.push_bind(handle.0.as_slice());
-                }
-                query.push(" ORDER BY key LIMIT ");
-                query.push_bind(batch_size as i64);
-
-                let raw = query
-                    .build_query_as::<(Vec<u8>, Vec<u8>)>()
-                    .fetch_all(&*self.pool)
-                    .await
-                    .unwrap_or_panic("cannot scan ledger_db_nodes");
-
-                let batch = raw
-                    .into_iter()
-                    .map(|(key, object)| {
-                        let key = ArenaHash::<Self::Hasher>::deserialize(&mut key.as_slice(), 0)
-                            .unwrap_or_panic("cannot deserialize key as ArenaHash");
-                        let object =
-                            OnDiskObject::<Self::Hasher>::deserialize(&mut object.as_slice(), 0)
-                                .unwrap_or_panic("cannot deserialize node as OnDiskObject");
-                        (key, object)
-                    })
-                    .collect::<Vec<_>>();
-
-                let next_handle = batch.last().map(|(k, _)| k.clone());
-
-                (batch, next_handle)
-            })
-        })
+        scan(&self.pool, resume_from, batch_size)
     }
 }
 
@@ -443,6 +268,290 @@ impl Default for LedgerDb {
 }
 
 impl DummyArbitrary for LedgerDb {}
+
+/// A read-only handle on the ledger DB, for a storage-core `Storage` that only loads: the reads
+/// are the same as [LedgerDb]'s, and every write is unreachable. Its pool is meant to be opened
+/// read-only as well, so a write would fail at SQLite if it ever got that far.
+#[derive(Debug, Clone)]
+pub struct LedgerDbRo {
+    pub(crate) pool: SqlitePool,
+}
+
+impl LedgerDbRo {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl DB for LedgerDbRo {
+    type Hasher = DefaultHasher;
+    type ScanResumeHandle = ArenaHash<DefaultHasher>;
+
+    fn get_node(&self, key: &ArenaHash<Self::Hasher>) -> Option<OnDiskObject<Self::Hasher>> {
+        get_node(&self.pool, key)
+    }
+
+    fn insert_node(&mut self, _key: ArenaHash<Self::Hasher>, _object: OnDiskObject<Self::Hasher>) {
+        unreachable!("ledger DB is read-only")
+    }
+
+    fn delete_node(&mut self, _key: &ArenaHash<Self::Hasher>) {
+        unreachable!("ledger DB is read-only")
+    }
+
+    fn batch_update<I: Iterator<Item = (ArenaHash<Self::Hasher>, Update<Self::Hasher>)>>(
+        &mut self,
+        _updates: I,
+    ) {
+        unreachable!("ledger DB is read-only")
+    }
+
+    fn batch_get_nodes<I: Iterator<Item = ArenaHash<Self::Hasher>>>(
+        &self,
+        keys: I,
+    ) -> Vec<(ArenaHash<Self::Hasher>, Option<OnDiskObject<Self::Hasher>>)> {
+        batch_get_nodes(&self.pool, keys)
+    }
+
+    fn get_root_count(&self, key: &ArenaHash<Self::Hasher>) -> u32 {
+        block_in_place(|| {
+            Handle::current()
+                .block_on(get_root_count(&self.pool, key))
+                .unwrap_or_panic("cannot get root count")
+        })
+    }
+
+    fn set_root_count(&mut self, _key: ArenaHash<Self::Hasher>, _count: u32) {
+        unreachable!("ledger DB is read-only")
+    }
+
+    fn get_roots(&self) -> HashMap<ArenaHash<Self::Hasher>, u32> {
+        get_roots(&self.pool)
+    }
+
+    fn size(&self) -> usize {
+        size(&self.pool)
+    }
+
+    fn scan(
+        &self,
+        resume_from: Option<Self::ScanResumeHandle>,
+        batch_size: usize,
+    ) -> (
+        Vec<(ArenaHash<Self::Hasher>, OnDiskObject<Self::Hasher>)>,
+        Option<Self::ScanResumeHandle>,
+    ) {
+        scan(&self.pool, resume_from, batch_size)
+    }
+}
+
+impl Default for LedgerDbRo {
+    fn default() -> Self {
+        panic!("LedgerDbRo cannot be constructed by default");
+    }
+}
+
+impl DummyArbitrary for LedgerDbRo {}
+
+fn get_node(
+    pool: &SqlitePool,
+    key: &ArenaHash<DefaultHasher>,
+) -> Option<OnDiskObject<DefaultHasher>> {
+    block_in_place(|| {
+        Handle::current().block_on(async {
+            let query = indoc! {"
+                SELECT object
+                FROM ledger_db_nodes
+                WHERE key = $1
+            "};
+
+            sqlx::query_as::<_, (Vec<u8>,)>(query)
+                .bind(key.0.as_slice())
+                .fetch_optional(&**pool)
+                .await
+                .unwrap_or_panic("cannot get node")
+                .map(|(object,)| {
+                    OnDiskObject::<DefaultHasher>::deserialize(&mut object.as_slice(), 0)
+                })
+                .transpose()
+                .unwrap_or_panic("cannot deserialize node as OnDiskObject")
+        })
+    })
+}
+
+fn batch_get_nodes(
+    pool: &SqlitePool,
+    keys: impl Iterator<Item = ArenaHash<DefaultHasher>>,
+) -> Vec<(
+    ArenaHash<DefaultHasher>,
+    Option<OnDiskObject<DefaultHasher>>,
+)> {
+    block_in_place(|| {
+        Handle::current().block_on(async {
+            let keys = keys.collect::<Vec<_>>();
+
+            if keys.is_empty() {
+                return vec![];
+            }
+
+            {
+                use sqlx::QueryBuilder;
+
+                let query = indoc! {"
+                    SELECT key, object
+                    FROM ledger_db_nodes
+                    WHERE key IN (
+                "};
+
+                let mut query = QueryBuilder::new(query);
+                let mut bindings = query.separated(", ");
+                for key in &keys {
+                    bindings.push_bind(key.0.as_slice());
+                }
+                query.push(")");
+
+                let mut nodes = query
+                    .build_query_as::<(Vec<u8>, Vec<u8>)>()
+                    .fetch(&**pool)
+                    .and_then(|(key, object)| {
+                        let key_and_object =
+                            ArenaHash::<DefaultHasher>::deserialize(&mut key.as_slice(), 0)
+                                .map_err(|error| sqlx::Error::Decode(error.into()))
+                                .and_then(|key| {
+                                    let object = OnDiskObject::<DefaultHasher>::deserialize(
+                                        &mut object.as_slice(),
+                                        0,
+                                    )
+                                    .map_err(|error| sqlx::Error::Decode(error.into()));
+                                    object.map(|object| (key, object))
+                                });
+                        ready(key_and_object)
+                    })
+                    .try_collect::<HashMap<_, _>>()
+                    .await
+                    .unwrap_or_panic("cannot batch get nodes");
+
+                keys.into_iter()
+                    .map(|key| {
+                        let node = nodes.remove(&key);
+                        (key, node)
+                    })
+                    .collect()
+            }
+        })
+    })
+}
+
+/// The root count of the given key as stored in the ledger DB, `0` if it is no root. Changes not
+/// yet flushed are not counted.
+pub async fn get_root_count(
+    pool: &SqlitePool,
+    key: &ArenaHash<DefaultHasher>,
+) -> Result<u32, sqlx::Error> {
+    // Read the stored `count` column, not `count(1)`: the row-count aggregate is 0/1 (key is the
+    // primary key) and under-reports true counts >= 2, which storage-core's flush then drives
+    // negative. A missing row means count 0.
+    let query = indoc! {"
+        SELECT count
+        FROM ledger_db_roots
+        WHERE key = $1
+    "};
+
+    sqlx::query_as::<_, (i64,)>(query)
+        .bind(key.0.as_slice())
+        .fetch_optional(&**pool)
+        .await
+        .map(|count| count.map_or(0, |(count,)| count as u32))
+}
+
+fn get_roots(pool: &SqlitePool) -> HashMap<ArenaHash<DefaultHasher>, u32> {
+    block_in_place(|| {
+        Handle::current().block_on(async {
+            let query = indoc! {"
+                SELECT key, count
+                FROM ledger_db_roots
+            "};
+
+            sqlx::query_as::<_, (Vec<u8>, i64)>(query)
+                .fetch(&**pool)
+                .and_then(|(key, count)| {
+                    let key = ArenaHash::<DefaultHasher>::deserialize(&mut key.as_slice(), 0)
+                        .map_err(|error| sqlx::Error::Decode(error.into()));
+                    ready(key.map(|key| (key, count as u32)))
+                })
+                .try_collect::<HashMap<_, _>>()
+                .await
+                .unwrap_or_panic("cannot get roots")
+        })
+    })
+}
+
+fn size(pool: &SqlitePool) -> usize {
+    block_in_place(|| {
+        Handle::current().block_on(async {
+            let query = indoc! {"
+                SELECT count(1)
+                FROM ledger_db_nodes
+            "};
+
+            let (count,) = sqlx::query_as::<_, (i64,)>(query)
+                .fetch_one(&**pool)
+                .await
+                .unwrap_or_panic("cannot get size");
+
+            count as usize
+        })
+    })
+}
+
+/// Called by storage-core's gc-v1 sweep phase (`gc.rs`): after marking
+/// reachable nodes, `gc()` scans the DB in batches, culls every scanned
+/// node not in the mark set, and uses the returned resume handle to pick
+/// up where a time-bounded pass left off. Not called by indexer code.
+#[allow(clippy::type_complexity)]
+fn scan(
+    pool: &SqlitePool,
+    resume_from: Option<ArenaHash<DefaultHasher>>,
+    batch_size: usize,
+) -> (
+    Vec<(ArenaHash<DefaultHasher>, OnDiskObject<DefaultHasher>)>,
+    Option<ArenaHash<DefaultHasher>>,
+) {
+    block_in_place(|| {
+        Handle::current().block_on(async {
+            let mut query =
+                QueryBuilder::new("SELECT key, object FROM ledger_db_nodes WHERE NOT pinned");
+            if let Some(handle) = resume_from.as_ref() {
+                query.push(" AND key > ");
+                query.push_bind(handle.0.as_slice());
+            }
+            query.push(" ORDER BY key LIMIT ");
+            query.push_bind(batch_size as i64);
+
+            let raw = query
+                .build_query_as::<(Vec<u8>, Vec<u8>)>()
+                .fetch_all(&**pool)
+                .await
+                .unwrap_or_panic("cannot scan ledger_db_nodes");
+
+            let batch = raw
+                .into_iter()
+                .map(|(key, object)| {
+                    let key = ArenaHash::<DefaultHasher>::deserialize(&mut key.as_slice(), 0)
+                        .unwrap_or_panic("cannot deserialize key as ArenaHash");
+                    let object =
+                        OnDiskObject::<DefaultHasher>::deserialize(&mut object.as_slice(), 0)
+                            .unwrap_or_panic("cannot deserialize node as OnDiskObject");
+                    (key, object)
+                })
+                .collect::<Vec<_>>();
+
+            let next_handle = batch.last().map(|(k, _)| k.clone());
+
+            (batch, next_handle)
+        })
+    })
+}
 
 trait ResultExt<T> {
     fn unwrap_or_panic(self, msg: &'static str) -> T;
@@ -457,19 +566,29 @@ where
     }
 }
 
-// SQLite has no array parameters, so nodes are bound in chunks.
-#[cfg(feature = "standalone")]
+// SQLite has no array parameters, so nodes are bound in chunks. Nodes in `pinned` are inserted
+// pinned, and a stored node stays pinned.
 async fn flush_inserts<Hasher: WellBehavedHasher>(
     tx: &mut SqlxTransaction,
     inserts: &mut Vec<(ArenaHash<Hasher>, OnDiskObject<Hasher>)>,
+    pinned: &HashSet<ArenaHash<Hasher>>,
 ) {
     for chunk in inserts.chunks(BATCH_INSERT_SIZE) {
-        QueryBuilder::new("INSERT INTO ledger_db_nodes (key, object) ")
+        QueryBuilder::new("INSERT INTO ledger_db_nodes (key, object, pinned) ")
             .push_values(chunk, |mut q, (key, object)| {
                 let ser_object = serialize_object(object);
-                q.push_bind(key.0.as_slice()).push_bind(ser_object);
+                q.push_bind(key.0.as_slice())
+                    .push_bind(ser_object)
+                    .push(if pinned.contains(key) {
+                        "TRUE"
+                    } else {
+                        "FALSE"
+                    });
             })
-            .push(" ON CONFLICT (key) DO UPDATE SET object = EXCLUDED.object")
+            .push(indoc! {"
+                 ON CONFLICT (key) DO UPDATE
+                SET object = EXCLUDED.object, pinned = ledger_db_nodes.pinned OR EXCLUDED.pinned
+            "})
             .build()
             .execute(&mut **tx)
             .await
@@ -477,68 +596,6 @@ async fn flush_inserts<Hasher: WellBehavedHasher>(
     }
 
     inserts.clear();
-}
-
-// Postgres takes the keys and the nodes as two `bytea[]` parameters, so every statement has the same
-// SQL whatever its number of nodes.
-#[cfg(feature = "cloud")]
-async fn flush_inserts<Hasher: WellBehavedHasher>(
-    tx: &mut SqlxTransaction,
-    inserts: &mut Vec<(ArenaHash<Hasher>, OnDiskObject<Hasher>)>,
-) {
-    let query = indoc! {"
-        INSERT INTO ledger_db_nodes (key, object)
-        SELECT * FROM UNNEST($1::bytea[], $2::bytea[])
-        ON CONFLICT (key) DO UPDATE SET object = EXCLUDED.object
-    "};
-
-    for chunk in insert_chunks(inserts, |(_, object)| object.serialized_size()) {
-        // Keeps one row per key, as an upsert fails when two of its rows share a key. Nodes are
-        // content-addressed and, with storage-core's `layout-v2`, carry no reference count, so rows
-        // sharing a key are identical.
-        let mut unique = HashSet::with_capacity(chunk.len());
-        let (keys, objects) = chunk
-            .iter()
-            .filter(|(key, _)| unique.insert(key.0.as_slice()))
-            .map(|(key, object)| (key.0.as_slice(), serialize_object(object)))
-            .unzip::<_, _, Vec<_>, Vec<_>>();
-
-        sqlx::query(query)
-            .bind(keys)
-            .bind(objects)
-            .execute(&mut **tx)
-            .await
-            .unwrap_or_panic("cannot batch insert nodes");
-    }
-
-    inserts.clear();
-}
-
-// Splits nodes into chunks of at most `BATCH_ROWS` rows and `BATCH_BYTES` serialized bytes, as
-// measured by `size`. A single node larger than the byte limit gets a chunk of its own.
-#[cfg(feature = "cloud")]
-fn insert_chunks<Node>(nodes: &[Node], size: impl Fn(&Node) -> usize) -> Vec<&[Node]> {
-    let mut chunks = Vec::new();
-    let mut start = 0;
-    let mut bytes = 0;
-
-    for (index, node) in nodes.iter().enumerate() {
-        let node_size = size(node);
-        // Ends the chunk before this node once the chunk holds `BATCH_ROWS` nodes or the node would
-        // take it past `BATCH_BYTES`, unless the chunk is empty.
-        if index > start && (index - start == BATCH_ROWS || bytes + node_size > BATCH_BYTES) {
-            chunks.push(&nodes[start..index]);
-            start = index;
-            bytes = 0;
-        }
-        bytes += node_size;
-    }
-    // Pushes the last chunk, which no node after it ended.
-    if start < nodes.len() {
-        chunks.push(&nodes[start..]);
-    }
-
-    chunks
 }
 
 fn serialize_object<Hasher: WellBehavedHasher>(object: &OnDiskObject<Hasher>) -> Vec<u8> {
@@ -560,7 +617,6 @@ async fn flush_deletes<Hasher: WellBehavedHasher>(
 }
 
 // SQLite has no array parameters, so keys are bound one each in chunks.
-#[cfg(feature = "standalone")]
 async fn delete_keys(tx: &mut SqlxTransaction, table: &'static str, keys: &[&[u8]]) {
     for chunk in keys.chunks(BATCH_DELETE_SIZE) {
         let mut query = QueryBuilder::new(format!("DELETE FROM {table} WHERE key IN ("));
@@ -578,24 +634,11 @@ async fn delete_keys(tx: &mut SqlxTransaction, table: &'static str, keys: &[&[u8
     }
 }
 
-// Postgres takes the keys as one `bytea[]` parameter, so every statement has the same SQL whatever
-// its number of keys.
-#[cfg(feature = "cloud")]
-async fn delete_keys(tx: &mut SqlxTransaction, table: &'static str, keys: &[&[u8]]) {
-    let query = format!("DELETE FROM {table} WHERE key = ANY($1::bytea[])");
-
-    for chunk in keys.chunks(BATCH_ROWS) {
-        sqlx::query(&query)
-            .bind(chunk)
-            .execute(&mut **tx)
-            .await
-            .unwrap_or_panic("cannot batch delete keys");
-    }
-}
-
+// Roots in `pinned` are written pinned with their counts, and a stored root stays pinned.
 async fn flush_root_counts<Hasher: WellBehavedHasher>(
     tx: &mut SqlxTransaction,
     root_counts: Vec<(ArenaHash<Hasher>, u32)>,
+    pinned: &HashSet<ArenaHash<Hasher>>,
 ) {
     // Collecting into a map keeps the last count per key, as applying the counts in order would. A
     // count of zero means the key is no longer a root.
@@ -613,43 +656,25 @@ async fn flush_root_counts<Hasher: WellBehavedHasher>(
 
     let set = set
         .iter()
-        .map(|(key, count)| (key.0.as_slice(), *count as i64))
+        .map(|(key, count)| (key.0.as_slice(), *count as i64, pinned.contains(key)))
         .collect::<Vec<_>>();
     upsert_root_counts(tx, &set).await;
 }
 
 // SQLite has no array parameters, so root counts are bound in chunks.
-#[cfg(feature = "standalone")]
-async fn upsert_root_counts(tx: &mut SqlxTransaction, root_counts: &[(&[u8], i64)]) {
+async fn upsert_root_counts(tx: &mut SqlxTransaction, root_counts: &[(&[u8], i64, bool)]) {
     for chunk in root_counts.chunks(BATCH_INSERT_SIZE) {
-        QueryBuilder::new("INSERT INTO ledger_db_roots (key, count) ")
-            .push_values(chunk, |mut q, (key, count)| {
-                q.push_bind(*key).push_bind(*count);
+        QueryBuilder::new("INSERT INTO ledger_db_roots (key, count, pinned) ")
+            .push_values(chunk, |mut q, (key, count, pinned)| {
+                q.push_bind(*key)
+                    .push_bind(*count)
+                    .push(if *pinned { "TRUE" } else { "FALSE" });
             })
-            .push(" ON CONFLICT (key) DO UPDATE SET count = EXCLUDED.count")
+            .push(indoc! {"
+                 ON CONFLICT (key) DO UPDATE
+                SET count = EXCLUDED.count, pinned = ledger_db_roots.pinned OR EXCLUDED.pinned
+            "})
             .build()
-            .execute(&mut **tx)
-            .await
-            .unwrap_or_panic("cannot batch set root counts");
-    }
-}
-
-// Postgres takes the keys and the counts as two array parameters, so every statement has the same
-// SQL whatever its number of root counts.
-#[cfg(feature = "cloud")]
-async fn upsert_root_counts(tx: &mut SqlxTransaction, root_counts: &[(&[u8], i64)]) {
-    let query = indoc! {"
-        INSERT INTO ledger_db_roots (key, count)
-        SELECT * FROM UNNEST($1::bytea[], $2::bigint[])
-        ON CONFLICT (key) DO UPDATE SET count = EXCLUDED.count
-    "};
-
-    for chunk in root_counts.chunks(BATCH_ROWS) {
-        let (keys, counts) = chunk.iter().copied().unzip::<_, _, Vec<_>, Vec<_>>();
-
-        sqlx::query(query)
-            .bind(keys)
-            .bind(counts)
             .execute(&mut **tx)
             .await
             .unwrap_or_panic("cannot batch set root counts");
@@ -738,10 +763,7 @@ fn persist_nodes(
 #[cfg(test)]
 fn assert_batch_update_inserts_in_chunks(storage: &Storage<LedgerDb>, db: &mut LedgerDb) {
     // Inserting every node spans several insert chunks.
-    #[cfg(feature = "standalone")]
     const NODES: usize = 2 * BATCH_INSERT_SIZE + 1;
-    #[cfg(feature = "cloud")]
-    const NODES: usize = 2 * BATCH_ROWS + 1;
 
     let nodes = persist_nodes(storage, db, NODES);
 
@@ -781,10 +803,7 @@ fn assert_batch_update_deletes_in_chunks_and_keeps_update_order(
 ) {
     // Inserting every node spans several insert chunks, and deleting every other node spans two
     // delete chunks.
-    #[cfg(feature = "standalone")]
     const NODES: usize = 2 * BATCH_DELETE_SIZE + 2;
-    #[cfg(feature = "cloud")]
-    const NODES: usize = 2 * BATCH_ROWS + 2;
 
     let nodes = persist_nodes(storage, db, NODES);
 
@@ -835,10 +854,7 @@ fn assert_batch_update_deletes_in_chunks_and_keeps_update_order(
 #[cfg(test)]
 fn assert_batch_update_sets_root_counts(db: &mut LedgerDb) {
     // Setting every root count spans two upsert chunks.
-    #[cfg(feature = "standalone")]
     const ROOTS: usize = BATCH_INSERT_SIZE + 1;
-    #[cfg(feature = "cloud")]
-    const ROOTS: usize = BATCH_ROWS + 1;
 
     let [first, second, third, absent] =
         [0xa1, 0xa2, 0xa3, 0xa4].map(|byte| arena_hash([byte; 32]));
@@ -875,6 +891,7 @@ fn assert_batch_update_sets_root_counts(db: &mut LedgerDb) {
         db.get_roots(),
         HashMap::from([(first.clone(), 5), (third.clone(), 7)])
     );
+    assert_eq!(db.root_count(), 2);
 
     // Sets then clears `ROOTS` root counts, each in one batch.
     let roots = (0..ROOTS as u32)
@@ -885,17 +902,14 @@ fn assert_batch_update_sets_root_counts(db: &mut LedgerDb) {
         })
         .collect::<Vec<_>>();
     db.batch_update(roots.iter().map(|root| (root.clone(), SetRootCount(1))));
-    assert_eq!(db.get_roots().len(), ROOTS + 2);
+    assert_eq!(db.root_count(), ROOTS + 2);
     db.batch_update(roots.iter().map(|root| (root.clone(), SetRootCount(0))));
     assert_eq!(db.get_roots(), HashMap::from([(first, 5), (third, 7)]));
+    assert_eq!(db.root_count(), 2);
 }
 
 /// `get_root_count` must return the stored count, not the number of matching rows: `key` is the
 /// primary key, so a row-count aggregate can only ever be 0 or 1.
-///
-/// Shared by the sqlite and postgres suites rather than written twice: `LedgerDb` is one type under
-/// both features - only its pool field is feature-gated - so the assertions need neither generics
-/// nor a macro. Only acquiring the pool differs, and that stays in each suite.
 #[cfg(test)]
 fn assert_get_root_count_reads_stored_count(db: &mut LedgerDb) {
     let key = arena_hash([0xaa; 32]);
@@ -913,7 +927,7 @@ fn assert_get_root_count_reads_stored_count(db: &mut LedgerDb) {
     assert_eq!(db.get_root_count(&other_key), 1);
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 pub(crate) mod sqlite_tests {
     use super::{
         SQLITE_MAX_BINDS, assert_batch_update_deletes_in_chunks_and_keeps_update_order,
@@ -921,13 +935,16 @@ pub(crate) mod sqlite_tests {
         assert_get_root_count_reads_stored_count,
     };
     use crate::infra::{
-        ledger_db::v1_1::LedgerDb,
+        ledger_db::v1_1::{LedgerDb, LedgerDbRo},
         migrations::sqlite::run_for_ledger_db,
         pool::sqlite::{Config, SqlitePool},
     };
     use anyhow::Context;
     use indoc::indoc;
-    use midnight_storage_core_v1::{DefaultHasher, Storage, arena::ArenaHash, db::DB};
+    use midnight_serialize_v1::Serializable;
+    use midnight_storage_core_v1::{
+        DefaultHasher, Storage, arena::ArenaHash, backend::OnDiskObject, db::DB,
+    };
     use sqlx::{QueryBuilder, Sqlite};
     use std::error::Error as StdError;
 
@@ -1142,152 +1159,57 @@ pub(crate) mod sqlite_tests {
 
         Ok(())
     }
-}
 
-#[cfg(all(test, feature = "cloud"))]
-mod postgres_tests {
-    use super::{
-        BATCH_BYTES, BATCH_ROWS, assert_batch_update_deletes_in_chunks_and_keeps_update_order,
-        assert_batch_update_inserts_in_chunks, assert_batch_update_sets_root_counts,
-        assert_get_root_count_reads_stored_count, insert_chunks,
-    };
-    use crate::infra::{
-        ledger_db::v1_1::LedgerDb,
-        migrations::postgres::run as run_migrations,
-        pool::{self, postgres::PostgresPool},
-    };
-    use anyhow::Context;
-    use midnight_storage_core_v1::{DefaultHasher, Storage, arena::ArenaHash, db::DB};
-    use sqlx::postgres::PgSslMode;
-    use std::{error::Error as StdError, time::Duration};
-    use testcontainers::{ImageExt, runners::AsyncRunner};
-    use testcontainers_modules::postgres::Postgres;
-
-    async fn setup_pool()
-    -> Result<(testcontainers::ContainerAsync<Postgres>, PostgresPool), Box<dyn StdError>> {
-        let container = Postgres::default()
-            .with_db_name("indexer")
-            .with_user("indexer")
-            .with_password(env!("APP__INFRA__STORAGE__PASSWORD"))
-            .with_tag("17.1-alpine")
-            .start()
-            .await
-            .context("start Postgres container")?;
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .context("get Postgres port")?;
-
-        let config = pool::postgres::Config {
-            host: "localhost".to_string(),
-            port,
-            dbname: "indexer".to_string(),
-            user: "indexer".to_string(),
-            password: env!("APP__INFRA__STORAGE__PASSWORD").into(),
-            sslmode: PgSslMode::Prefer,
-            max_connections: 10,
-            idle_timeout: Duration::from_secs(60),
-            max_lifetime: Duration::from_secs(5 * 60),
-        };
-        let pool = PostgresPool::new(config).await?;
-        run_migrations(&pool).await.context("run migrations")?;
-
-        Ok((container, pool))
-    }
-
-    #[tokio::test]
-    async fn scan_empty_db_returns_no_rows_and_no_handle() -> Result<(), Box<dyn StdError>> {
-        let (_container, pool) = setup_pool().await?;
-        let db = LedgerDb::new(pool);
-
-        let (batch, handle) = tokio::task::spawn_blocking(move || db.scan(None, 100))
-            .await
-            .context("await scan")?;
-
-        assert!(batch.is_empty());
-        assert!(handle.is_none());
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn scan_with_resume_on_empty_db_still_returns_no_rows() -> Result<(), Box<dyn StdError>> {
-        let (_container, pool) = setup_pool().await?;
-        let db = LedgerDb::new(pool);
-        let fake_resume: ArenaHash<DefaultHasher> = ArenaHash::default();
-
-        let (batch, handle) = tokio::task::spawn_blocking(move || db.scan(Some(fake_resume), 50))
-            .await
-            .context("await scan")?;
-
-        assert!(batch.is_empty());
-        assert!(handle.is_none());
-
-        Ok(())
-    }
-
-    /// See the standalone counterpart: `key` is the primary key, so a row-count aggregate can
-    /// only ever be 0 or 1, never the stored count.
+    /// The read-only handle sees the nodes and roots the writer persisted.
     #[tokio::test(flavor = "multi_thread")]
-    async fn get_root_count_reads_the_stored_count() -> Result<(), Box<dyn StdError>> {
-        let (_container, pool) = setup_pool().await?;
-        let mut db = LedgerDb::new(pool);
+    async fn ledger_db_ro_reads_what_ledger_db_wrote() -> Result<(), Box<dyn StdError>> {
+        let pool = setup_pool().await?;
+        let storage = Storage::new(16, LedgerDb::new(pool.clone()));
+        let mut root = storage.alloc(42u32);
+        root.persist();
+        storage.with_backend(|backend| backend.flush_all_changes_to_db());
+        let key = root.hash();
 
-        assert_get_root_count_reads_stored_count(&mut db);
+        let writer = LedgerDb::new(pool.clone());
+        let reader = LedgerDbRo::new(pool);
 
-        Ok(())
-    }
+        let written = writer.get_node(&key).context("node written")?;
+        let read = reader.get_node(&key).context("node read")?;
+        assert_eq!(serialized(&read), serialized(&written));
 
-    // Postgres insert chunks respect both the row limit and the byte limit, and a node larger than
-    // the byte limit gets a chunk of its own.
-    #[test]
-    fn insert_chunks_respect_row_and_byte_limits() {
-        let lengths = |sizes: &[usize]| {
-            insert_chunks(sizes, |size| *size)
-                .iter()
-                .map(|chunk| chunk.len())
-                .collect::<Vec<_>>()
-        };
-
-        assert_eq!(lengths(&[1; BATCH_ROWS + 1]), vec![BATCH_ROWS, 1]);
-        assert_eq!(lengths(&[BATCH_BYTES / 2; 3]), vec![2, 1]);
-        assert_eq!(lengths(&[BATCH_BYTES / 2 + 1; 3]), vec![1, 1, 1]);
-        assert_eq!(lengths(&[BATCH_BYTES; 2]), vec![1, 1]);
+        let (written_scan, _) = writer.scan(None, 100);
+        let (read_scan, _) = reader.scan(None, 100);
+        assert!(!read_scan.is_empty());
         assert_eq!(
-            lengths(&[1, BATCH_BYTES + 1, BATCH_BYTES + 1, 1]),
-            vec![1, 1, 1, 1]
+            read_scan.iter().map(|(key, _)| key).collect::<Vec<_>>(),
+            written_scan.iter().map(|(key, _)| key).collect::<Vec<_>>()
         );
 
-        assert!(lengths(&[]).is_empty());
-    }
+        assert_eq!(reader.get_root_count(&key), 1);
 
-    // See `assert_batch_update_sets_root_counts`.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn batch_update_sets_root_counts() -> Result<(), Box<dyn StdError>> {
-        let (_container, pool) = setup_pool().await?;
-        let mut db = LedgerDb::new(pool);
-        assert_batch_update_sets_root_counts(&mut db);
         Ok(())
     }
 
-    // See `assert_batch_update_deletes_in_chunks_and_keeps_update_order`.
+    /// The read-only handle refuses writes.
     #[tokio::test(flavor = "multi_thread")]
-    async fn batch_update_deletes_in_chunks_and_keeps_update_order() -> Result<(), Box<dyn StdError>>
-    {
-        let (_container, pool) = setup_pool().await?;
+    #[should_panic(expected = "ledger DB is read-only")]
+    async fn ledger_db_ro_insert_node_panics() {
+        let pool = setup_pool().await.expect("set up pool");
         let storage = Storage::new(16, LedgerDb::new(pool.clone()));
-        let mut db = LedgerDb::new(pool);
-        assert_batch_update_deletes_in_chunks_and_keeps_update_order(&storage, &mut db);
-        Ok(())
+        let mut root = storage.alloc(42u32);
+        root.persist();
+        storage.with_backend(|backend| backend.flush_all_changes_to_db());
+        let key = root.hash();
+        let object = LedgerDb::new(pool.clone())
+            .get_node(&key)
+            .expect("node written");
+
+        LedgerDbRo::new(pool).insert_node(key, object);
     }
 
-    // See `assert_batch_update_inserts_in_chunks`.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn batch_update_inserts_in_chunks() -> Result<(), Box<dyn StdError>> {
-        let (_container, pool) = setup_pool().await?;
-        let storage = Storage::new(16, LedgerDb::new(pool.clone()));
-        let mut db = LedgerDb::new(pool);
-        assert_batch_update_inserts_in_chunks(&storage, &mut db);
-        Ok(())
+    fn serialized(object: &OnDiskObject<DefaultHasher>) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(object.serialized_size());
+        Serializable::serialize(object, &mut bytes).expect("serialize object");
+        bytes
     }
 }

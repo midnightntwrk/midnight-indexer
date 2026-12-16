@@ -43,7 +43,7 @@ curl -s https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download
 ### Run
 ```bash
 actionlint                                    # Check all workflows
-actionlint .github/workflows/ci-cloud.yaml   # Check specific file
+actionlint .github/workflows/ci.yaml         # Check specific file
 actionlint -verbose                           # Verbose output
 ```
 

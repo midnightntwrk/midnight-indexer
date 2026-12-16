@@ -12,26 +12,29 @@
 // limitations under the License.
 
 mod metrics;
+mod startup;
 
 use crate::{
-    application::metrics::Metrics,
+    application::{
+        metrics::Metrics,
+        startup::{Build, EnsureContractStateKeys, PinContractStates},
+    },
     domain::{
-        Block, BlockRef, LedgerState, SystemParametersChange, Transaction,
-        node::{self, Node},
-        should_bump_first_regular_tblock,
-        storage::Storage,
+        Block, BlockRef, DParameter, LedgerState, SystemParametersChange, TermsAndConditions,
+        Transaction, node, should_bump_first_regular_tblock, storage::Storage,
     },
 };
 use anyhow::{Context, bail};
-use async_stream::stream;
 use fastrace::{Span, future::FutureExt, prelude::SpanContext, trace};
-use futures::{Stream, StreamExt, TryStreamExt, future::ok};
+use futures::{Stream, TryStreamExt, future};
 use indexer_common::{
     domain::{
-        BlockIndexed, BridgeEventIndexed, LedgerVersion, NetworkId, Publisher,
-        SerializedLedgerStateKey, UnshieldedUtxoIndexed,
+        BlockIndexed, BlockNumber, BridgeEventIndexed, LedgerVersion, NetworkId, Publisher,
+        SerializedLedgerStateKey, UnshieldedUtxoIndexed, ledger::Leases,
     },
     infra::ledger_db,
+    startup::{CancellationToken, sequential, task},
+    telemetry::component as task,
 };
 use log::{debug, info, warn};
 use parking_lot::RwLock;
@@ -39,23 +42,17 @@ use serde::Deserialize;
 use std::{
     collections::{HashSet, VecDeque},
     error::Error as StdError,
-    future::ready,
+    mem,
     num::{NonZeroU32, NonZeroUsize},
     pin::pin,
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{
-    select,
-    signal::unix::Signal,
-    task::{self},
-    time::sleep,
-};
+use tokio::{select, signal::unix::Signal, sync::watch};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub network_id: NetworkId,
-    pub blocks_buffer: usize,
     pub caught_up_max_distance: u32,
     pub caught_up_leeway: u32,
 
@@ -94,22 +91,38 @@ pub struct Config {
     /// is unpersisted. Must comfortably exceed indexer-api's block-hash snapshot reads, e.g.
     /// the dust generations subscription's max_snapshot_age, or those reads hit culled state.
     pub ledger_state_retention: NonZeroUsize,
+
+    /// Threads decoding sourced blocks. Defaults to one less than the available cores, leaving one
+    /// for the tasks driving node I/O and indexing.
+    #[serde(default = "default_decode_cpu_threads")]
+    pub decode_cpu_threads: NonZeroUsize,
 }
 
 fn gc_catch_up_interval_default() -> NonZeroU32 {
     NonZeroU32::new(500).expect("500 is not zero")
 }
 
-pub async fn run(
+/// Run the chain-indexer: index the blocks after the stored one into `storage`, keeping the ledger
+/// state in the ledger DB, gc'ing it and publishing what was indexed via `publisher`, until SIGTERM
+/// is received or a task fails. `blocks` gives the blocks after a block, or from genesis, in height
+/// order, and the latest finalized block on the node.
+///
+/// `metrics` tells whether metrics are published: if not, they are neither recorded nor computed.
+pub async fn run<S, E>(
     config: Config,
-    node: impl Node,
+    metrics: bool,
+    blocks: impl FnOnce(Option<BlockRef>) -> (S, watch::Receiver<Option<BlockRef<BlockNumber>>>),
     mut storage: impl Storage,
     publisher: impl Publisher,
+    leases: Leases,
     mut sigterm: Signal,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<()>
+where
+    S: Stream<Item = Result<node::Block, E>> + Send + 'static,
+    E: StdError + Send + Sync + 'static,
+{
     let Config {
         network_id,
-        blocks_buffer,
         caught_up_max_distance,
         caught_up_leeway,
         gc_bound,
@@ -117,6 +130,7 @@ pub async fn run(
         gc_catch_up_interval,
         arena_metrics_interval,
         ledger_state_retention,
+        decode_cpu_threads: _,
     } = config;
 
     // Get info from highest block.
@@ -140,37 +154,58 @@ pub async fn run(
         .context("get highest block timestamp")?
         .unwrap_or(0);
 
-    // Refuse to resume a database written before contract states were referenced by ledger-arena
-    // key. Those rows carried the state as a blob in columns that no longer exist, and the blobs
-    // cannot be recreated: their arena nodes were garbage collected and nothing can replay the
-    // chain for them. Failing here turns "you must reindex" into an actionable message instead of
-    // contract states silently reading back empty.
-    if storage
-        .contract_actions_without_state_keys_exist()
+    // From here on, SIGTERM cancels the startup tasks, then ends the indexing below.
+    let cancel = CancellationToken::new();
+    task::spawn({
+        let cancel = cancel.clone();
+        async move {
+            sigterm.recv().await;
+            warn!("SIGTERM received");
+            cancel.cancel();
+        }
+    });
+
+    // Startup tasks, before the ledger DB is touched. The build first, so the journal entries after
+    // it were written by it.
+    let plan = sequential([
+        task(Build::current(highest_block_height)),
+        // Refuse to resume a database written before contract states were referenced by
+        // ledger-arena key. Those rows carried the state as a blob in columns that no longer exist,
+        // and the blobs cannot be recreated: their arena nodes were garbage collected and nothing
+        // can replay the chain for them. Failing here turns "you must reindex" into an actionable
+        // message instead of contract states silently reading back empty.
+        task(EnsureContractStateKeys),
+    ]);
+    startup::run(&storage, &storage, &plan, &cancel)
         .await
-        .context("check for contract actions without state keys")?
-    {
-        bail!(
-            "found contract actions with no contract state key; they were indexed by a version \
-             that stored contract states as blobs, which cannot be converted. Wipe both the \
-             indexer database and the ledger DB and reindex from genesis; see docs/reindexing.md"
-        );
+        .map_err(anyhow::Error::from_boxed)
+        .context("run startup tasks")?;
+    if cancel.is_cancelled() {
+        warn!("cancelled during startup");
+        return Ok(());
     }
 
-    // Initialize metrics.
-    let transaction_count = storage
-        .get_transaction_count()
-        .await
-        .context("get transaction count")?;
-    let contract_action_count = storage
-        .get_contract_action_count()
-        .await
-        .context("get contract action count")?;
-    let metrics = Metrics::new(
-        highest_block_height,
-        transaction_count,
-        contract_action_count,
-    );
+    // Read the stored system parameters once; from here on they are kept in step in memory.
+    let mut stored_system_parameters = SystemParameters::load(&storage).await?;
+
+    // Initialize metrics, only if published.
+    let metrics = if metrics {
+        let transaction_count = storage
+            .get_transaction_count()
+            .await
+            .context("get transaction count")?;
+        let contract_action_count = storage
+            .get_contract_action_count()
+            .await
+            .context("get contract action count")?;
+        Some(Metrics::new(
+            highest_block_height,
+            transaction_count,
+            contract_action_count,
+        ))
+    } else {
+        None
+    };
 
     // Load/initialize ledger state. Seed the retention window with the newest blocks' keys
     // (oldest first, each with the ledger version it was persisted under) so a restart keeps
@@ -185,35 +220,21 @@ pub async fn run(
         .await
         .context("get newest ledger state keys")?
         .into_iter()
-        .map(|(protocol_version, key)| {
-            let ledger_version = protocol_version.ledger_version();
-            LedgerState::root_hash_bytes(&key, ledger_version)
-                .map(|root_hash| (key, ledger_version, root_hash))
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .context("get ledger state root hashes")?;
+        .map(|(protocol_version, key)| (key, protocol_version.ledger_version()))
+        .collect::<Vec<_>>();
     let newest_count = newest_ledger_state_keys.len();
 
     // Must precede the seeding below, and is idempotent, hence unconditional; see
     // `LedgerState::repair_root_counts`.
-    let repair = LedgerState::repair_root_counts(
-        newest_ledger_state_keys
-            .iter()
-            .map(|(key, ledger_version, _)| (key, *ledger_version)),
-    )
-    .context("repair ledger state root counts")?;
+    let (repair, rooted) = LedgerState::repair_root_counts(newest_ledger_state_keys)
+        .context("repair ledger state root counts")?;
     if repair.raised_roots > 0 || repair.culled_roots > 0 {
         warn!(repair:?; "repaired under-counted ledger state gc roots");
     } else {
         info!(repair:?; "ledger state gc root counts are consistent");
     }
 
-    let persisted_root_hashes = LedgerState::persisted_root_hashes();
-    let mut persisted_ledger_state_keys = newest_ledger_state_keys
-        .into_iter()
-        .filter(|(_, _, root_hash)| persisted_root_hashes.contains(root_hash))
-        .map(|(key, ledger_version, _)| (key, ledger_version))
-        .collect::<VecDeque<_>>();
+    let mut persisted_ledger_state_keys = VecDeque::from(rooted);
     info!(
         seeded = persisted_ledger_state_keys.len(),
         skipped_unrooted = newest_count - persisted_ledger_state_keys.len();
@@ -234,48 +255,45 @@ pub async fn run(
             .context("create ledger state")?,
     };
 
+    // Startup tasks, once the ledger state is known to load, as they may read the ledger DB.
+    // A cancelled task journals what it did, and the next start resumes it.
+    let plan = sequential([task(PinContractStates)]);
+    startup::run(&storage, &storage, &plan, &cancel)
+        .await
+        .map_err(anyhow::Error::from_boxed)
+        .context("run startup tasks")?;
+    if cancel.is_cancelled() {
+        warn!("cancelled during startup");
+        return Ok(());
+    }
+
+    let (blocks, mut finalized) = blocks(highest_block_ref);
     let highest_block_on_node = Arc::new(RwLock::new(None));
 
     // Spawn task to set info for highest block on node.
     let mut highest_block_on_node_task = task::spawn({
-        let node = node.clone();
         let highest_block_on_node = highest_block_on_node.clone();
 
         async move {
-            let highest_blocks = node
-                .highest_blocks()
-                .await
-                .context("get stream of highest blocks")?;
+            while finalized.changed().await.is_ok() {
+                let tip = (*finalized.borrow_and_update()).map(BlockRef::from);
+                if let Some(tip) = tip {
+                    info!(hash:% = tip.hash, height = tip.height; "highest finalized block on node");
+                    *highest_block_on_node.write() = Some(tip);
+                }
+            }
 
-            highest_blocks
-                .try_for_each(|block_info| {
-                    info!(
-                        hash:% = block_info.hash,
-                        height = block_info.height;
-                        "highest finalized block on node"
-                    );
-
-                    *highest_block_on_node.write() = Some(block_info);
-
-                    ok(())
-                })
-                .await
-                .context("get next block of highest_blocks")?;
-
-            warn!("highest_block_on_node_task completed");
-
-            Ok::<_, anyhow::Error>(())
+            // The producer has ended, or will end with `FinalizedEnded`, and the index task fails
+            // with the block stream's error or panic: a clean return here could win the select
+            // below and exit successfully.
+            warn!("finalized blocks are no longer followed");
+            future::pending::<()>().await
         }
     });
 
     // Spawn task to index blocks.
     let mut index_blocks_task = task::spawn({
-        let node = node.clone();
-
         async move {
-            let blocks = node_blocks(highest_block_ref, node.clone())
-                .map(ready)
-                .buffered(blocks_buffer);
             let mut blocks = pin!(blocks);
             let mut caught_up = false;
             let mut parent_block_timestamp = initial_parent_block_timestamp;
@@ -293,9 +311,9 @@ pub async fn run(
                     &mut caught_up,
                     &mut parent_block_timestamp,
                     &mut storage,
+                    &mut stored_system_parameters,
                     &publisher,
-                    &metrics,
-                    &node,
+                    metrics.as_ref(),
                 )
                 .in_span(Span::root("get-and-index-block", SpanContext::random()))
                 .await?;
@@ -330,40 +348,51 @@ pub async fn run(
                 if let Some(budget) = gc_budget(gc_bound, gc_interval, blocks_since_gc) {
                     // Clear the ledger state accrued since the last pass, which also shrinks the
                     // gc roots. Like the pass, it walks many nodes, so it runs via `block_in_place`.
-                    ledger_state = task::block_in_place(|| ledger_state.reload(&ledger_state_key))
-                        .context("reload ledger state")?;
+                    ledger_state =
+                        tokio::task::block_in_place(|| ledger_state.reload(&ledger_state_key))
+                            .context("reload ledger state")?;
 
                     // A pass is synchronous. Its ledger DB calls already hand off this runtime
                     // worker via `block_in_place`, but the CPU-bound marking between them does
                     // not, so run the whole pass via `block_in_place` to keep other tasks on this
                     // worker, e.g. indexer-api's in standalone, from stalling behind it.
                     let started = Instant::now();
-                    let nodes_culled = task::block_in_place(|| LedgerState::gc(budget));
+                    // Marks from the ledger states readers lease too, see `Leases`.
+                    let nodes_culled =
+                        tokio::task::block_in_place(|| LedgerState::gc(budget, leases.leased()));
                     let elapsed = started.elapsed();
                     blocks_since_gc = 0;
 
+                    if let Some(metrics) = &metrics {
+                        metrics.record_gc(elapsed, nodes_culled);
+                    }
+                    if nodes_culled > 0 {
+                        debug!(nodes_culled, elapsed:?; "gc pass culled orphan arena nodes");
+                    }
+
                     // Root rows grow with *distinct* contract states rather than with actions,
                     // because per-action roots are content-addressed and refcounted. They are also
-                    // never unpersisted, so this only ever goes up and is the number to watch. The
-                    // scan is what gc itself does on every rescan, so it adds nothing asymptotically.
-                    let root_count = LedgerState::persisted_root_hashes().len();
-                    metrics.record_gc(elapsed, nodes_culled, root_count);
-                    if nodes_culled > 0 {
-                        debug!(
-                            nodes_culled,
-                            elapsed:?,
-                            root_count;
-                            "gc pass culled orphan arena nodes"
-                        );
+                    // never unpersisted, so this only ever goes up and is the number to watch. It
+                    // costs a ledger DB query, so it is only counted when metrics are published.
+                    let started = Instant::now();
+                    if let Some(metrics) = &metrics
+                        && let Some(root_count) = ledger_db::root_count()
+                    {
+                        let elapsed = started.elapsed();
+                        metrics.record_root_count(root_count);
+                        debug!(root_count, elapsed:?; "counted gc roots");
                     }
                 }
 
-                // Sample the arena size, which is a full scan, so only on its own opt-in interval.
+                // Sample the arena size, which is a full scan, so only on its own opt-in interval and
+                // when metrics are published.
                 if arena_metrics_interval > 0
                     && blocks_since_arena_metrics >= arena_metrics_interval
                 {
                     blocks_since_arena_metrics = 0;
-                    if let Some(node_count) = ledger_db::node_count() {
+                    if let Some(metrics) = &metrics
+                        && let Some(node_count) = ledger_db::node_count()
+                    {
                         metrics.record_arena_node_count(node_count);
                         debug!(node_count; "sampled ledger DB node count");
                     }
@@ -374,9 +403,7 @@ pub async fn run(
 
     select! {
         result = &mut highest_block_on_node_task => {
-            let result = result
-                .context("highest_block_on_node_task panicked")
-                .and_then(|r| r.context("highest_block_on_node_task failed"));
+            let result = result.context("highest_block_on_node_task panicked");
             index_blocks_task.abort();
             result
         },
@@ -389,8 +416,7 @@ pub async fn run(
             result
         },
 
-        _ = sigterm.recv() => {
-            warn!("SIGTERM received");
+        _ = cancel.cancelled() => {
             highest_block_on_node_task.abort();
             index_blocks_task.abort();
             Ok(())
@@ -415,55 +441,17 @@ fn gc_budget(
         .then(|| gc_bound.saturating_mul(gc_interval.get()))
 }
 
-/// An infinite stream of node blocks, neither with duplicates, nor with gaps or otherwise
-/// unexpected blocks.
-fn node_blocks<N>(
-    mut highest_block: Option<BlockRef>,
-    mut node: N,
-) -> impl Stream<Item = Result<node::Block, N::Error>>
-where
-    N: Node,
-{
-    stream! {
-        loop {
-            let blocks = node.finalized_blocks(highest_block);
-            let mut blocks = pin!(blocks);
-
-            while let Some(block) = blocks.next().await {
-                if let Ok(block) = &block {
-                    let parent_hash = block.parent_hash;
-                    let (highest_hash, highest_height) = highest_block
-                        .map(|BlockRef { hash, height }| (hash, height))
-                        .unzip();
-
-                    // In case of unexpected blocks, e.g. because of a gap or the node lagging
-                    // behind, break and rerun the `finalized_blocks` stream.
-                    if parent_hash != highest_hash.unwrap_or_default() {
-                        warn!(
-                            parent_hash:%,
-                            height = block.height,
-                            highest_hash:?,
-                            highest_height:?;
-                            "unexpected block"
-                        );
-                        break;
-                    }
-
-                    highest_block = Some(block.into());
-                }
-
-                yield block;
-            }
-
-            // Sleep to avoid busy-spin.
-            sleep(Duration::from_millis(100)).await;
-        }
-    }
+/// One less than the available cores, at least one.
+pub fn default_decode_cpu_threads() -> NonZeroUsize {
+    std::thread::available_parallelism()
+        .ok()
+        .and_then(|threads| NonZeroUsize::new(threads.get() - 1))
+        .unwrap_or(NonZeroUsize::MIN)
 }
 
 #[allow(clippy::too_many_arguments)]
 #[trace]
-async fn get_and_index_block<E, N>(
+async fn get_and_index_block<E>(
     caught_up_max_distance: u32,
     caught_up_leeway: u32,
     blocks: &mut (impl Stream<Item = Result<node::Block, E>> + Unpin),
@@ -473,15 +461,18 @@ async fn get_and_index_block<E, N>(
     caught_up: &mut bool,
     parent_block_timestamp: &mut u64,
     storage: &mut impl Storage,
+    stored_system_parameters: &mut SystemParameters,
     publisher: &impl Publisher,
-    metrics: &Metrics,
-    node: &N,
+    metrics: Option<&Metrics>,
 ) -> anyhow::Result<(LedgerState, SerializedLedgerStateKey)>
 where
     E: StdError + Send + Sync + 'static,
-    N: Node,
 {
+    let index_wait_started = Instant::now();
     let block = get_next_block(blocks).await?;
+    if let Some(metrics) = metrics {
+        metrics.record_index_wait(index_wait_started.elapsed());
+    }
 
     let result = index_block(
         caught_up_max_distance,
@@ -493,9 +484,9 @@ where
         caught_up,
         parent_block_timestamp,
         storage,
+        stored_system_parameters,
         publisher,
         metrics,
-        node,
     )
     .await?;
 
@@ -518,29 +509,39 @@ where
 
 #[allow(clippy::too_many_arguments)]
 #[trace]
-async fn index_block<N>(
+async fn index_block(
     caught_up_max_distance: u32,
     caught_up_leeway: u32,
-    block: node::Block,
+    mut block: node::Block,
     mut ledger_state: LedgerState,
     network_id: &NetworkId,
     highest_block_on_node: &Arc<RwLock<Option<BlockRef>>>,
     caught_up: &mut bool,
     parent_block_timestamp: &mut u64,
     storage: &mut impl Storage,
+    stored_system_parameters: &mut SystemParameters,
     publisher: &impl Publisher,
-    metrics: &Metrics,
-    node: &N,
-) -> anyhow::Result<(LedgerState, SerializedLedgerStateKey)>
-where
-    N: Node,
-{
-    // Capture the node's zswap merkle tree root (domain type) before `try_into` serializes it, to
-    // compare against the zswap merkle tree root in the ledger state below.
-    let zswap_merkle_tree_root = block.zswap_merkle_tree_root;
+    metrics: Option<&Metrics>,
+) -> anyhow::Result<(LedgerState, SerializedLedgerStateKey)> {
+    let index_block_started = Instant::now();
 
-    let (mut block, transactions) = block.try_into().context("convert node block into domain")?;
+    // `block.into()` drops the state key, so move it out rather than copy it.
+    let node_state_key = mem::take(&mut block.state_key);
 
+    // System parameters ride on the node block; capture them before the conversion consumes it.
+    let d_parameter = block.d_parameter.take();
+    let terms_and_conditions = block.terms_and_conditions.take();
+
+    // The genesis ledger state rides on block 0; take it before the conversion consumes the block.
+    let genesis_ledger_state = block.genesis_ledger_state.take();
+
+    let index_convert_started = Instant::now();
+    let (mut block, transactions) = block.into();
+    if let Some(metrics) = metrics {
+        metrics.record_index_convert(index_convert_started.elapsed());
+    }
+
+    let index_ledger_update_started = Instant::now();
     let ledger_version = block.protocol_version.ledger_version();
     // Whether this block translates the ledger state, taken before the state is replaced.
     let translated = block.height != 0 && ledger_state.ledger_version() != ledger_version;
@@ -591,39 +592,30 @@ where
 
     // Apply transactions to ledger state with special handling for genesis block.
     let (mut transactions, ledger_parameters) = if block.height == 0 {
-        // At genesis compare ledger state roots of genesis and block from node to detect whether
+        // At genesis compare the state keys of genesis and block from node to detect whether
         // genesis already includes transactions (post-block-0) or not (pre-block-0).
+        let genesis_ledger_state =
+            genesis_ledger_state.context("genesis ledger state missing on block 0")?;
+        let genesis_ledger_state = LedgerState::from_genesis(
+            genesis_ledger_state,
+            block.protocol_version.ledger_version(),
+        )
+        .context("create ledger state from genesis")?;
+        let genesis_state_key = genesis_ledger_state
+            .state_key()
+            .context("compute genesis state key")?;
 
-        if let Some(ledger_state_root) = block.ledger_state_root.as_ref() {
-            let genesis_ledger_state = node
-                .fetch_genesis_ledger_state()
-                .await
-                .context("fetch genesis ledger state")?;
-            let genesis_ledger_state = LedgerState::from_genesis(
-                genesis_ledger_state,
-                block.protocol_version.ledger_version(),
-            )
-            .context("create ledger state from genesis")?;
-            let genesis_ledger_state_root = genesis_ledger_state
-                .root()
-                .context("compute genesis ledger state root")?;
+        if node_state_key == genesis_state_key {
+            info!("post-block-0: applying transactions to fresh state, then use genesis state");
 
-            if *ledger_state_root == genesis_ledger_state_root {
-                info!("post-block-0: applying transactions to fresh state, then use genesis state");
+            let transactions_ledger_parameters = apply_transactions(&mut ledger_state)?;
+            ledger_state = genesis_ledger_state;
 
-                let transactions_ledger_parameters = apply_transactions(&mut ledger_state)?;
-                ledger_state = genesis_ledger_state;
-
-                transactions_ledger_parameters
-            } else {
-                info!("pre-block-0: applying transactions to genesis state");
-
-                ledger_state = genesis_ledger_state;
-                apply_transactions(&mut ledger_state)?
-            }
+            transactions_ledger_parameters
         } else {
-            // TODO: Remove once support for Node < 0.22 is dropped!
-            // Pre Node 0.22: no ledger_state_root RPC! Ignore genesis state.
+            info!("pre-block-0: applying transactions to genesis state");
+
+            ledger_state = genesis_ledger_state;
             apply_transactions(&mut ledger_state)?
         }
     } else {
@@ -634,6 +626,10 @@ where
 
     *parent_block_timestamp = block.timestamp;
     block.ledger_parameters = ledger_parameters.serialize()?;
+    block.zswap_merkle_tree_root = ledger_state
+        .zswap_merkle_tree_root()
+        .serialize()
+        .context("serialize zswap merkle tree root")?;
     block.zswap_end_index = ledger_state.zswap_first_free();
     // These two are NOT monotonic across the ledger 8 -> 9 boundary: the fork
     // wipes dust state, so both `first_free` counters reset to zero and the
@@ -655,29 +651,23 @@ where
         .dust_generation_merkle_tree_root()
         .context("get dust generation merkle tree root")?;
 
-    // Validate ledger state.
-    // TODO: Only use ledger state root comparison once support for Node < 0.22 is dropped!
-    let ledger_state_root = ledger_state.root().context("get ledger state root")?;
-    if let Some(node_ledger_state_root) = block.ledger_state_root.as_ref()
-        && *node_ledger_state_root != ledger_state_root
-    {
+    // Validate the ledger state against the node's `StateKey`, which commits to the whole
+    // end-of-block ledger state and stays readable after the node prunes historical ledger states.
+    let state_key = ledger_state.state_key().context("compute state key")?;
+    if state_key != node_state_key {
+        // The "ledger state root mismatch" wording predates the `StateKey` comparison and is kept
+        // on purpose: QA scripts and tests (e.g. qa/scripts/test-hardfork-8to9.sh, the qa sync
+        // suite, indexer-tests/tests/hardfork_e2e.rs) match on this phrase.
         bail!(
             "ledger state root mismatch for block {} at height {}: node={}, indexer={}",
             block.hash,
             block.height,
-            node_ledger_state_root,
-            ledger_state_root,
+            node_state_key,
+            state_key,
         );
     }
-    let local_zswap_merkle_tree_root = ledger_state.zswap_merkle_tree_root();
-    if local_zswap_merkle_tree_root != zswap_merkle_tree_root {
-        bail!(
-            "zswap state root mismatch for block {} at height {}: node={:?}, indexer={:?}",
-            block.hash,
-            block.height,
-            zswap_merkle_tree_root,
-            local_zswap_merkle_tree_root,
-        );
+    if let Some(metrics) = metrics {
+        metrics.record_index_ledger_update(index_ledger_update_started.elapsed());
     }
 
     // Capture the ledger-arena key and balances of each contract action's contract state. This
@@ -693,10 +683,13 @@ where
     // these roots are never unpersisted, so the write path needs no dedup logic. Note this is the
     // exact inverse of the ledger-state retention invariant above, where a double persist *would*
     // corrupt the root count balance.
+    let index_contract_states_started = Instant::now();
     let uncaptured = ledger_state
         .capture_contract_state_keys(&mut transactions)
         .context("capture contract state keys")?;
-    metrics.record_uncaptured_contract_states(uncaptured);
+    if let Some(metrics) = metrics {
+        metrics.record_uncaptured_contract_states(uncaptured);
+    }
     let transactions = transactions;
 
     // At a hard fork, capture the translated state key of every contract without an action in this
@@ -727,6 +720,9 @@ where
     } else {
         vec![]
     };
+    if let Some(metrics) = metrics {
+        metrics.record_index_contract_states(index_contract_states_started.elapsed());
+    }
 
     // Determine whether caught up, also allowing to fall back a little in that state.
     // Use saturating subtraction to handle the case where streams are temporarily out of order.
@@ -752,17 +748,42 @@ where
         info!(caught_up:%; "caught-up status changed")
     }
 
-    // Persist ledger state.
+    // Persist ledger state, then pin the contract states it flushed.
+    let index_ledger_persist_started = Instant::now();
     let (new_ledger_state, ledger_state_key) =
         ledger_state.persist().context("persist ledger state")?;
     ledger_state = new_ledger_state;
+    let pinned = tokio::task::block_in_place(LedgerState::pin_roots);
+    if pinned.nodes > 0 || pinned.roots_pinned_on_write > 0 || pinned.roots_walked > 0 {
+        debug!(
+            block_height = block.height,
+            pinned = pinned.nodes,
+            roots_pinned_on_write = pinned.roots_pinned_on_write,
+            roots_walked = pinned.roots_walked;
+            "pinned contract states"
+        );
+    }
+    if !pinned.failed_roots.is_empty() {
+        warn!(
+            block_height = block.height,
+            failed_roots:? = pinned.failed_roots;
+            "contract state roots reaching nodes missing from the ledger DB left unpinned"
+        );
+    }
+    if let Some(metrics) = metrics {
+        metrics.record_index_ledger_persist(index_ledger_persist_started.elapsed());
+    }
 
     // Determine system parameters change if any.
-    let system_parameters_change = determine_system_parameters_change(&block, storage, node)
-        .await
-        .context("determine system parameters change")?;
+    let system_parameters_change = determine_system_parameters_change(
+        &block,
+        d_parameter,
+        terms_and_conditions,
+        stored_system_parameters,
+    );
 
     // Save the block with its related data and system parameters atomically.
+    let index_storage_started = Instant::now();
     let max_transaction_id = storage
         .save_block(
             &block,
@@ -774,8 +795,17 @@ where
         )
         .await
         .context("save block")?;
+    if let Some(metrics) = metrics {
+        metrics.record_index_storage(index_storage_started.elapsed());
+    }
+
+    // Keep the stored system parameters in step with the change just saved.
+    if let Some(change) = system_parameters_change {
+        stored_system_parameters.apply(change);
+    }
 
     // Publish BlockIndexed.
+    let index_publish_started = Instant::now();
     publisher
         .publish(&BlockIndexed {
             height: block.height,
@@ -818,9 +848,14 @@ where
             .await
             .context("publish BridgeEventIndexed event")?;
     }
+    if let Some(metrics) = metrics {
+        metrics.record_index_publish(index_publish_started.elapsed());
+    }
 
     // Update metrics.
-    metrics.update(&block, &transactions, node_block_height, *caught_up);
+    if let Some(metrics) = metrics {
+        metrics.update(&block, &transactions, node_block_height, *caught_up);
+    }
 
     info!(
         hash:% = block.hash,
@@ -832,49 +867,79 @@ where
         "block indexed"
     );
 
+    if let Some(metrics) = metrics {
+        metrics.record_index_block(index_block_started.elapsed());
+    }
+
     Ok((ledger_state, ledger_state_key))
 }
 
-/// Fetch system parameters from the node and determine if they changed.
-#[trace]
-async fn determine_system_parameters_change<N>(
-    block: &Block,
-    storage: &mut impl Storage,
-    node: &N,
-) -> anyhow::Result<Option<SystemParametersChange>>
-where
-    N: Node,
-{
-    // Fetch current system parameters from the node.
-    let current = node
-        .fetch_system_parameters(
-            block.hash,
-            block.height,
-            block.timestamp,
-            block.protocol_version.node_version(),
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!("fetch system parameters: {error}"))?;
+/// The latest stored system parameters, read once at startup and then kept in step with the
+/// changes saved. The chain indexer is their only writer.
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
+struct SystemParameters {
+    d_parameter: Option<DParameter>,
+    terms_and_conditions: Option<TermsAndConditions>,
+}
 
-    // Get the latest stored parameters.
-    let stored_d_param = storage
-        .get_latest_d_parameter()
-        .await
-        .context("get latest D-parameter")?;
-    let stored_tc = storage
-        .get_latest_terms_and_conditions()
-        .await
-        .context("get latest terms and conditions")?;
+impl SystemParameters {
+    /// Read the latest stored system parameters.
+    async fn load(storage: &impl Storage) -> anyhow::Result<Self> {
+        let (d_parameter, terms_and_conditions) = tokio::try_join!(
+            async {
+                storage
+                    .get_latest_d_parameter()
+                    .await
+                    .context("get latest D-parameter")
+            },
+            async {
+                storage
+                    .get_latest_terms_and_conditions()
+                    .await
+                    .context("get latest terms and conditions")
+            },
+        )?;
+
+        Ok(Self {
+            d_parameter,
+            terms_and_conditions,
+        })
+    }
+
+    /// Record a change once it is saved.
+    fn apply(&mut self, change: SystemParametersChange) {
+        if let Some(d_parameter) = change.d_parameter {
+            self.d_parameter = Some(d_parameter);
+        }
+        if let Some(terms_and_conditions) = change.terms_and_conditions {
+            self.terms_and_conditions = Some(terms_and_conditions);
+        }
+    }
+}
+
+/// Determine whether the system parameters carried on the block differ from the stored ones.
+#[trace]
+fn determine_system_parameters_change(
+    block: &Block,
+    d_parameter: Option<DParameter>,
+    terms_and_conditions: Option<TermsAndConditions>,
+    stored: &SystemParameters,
+) -> Option<SystemParametersChange> {
+    let SystemParameters {
+        d_parameter: stored_d_param,
+        terms_and_conditions: stored_tc,
+    } = stored;
 
     // Determine what has changed.
-    let d_param_changed = current.d_parameter.as_ref().is_some_and(|current_d| {
+    let d_param_changed = d_parameter.as_ref().is_some_and(|current_d| {
         stored_d_param.as_ref().is_none_or(|stored_d| {
             current_d.num_permissioned_candidates != stored_d.num_permissioned_candidates
                 || current_d.num_registered_candidates != stored_d.num_registered_candidates
         })
     });
 
-    let tc_changed = match (&current.terms_and_conditions, &stored_tc) {
+    let tc_changed = match (&terms_and_conditions, &stored_tc) {
         (Some(current_tc), Some(stored_tc)) => {
             current_tc.hash != stored_tc.hash || current_tc.url != stored_tc.url
         }
@@ -888,13 +953,9 @@ where
             block_height: block.height,
             block_hash: block.hash,
             timestamp: block.timestamp,
-            d_parameter: if d_param_changed {
-                current.d_parameter
-            } else {
-                None
-            },
+            d_parameter: if d_param_changed { d_parameter } else { None },
             terms_and_conditions: if tc_changed {
-                current.terms_and_conditions
+                terms_and_conditions
             } else {
                 None
             },
@@ -907,37 +968,286 @@ where
             "system parameters changed"
         );
 
-        Ok(Some(change))
+        Some(change)
     } else {
-        Ok(None)
+        None
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{
-        application::{gc_budget, gc_catch_up_interval_default, node_blocks},
+        application::{
+            Config, SystemParameters, determine_system_parameters_change, gc_budget,
+            gc_catch_up_interval_default, get_next_block, index_block, run,
+        },
         domain::{
-            BlockRef, SystemParametersChange,
-            node::{self, Node},
+            Block, BlockRef, ContractStateTranslation, DParameter, DustRegistrationEvent,
+            LatestContractAction, LedgerState, SystemParametersChange, TermsAndConditions,
+            Transaction, node, storage::Storage,
         },
     };
-    use fake::{Fake, Faker};
-    use futures::{Stream, StreamExt, TryStreamExt, stream};
+    use futures::stream;
     use indexer_common::{
         domain::{
-            BlockHash, ByteArray, ByteVec, NodeVersion, ProtocolVersion,
-            ledger::ZswapMerkleTreeRoot,
+            BlockHash, ByteArray, ByteVec, LedgerVersion, Message, NetworkId, ProtocolVersion,
+            Publisher, SerializedContractStateKey, SerializedLedgerStateKey,
+            SerializedZswapStateKey, ledger::Leases,
         },
         error::BoxError,
+        infra::pool::sqlite::SqlitePool,
+        startup::{Entry, Journal, Value},
+        testing::init_ledger_db,
     };
+    use parking_lot::RwLock;
     use std::{
         convert::Infallible,
-        num::NonZeroU32,
-        sync::{Arc, LazyLock, Mutex},
-        time::Duration,
+        fs,
+        num::{NonZeroU32, NonZeroUsize},
+        path::Path,
+        sync::{
+            Arc, LazyLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::Poll,
+        time::{Duration, SystemTime},
     };
     use thiserror::Error;
+    use tokio::{
+        signal::unix::{SignalKind, signal},
+        sync::watch,
+    };
+    use {crate::infra::storage::testing::storage, indoc::indoc};
+
+    #[test]
+    fn system_parameters_follow_saved_changes() {
+        let d_parameter = |n| DParameter {
+            num_permissioned_candidates: n,
+            num_registered_candidates: n,
+        };
+        let terms_and_conditions = TermsAndConditions {
+            hash: Default::default(),
+            url: "https://example.com/terms".to_string(),
+        };
+        let change = |d_parameter, terms_and_conditions| SystemParametersChange {
+            block_height: 1,
+            block_hash: Default::default(),
+            timestamp: 0,
+            d_parameter,
+            terms_and_conditions,
+        };
+        let mut stored = SystemParameters {
+            d_parameter: None,
+            terms_and_conditions: None,
+        };
+
+        stored.apply(change(
+            Some(d_parameter(1)),
+            Some(terms_and_conditions.clone()),
+        ));
+        assert_eq!(stored.d_parameter, Some(d_parameter(1)));
+        assert_eq!(
+            stored.terms_and_conditions,
+            Some(terms_and_conditions.clone())
+        );
+
+        // A change carries only what changed; the rest stays as stored.
+        stored.apply(change(Some(d_parameter(2)), None));
+        assert_eq!(stored.d_parameter, Some(d_parameter(2)));
+        assert_eq!(stored.terms_and_conditions, Some(terms_and_conditions));
+    }
+
+    // A change is recorded once: it is compared with the stored parameters, which follow each
+    // change saved, and only what changed is recorded.
+    #[test]
+    fn system_parameters_change_is_recorded_once() {
+        let (block, _) = <(Block, Vec<_>)>::from(BLOCK_1.to_owned());
+        let d_parameter = |n| DParameter {
+            num_permissioned_candidates: n,
+            num_registered_candidates: n,
+        };
+        let terms_and_conditions = |url: &str| TermsAndConditions {
+            hash: Default::default(),
+            url: url.to_owned(),
+        };
+        let mut stored = SystemParameters {
+            d_parameter: None,
+            terms_and_conditions: None,
+        };
+
+        // What each block records, given what it carries, saving and applying any change.
+        let mut record = |d_parameter, terms_and_conditions| {
+            let change = determine_system_parameters_change(
+                &block,
+                d_parameter,
+                terms_and_conditions,
+                &stored,
+            );
+            let recorded = change.as_ref().map(|change| {
+                (
+                    change.d_parameter.clone(),
+                    change.terms_and_conditions.clone(),
+                )
+            });
+            if let Some(change) = change {
+                stored.apply(change);
+            }
+            recorded
+        };
+
+        let (d1, d2) = (d_parameter(1), d_parameter(2));
+        let (tc1, tc2) = (terms_and_conditions("a"), terms_and_conditions("b"));
+        assert_eq!(
+            record(Some(d1.clone()), Some(tc1.clone())),
+            Some((Some(d1.clone()), Some(tc1.clone()))),
+            "first values"
+        );
+        assert_eq!(record(Some(d1), Some(tc1.clone())), None, "unchanged");
+        assert_eq!(
+            record(Some(d2.clone()), Some(tc1)),
+            Some((Some(d2.clone()), None)),
+            "only the D-parameter changed"
+        );
+        assert_eq!(record(Some(d2), None), None, "T&C removed");
+        assert_eq!(record(None, None), None, "nothing carried");
+        assert_eq!(
+            record(None, Some(tc2.clone())),
+            Some((None, Some(tc2))),
+            "only the T&C changed"
+        );
+    }
+
+    // After a restart the latest saved system parameters are read back from the database, so the
+    // node's unchanged parameters record nothing and only what the node changed is recorded.
+    #[tokio::test]
+    async fn system_parameters_are_loaded_after_a_restart() -> anyhow::Result<()> {
+        let (_dir, _pool, mut storage) = storage().await;
+
+        let d_parameter = |n| DParameter {
+            num_permissioned_candidates: n,
+            num_registered_candidates: n,
+        };
+        let terms_and_conditions = TermsAndConditions {
+            hash: Default::default(),
+            url: "https://example.com/terms".to_owned(),
+        };
+
+        // Block 0 saves both parameters, block 1 a new D-parameter only.
+        let blocks = [
+            (
+                &*BLOCK_0,
+                Some(d_parameter(1)),
+                Some(terms_and_conditions.clone()),
+            ),
+            (&*BLOCK_1, Some(d_parameter(2)), None),
+        ];
+        for (block, d_parameter, terms_and_conditions) in blocks {
+            let (block, _) = <(Block, Vec<_>)>::from(block.to_owned());
+            let change = SystemParametersChange {
+                block_height: block.height,
+                block_hash: block.hash,
+                timestamp: block.timestamp,
+                d_parameter,
+                terms_and_conditions,
+            };
+            storage
+                .save_block(&block, &[], &[], &Default::default(), Some(&change), &[])
+                .await?;
+        }
+
+        // Restart: the stored system parameters are the latest of each.
+        let stored = SystemParameters::load(&storage).await?;
+        assert_eq!(stored.d_parameter, Some(d_parameter(2)));
+        assert_eq!(
+            stored.terms_and_conditions,
+            Some(terms_and_conditions.clone())
+        );
+
+        let (block, _) = <(Block, Vec<_>)>::from(BLOCK_1.to_owned());
+        let change = determine_system_parameters_change(
+            &block,
+            Some(d_parameter(2)),
+            Some(terms_and_conditions.clone()),
+            &stored,
+        );
+        assert!(change.is_none(), "the node's unchanged parameters");
+
+        let change = determine_system_parameters_change(
+            &block,
+            Some(d_parameter(3)),
+            Some(terms_and_conditions),
+            &stored,
+        )
+        .expect("the node changed the D-parameter");
+        assert_eq!(change.d_parameter, Some(d_parameter(3)));
+        assert_eq!(change.terms_and_conditions, None);
+
+        Ok(())
+    }
+
+    // No two consecutive stored D-parameters are equal, across a restart too: a block records the
+    // node's D-parameter only when it differs from the latest stored.
+    #[tokio::test]
+    async fn no_two_consecutive_d_parameters_are_equal() -> anyhow::Result<()> {
+        let (_dir, pool, mut storage) = storage().await;
+
+        let d_parameter = |n| DParameter {
+            num_permissioned_candidates: n,
+            num_registered_candidates: n,
+        };
+        // The node's D-parameter at each block; `None` marks a restart.
+        let reported = [
+            Some(1),
+            Some(1),
+            None,
+            Some(1),
+            Some(2),
+            None,
+            Some(2),
+            Some(2),
+            Some(1),
+        ];
+
+        let mut stored = SystemParameters::load(&storage).await?;
+        let mut height = 0;
+        for reported in reported {
+            let Some(reported) = reported else {
+                stored = SystemParameters::load(&storage).await?;
+                continue;
+            };
+
+            let (block, _) = <(Block, Vec<_>)>::from(BLOCK_1.to_owned());
+            let block = Block {
+                hash: ByteArray([height as u8 + 1; 32]),
+                height,
+                ..block
+            };
+            let change = determine_system_parameters_change(
+                &block,
+                Some(d_parameter(reported)),
+                None,
+                &stored,
+            );
+            storage
+                .save_block(&block, &[], &[], &Default::default(), change.as_ref(), &[])
+                .await?;
+            if let Some(change) = change {
+                stored.apply(change);
+            }
+            height += 1;
+        }
+
+        let saved = sqlx::query_as::<_, (i64, i32)>(indoc! {"
+            SELECT block_height, num_permissioned_candidates
+            FROM system_parameters_d
+            ORDER BY block_height
+        "})
+        .fetch_all(&*pool)
+        .await?;
+        assert_eq!(saved, [(0, 1), (3, 2), (6, 1)]);
+
+        Ok(())
+    }
 
     #[test]
     fn test_gc_budget() {
@@ -970,85 +1280,429 @@ mod tests {
         );
     }
 
+    /// An error from the block stream is returned as an error, so indexing stops at the failing
+    /// block rather than taking the next one in its place.
     #[tokio::test]
-    async fn test_blocks() -> Result<(), BoxError> {
-        let blocks = node_blocks(None, MockNode);
-        let heights = blocks
-            .take(4)
-            .map_ok(|block| block.height)
-            .try_collect::<Vec<_>>()
-            .await?;
-        assert_eq!(heights, vec![0, 1, 2, 3]);
+    async fn test_block_stream_error_propagates() -> Result<(), BoxError> {
+        let mut blocks = stream::iter([
+            Ok(BLOCK_0.to_owned()),
+            Err(BlockError),
+            Ok(BLOCK_2.to_owned()),
+        ]);
+
+        let first = get_next_block(&mut blocks).await?;
+        assert_eq!(first.height, 0);
+        assert!(get_next_block(&mut blocks).await.is_err());
 
         Ok(())
     }
 
-    /// A block that cannot be built - e.g. because building it looks up a contract state the node
-    /// does not have - must not be able to halt ingestion for good. This is what makes such a
-    /// block fatal: it is neither skipped nor tolerated, and the next subscription resumes at the
-    /// last good block, so the very same block is fetched again after a restart.
-    #[tokio::test]
-    async fn test_failing_block_is_not_skipped_and_refetched() -> Result<(), BoxError> {
-        let subscriptions = Arc::new(Mutex::new(Vec::new()));
-        let node = FailingNode {
-            subscriptions: subscriptions.clone(),
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_indexes_the_blocks_of_the_stream() -> Result<(), BoxError> {
+        // The stream yields the genesis block, then ends: run indexes and publishes the block,
+        // then fails for want of the next one.
+        let _ledger_db = init_ledger_db().await?;
+        let genesis = ByteVec::from(fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../indexer-common/tests/v8_genesis_undeployed_0_22_0.raw"),
+        )?);
+        let block_0 = node::Block {
+            state_key: LedgerState::from_genesis(&genesis, LedgerVersion::V8)?.state_key()?,
+            genesis_ledger_state: Some(genesis),
+            ..BLOCK_0.to_owned()
         };
+        let config = Config {
+            network_id: NetworkId::try_from("undeployed".to_string())?,
+            caught_up_max_distance: 10,
+            caught_up_leeway: 5,
+            gc_bound: Duration::ZERO,
+            gc_interval: NonZeroU32::MIN,
+            gc_catch_up_interval: NonZeroU32::MIN,
+            arena_metrics_interval: 0,
+            ledger_state_retention: NonZeroUsize::MIN,
+            decode_cpu_threads: NonZeroUsize::MIN,
+        };
+        let blocks = |start: Option<BlockRef>| {
+            assert!(start.is_none(), "an empty storage starts at genesis");
+            let blocks = stream::iter([Ok::<_, BlockError>(block_0)]);
+            let (_, finalized) = watch::channel(None);
+            (blocks, finalized)
+        };
+        let published = CountingPublisher::default();
+        let sigterm = signal(SignalKind::user_defined1())?;
 
-        let blocks = node_blocks(None, node).take(4).collect::<Vec<_>>().await;
-
-        assert!(matches!(&blocks[0], Ok(block) if block.height == 0));
-        assert!(matches!(&blocks[1], Ok(block) if block.height == 1));
-        assert!(blocks[2].is_err());
-        assert!(blocks[3].is_err());
-
-        let subscriptions = subscriptions.lock().expect("subscriptions not poisoned");
-        assert_eq!(subscriptions.len(), 2);
-        assert!(subscriptions[0].is_none());
-        let resumed_at = subscriptions[1].expect("resubscribed after the last successful block");
-        assert_eq!(resumed_at.height, 1);
-        assert_eq!(resumed_at.hash, BLOCK_1_HASH);
+        let error = run(
+            config,
+            false,
+            blocks,
+            MockStorage::default(),
+            published.clone(),
+            Leases::new(SqlitePool::new(Default::default()).await?),
+            sigterm,
+        )
+        .await
+        .expect_err("the stream ends");
+        assert!(
+            format!("{error:#}").contains("no more block from node"),
+            "{error:#}"
+        );
+        assert_eq!(
+            published.0.load(Ordering::SeqCst),
+            1,
+            "block 0 is published"
+        );
 
         Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_fails_when_the_block_stream_panics() -> Result<(), BoxError> {
+        // As when sourcing panics: the stream panics and the finalized watch closes, and the
+        // closed watch must not end `run` successfully ahead of the panic.
+        let _ledger_db = init_ledger_db().await?;
+        let config = Config {
+            network_id: NetworkId::try_from("undeployed".to_string())?,
+            caught_up_max_distance: 10,
+            caught_up_leeway: 5,
+            gc_bound: Duration::ZERO,
+            gc_interval: NonZeroU32::MIN,
+            gc_catch_up_interval: NonZeroU32::MIN,
+            arena_metrics_interval: 0,
+            ledger_state_retention: NonZeroUsize::MIN,
+            decode_cpu_threads: NonZeroUsize::MIN,
+        };
+        let blocks = |_| {
+            let blocks = stream::poll_fn(|_| -> Poll<Option<Result<node::Block, BlockError>>> {
+                panic!("sourcing panicked")
+            });
+            let (_, finalized) = watch::channel(None);
+            (blocks, finalized)
+        };
+        let sigterm = signal(SignalKind::user_defined1())?;
+
+        let error = run(
+            config,
+            false,
+            blocks,
+            MockStorage::default(),
+            NoopPublisher,
+            Leases::new(SqlitePool::new(Default::default()).await?),
+            sigterm,
+        )
+        .await
+        .expect_err("the panic fails run");
+        assert!(
+            format!("{error:#}").contains("index_blocks_task panicked"),
+            "{error:#}"
+        );
+
+        Ok(())
+    }
+
+    /// The `StateKey` guard in `index_block`. At genesis a node key equal to the key of the genesis
+    /// state takes the post-block-0 path and the block is saved. A node key the indexer does not
+    /// reproduce, at genesis (taking the pre-block-0 path) or at a later block, halts indexing with
+    /// the "ledger state root mismatch" error before anything is saved.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_index_block_validates_state_key() -> Result<(), BoxError> {
+        let _ledger_db = init_ledger_db().await?;
+
+        let network_id = NetworkId::try_from("undeployed".to_string())?;
+        let genesis = ByteVec::from(fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../indexer-common/tests/v8_genesis_undeployed_0_22_0.raw"),
+        )?);
+        let genesis_state_key =
+            LedgerState::from_genesis(&genesis, LedgerVersion::V8)?.state_key()?;
+        let wrong_state_key = ByteVec::from(vec![0; genesis_state_key.as_ref().len()]);
+        let mut storage = MockStorage::default();
+
+        let index = async |block: node::Block, ledger_state, storage: &mut MockStorage| {
+            index_block(
+                0,
+                0,
+                block,
+                ledger_state,
+                &network_id,
+                &Arc::new(RwLock::new(None)),
+                &mut false,
+                &mut 0,
+                storage,
+                &mut SystemParameters {
+                    d_parameter: None,
+                    terms_and_conditions: None,
+                },
+                &NoopPublisher,
+                None,
+            )
+            .await
+        };
+        let fresh_ledger_state = || LedgerState::new(network_id.clone(), LedgerVersion::OLDEST);
+        let assert_mismatch = |result: anyhow::Result<_>| {
+            let Err(error) = result else {
+                panic!("state key mismatch fails indexing");
+            };
+            assert!(
+                format!("{error:#}").contains("ledger state root mismatch"),
+                "unexpected error: {error:#}"
+            );
+        };
+
+        // Genesis, node key unknown to the indexer: pre-block-0 path, then the guard bails.
+        let block_0 = node::Block {
+            state_key: wrong_state_key.clone(),
+            genesis_ledger_state: Some(genesis.clone()),
+            ..BLOCK_0.to_owned()
+        };
+        assert_mismatch(index(block_0, fresh_ledger_state()?, &mut storage).await);
+        assert_eq!(storage.saved_blocks, 0);
+
+        // Genesis, node key equal to the genesis state's: post-block-0 path, the guard passes.
+        let block_0 = node::Block {
+            state_key: genesis_state_key.clone(),
+            genesis_ledger_state: Some(genesis.clone()),
+            ..BLOCK_0.to_owned()
+        };
+        let (ledger_state, _) = index(block_0, fresh_ledger_state()?, &mut storage).await?;
+        assert_eq!(storage.saved_blocks, 1);
+        assert_eq!(ledger_state.state_key()?, genesis_state_key);
+
+        // A later block whose node key the indexer does not reproduce: the guard bails.
+        let block_1 = node::Block {
+            state_key: wrong_state_key,
+            ..BLOCK_1.to_owned()
+        };
+        assert_mismatch(index(block_1, ledger_state, &mut storage).await);
+        assert_eq!(storage.saved_blocks, 1);
+
+        // Genesis, node key equal to the genesis state plus block 0: pre-block-0 path, the guard
+        // passes. A non-zero timestamp makes applying block 0 change the key, so the node key
+        // cannot also match the genesis state and select the post-block-0 path.
+        let block_0 = node::Block {
+            timestamp: 1_000,
+            genesis_ledger_state: Some(genesis.clone()),
+            ..BLOCK_0.to_owned()
+        };
+        let mut expected_ledger_state = LedgerState::from_genesis(&genesis, LedgerVersion::V8)?;
+        expected_ledger_state.apply_transactions(
+            [],
+            BlockRef {
+                hash: block_0.hash,
+                height: block_0.height,
+            },
+            block_0.parent_hash,
+            block_0.timestamp,
+            block_0.timestamp,
+            false,
+        )?;
+        let expected_state_key = expected_ledger_state.state_key()?;
+        assert_ne!(expected_state_key, genesis_state_key);
+        let block_0 = node::Block {
+            state_key: expected_state_key.clone(),
+            ..block_0
+        };
+        let (ledger_state, _) = index(block_0, fresh_ledger_state()?, &mut storage).await?;
+        assert_eq!(storage.saved_blocks, 2);
+        assert_eq!(ledger_state.state_key()?, expected_state_key);
+
+        Ok(())
+    }
+
+    /// A system parameters change is applied to the stored system parameters only once its block is
+    /// saved: a failed save leaves them as they were, so the retried block records the change.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_index_block_applies_system_parameters_once_saved() -> Result<(), BoxError> {
+        let _ledger_db = init_ledger_db().await?;
+
+        let network_id = NetworkId::try_from("undeployed".to_string())?;
+        let d_parameter = DParameter {
+            num_permissioned_candidates: 1,
+            num_registered_candidates: 1,
+        };
+        let genesis = ByteVec::from(fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../indexer-common/tests/v8_genesis_undeployed_0_22_0.raw"),
+        )?);
+        let block_0 = node::Block {
+            state_key: LedgerState::from_genesis(&genesis, LedgerVersion::V8)?.state_key()?,
+            d_parameter: Some(d_parameter.clone()),
+            genesis_ledger_state: Some(genesis),
+            ..BLOCK_0.to_owned()
+        };
+        let mut stored_system_parameters = SystemParameters {
+            d_parameter: None,
+            terms_and_conditions: None,
+        };
+
+        let index = async |storage: &mut MockStorage,
+                           stored_system_parameters: &mut SystemParameters| {
+            index_block(
+                0,
+                0,
+                block_0.clone(),
+                LedgerState::new(network_id.clone(), LedgerVersion::OLDEST)?,
+                &network_id,
+                &Arc::new(RwLock::new(None)),
+                &mut false,
+                &mut 0,
+                storage,
+                stored_system_parameters,
+                &NoopPublisher,
+                None,
+            )
+            .await
+        };
+
+        let mut storage = MockStorage {
+            fail_saves: true,
+            ..Default::default()
+        };
+        let result = index(&mut storage, &mut stored_system_parameters).await;
+        assert!(result.is_err(), "the save fails");
+        assert_eq!(stored_system_parameters.d_parameter, None, "not applied");
+
+        let mut storage = MockStorage::default();
+        index(&mut storage, &mut stored_system_parameters).await?;
+        let saved_d_parameters = storage
+            .saved_system_parameters_changes
+            .into_iter()
+            .map(|change| change.d_parameter)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            saved_d_parameters,
+            [Some(d_parameter.clone())],
+            "saved with the retried block"
+        );
+        assert_eq!(stored_system_parameters.d_parameter, Some(d_parameter));
+
+        Ok(())
+    }
+
+    /// An empty storage counting saved blocks and keeping their system parameters changes, failing
+    /// every save if told to.
+    #[derive(Clone, Default)]
+    struct MockStorage {
+        saved_blocks: usize,
+        saved_system_parameters_changes: Vec<SystemParametersChange>,
+        fail_saves: bool,
+    }
+
+    impl Storage for MockStorage {
+        async fn save_block(
+            &mut self,
+            _block: &Block,
+            _transactions: &[Transaction],
+            _dust_registration_events: &[DustRegistrationEvent],
+            _ledger_state_key: &SerializedLedgerStateKey,
+            system_parameters_change: Option<&SystemParametersChange>,
+            _contract_state_translations: &[(u64, ContractStateTranslation)],
+        ) -> Result<Option<u64>, sqlx::Error> {
+            if self.fail_saves {
+                return Err(sqlx::Error::PoolClosed);
+            }
+            self.saved_blocks += 1;
+            self.saved_system_parameters_changes
+                .extend(system_parameters_change.cloned());
+            Ok(None)
+        }
+
+        async fn get_latest_contract_actions(
+            &self,
+        ) -> Result<Vec<(u64, LatestContractAction)>, sqlx::Error> {
+            Ok(vec![])
+        }
+
+        async fn get_highest_block(
+            &self,
+        ) -> Result<Option<(BlockRef, ProtocolVersion, SerializedLedgerStateKey)>, sqlx::Error>
+        {
+            Ok(None)
+        }
+
+        async fn get_highest_block_timestamp(&self) -> Result<Option<u64>, sqlx::Error> {
+            Ok(None)
+        }
+
+        async fn get_newest_ledger_state_keys(
+            &self,
+            _limit: NonZeroUsize,
+        ) -> Result<Vec<(ProtocolVersion, SerializedLedgerStateKey)>, sqlx::Error> {
+            Ok(vec![])
+        }
+
+        async fn get_transaction_count(&self) -> Result<u64, sqlx::Error> {
+            Ok(0)
+        }
+
+        async fn get_contract_action_count(&self) -> Result<(u64, u64, u64), sqlx::Error> {
+            Ok((0, 0, 0))
+        }
+
+        async fn contract_actions_without_state_keys_exist(&self) -> Result<bool, sqlx::Error> {
+            Ok(false)
+        }
+
+        async fn get_latest_d_parameter(&self) -> Result<Option<DParameter>, sqlx::Error> {
+            Ok(None)
+        }
+
+        async fn get_latest_terms_and_conditions(
+            &self,
+        ) -> Result<Option<TermsAndConditions>, sqlx::Error> {
+            Ok(None)
+        }
+
+        async fn get_contract_state_keys(
+            &self,
+        ) -> Result<
+            (
+                Vec<SerializedContractStateKey>,
+                Vec<SerializedZswapStateKey>,
+            ),
+            sqlx::Error,
+        > {
+            Ok((vec![], vec![]))
+        }
+    }
+
+    impl Journal for MockStorage {
+        async fn latest(&self, _id: &str) -> Result<Option<Entry<Value>>, BoxError> {
+            Ok(None)
+        }
+
+        async fn append(
+            &self,
+            _id: &str,
+            _version: u32,
+            _state: Value,
+            _started_at: SystemTime,
+            _ended_at: SystemTime,
+        ) -> Result<(), BoxError> {
+            Ok(())
+        }
     }
 
     #[derive(Clone)]
-    struct MockNode;
+    struct NoopPublisher;
 
-    impl Node for MockNode {
+    impl Publisher for NoopPublisher {
         type Error = Infallible;
 
-        async fn highest_blocks(
-            &self,
-        ) -> Result<impl Stream<Item = Result<BlockRef, Self::Error>>, Self::Error> {
-            Ok(stream::empty())
+        async fn publish<T: Message + Send + Sync>(&self, _message: &T) -> Result<(), Self::Error> {
+            Ok(())
         }
+    }
 
-        fn finalized_blocks(
-            &mut self,
-            _highest_block: Option<BlockRef>,
-        ) -> impl Stream<Item = Result<node::Block, Self::Error>> {
-            stream::iter([&*BLOCK_0, &*BLOCK_1, &*BLOCK_2, &*BLOCK_3])
-                .map(|block| Ok(block.to_owned()))
-        }
+    /// A publisher counting the messages it publishes.
+    #[derive(Clone, Default)]
+    struct CountingPublisher(Arc<AtomicUsize>);
 
-        async fn fetch_system_parameters(
-            &self,
-            block_hash: BlockHash,
-            block_height: u64,
-            timestamp: u64,
-            _node_version: NodeVersion,
-        ) -> Result<SystemParametersChange, Self::Error> {
-            Ok(SystemParametersChange {
-                block_height,
-                block_hash,
-                timestamp,
-                d_parameter: None,
-                terms_and_conditions: None,
-            })
-        }
+    impl Publisher for CountingPublisher {
+        type Error = Infallible;
 
-        async fn fetch_genesis_ledger_state(&self) -> Result<ByteVec, Self::Error> {
-            Ok(Default::default())
+        async fn publish<T: Message + Send + Sync>(&self, _message: &T) -> Result<(), Self::Error> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
         }
     }
 
@@ -1059,11 +1713,13 @@ mod tests {
         parent_hash: ZERO_HASH,
         author: Default::default(),
         timestamp: Default::default(),
-        zswap_merkle_tree_root: ZswapMerkleTreeRoot::V8(Faker.fake()),
-        ledger_state_root: None,
+        state_key: Default::default(),
         transactions: Default::default(),
         dust_registration_events: Default::default(),
         bridge_events: Default::default(),
+        d_parameter: None,
+        terms_and_conditions: None,
+        genesis_ledger_state: None,
     });
 
     static BLOCK_1: LazyLock<node::Block> = LazyLock::new(|| node::Block {
@@ -1073,11 +1729,13 @@ mod tests {
         parent_hash: BLOCK_0_HASH,
         author: Default::default(),
         timestamp: Default::default(),
-        zswap_merkle_tree_root: ZswapMerkleTreeRoot::V8(Faker.fake()),
-        ledger_state_root: None,
+        state_key: Default::default(),
         transactions: Default::default(),
         dust_registration_events: Default::default(),
         bridge_events: Default::default(),
+        d_parameter: None,
+        terms_and_conditions: None,
+        genesis_ledger_state: None,
     });
 
     static BLOCK_2: LazyLock<node::Block> = LazyLock::new(|| node::Block {
@@ -1087,25 +1745,13 @@ mod tests {
         parent_hash: BLOCK_1_HASH,
         author: Default::default(),
         timestamp: Default::default(),
-        zswap_merkle_tree_root: ZswapMerkleTreeRoot::V8(Faker.fake()),
-        ledger_state_root: None,
+        state_key: Default::default(),
         transactions: Default::default(),
         dust_registration_events: Default::default(),
         bridge_events: Default::default(),
-    });
-
-    static BLOCK_3: LazyLock<node::Block> = LazyLock::new(|| node::Block {
-        hash: BLOCK_3_HASH,
-        height: 3,
-        protocol_version: *PROTOCOL_VERSION,
-        parent_hash: BLOCK_2_HASH,
-        author: Default::default(),
-        timestamp: Default::default(),
-        zswap_merkle_tree_root: ZswapMerkleTreeRoot::V8(Faker.fake()),
-        ledger_state_root: None,
-        transactions: Default::default(),
-        dust_registration_events: Default::default(),
-        bridge_events: Default::default(),
+        d_parameter: None,
+        terms_and_conditions: None,
+        genesis_ledger_state: None,
     });
 
     const ZERO_HASH: BlockHash = ByteArray([0; 32]);
@@ -1113,72 +1759,12 @@ mod tests {
     const BLOCK_0_HASH: BlockHash = ByteArray([1; 32]);
     const BLOCK_1_HASH: BlockHash = ByteArray([2; 32]);
     const BLOCK_2_HASH: BlockHash = ByteArray([3; 32]);
-    const BLOCK_3_HASH: BlockHash = ByteArray([3; 32]);
 
     #[allow(clippy::zero_prefixed_literal)]
     static PROTOCOL_VERSION: LazyLock<ProtocolVersion> =
         LazyLock::new(|| 0_022_000_u32.try_into().unwrap());
 
-    /// A node which fails to build the block at height 2, recording what each subscription starts
-    /// after.
-    #[derive(Clone)]
-    struct FailingNode {
-        subscriptions: Arc<Mutex<Vec<Option<BlockRef>>>>,
-    }
-
-    impl Node for FailingNode {
-        type Error = FailingNodeError;
-
-        async fn highest_blocks(
-            &self,
-        ) -> Result<impl Stream<Item = Result<BlockRef, Self::Error>>, Self::Error> {
-            Ok(stream::empty())
-        }
-
-        fn finalized_blocks(
-            &mut self,
-            after: Option<BlockRef>,
-        ) -> impl Stream<Item = Result<node::Block, Self::Error>> {
-            self.subscriptions
-                .lock()
-                .expect("subscriptions not poisoned")
-                .push(after);
-
-            let blocks = match after {
-                None => vec![
-                    Ok(BLOCK_0.to_owned()),
-                    Ok(BLOCK_1.to_owned()),
-                    Err(FailingNodeError),
-                ],
-
-                Some(_) => vec![Err(FailingNodeError)],
-            };
-
-            stream::iter(blocks)
-        }
-
-        async fn fetch_system_parameters(
-            &self,
-            block_hash: BlockHash,
-            block_height: u64,
-            timestamp: u64,
-            _node_version: NodeVersion,
-        ) -> Result<SystemParametersChange, Self::Error> {
-            Ok(SystemParametersChange {
-                block_height,
-                block_hash,
-                timestamp,
-                d_parameter: None,
-                terms_and_conditions: None,
-            })
-        }
-
-        async fn fetch_genesis_ledger_state(&self) -> Result<ByteVec, Self::Error> {
-            Ok(Default::default())
-        }
-    }
-
     #[derive(Debug, Error)]
-    #[error("cannot build block")]
-    struct FailingNodeError;
+    #[error("cannot source block")]
+    struct BlockError;
 }

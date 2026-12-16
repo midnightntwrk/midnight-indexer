@@ -1,3 +1,3 @@
-# Chain Indexer
+# SPO Indexer
 
-The Chain Indexer connects to the Node, i.e. the Midnight blockchain, to fetch data, e.g. Midnight Transactions, and stores it in its database.
+The SPO Indexer indexes stake-pool operator data - committee membership, epoch and D-parameter changes, and Cardano stake distribution (via Blockfrost) - and stores it in the database.

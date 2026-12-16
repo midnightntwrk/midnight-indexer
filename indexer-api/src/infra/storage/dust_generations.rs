@@ -227,8 +227,8 @@ impl DustGenerationsStorage for Storage {
 
         try_stream! {
             loop {
-                // Filter by indexed `variant` (Postgres LEDGER_EVENT_VARIANT
-                // enum, SQLite TEXT-with-CHECK). Join `dust_generation_info`
+                // Filter by indexed `variant` (TEXT-with-CHECK). Join
+                // `dust_generation_info`
                 // via `night_utxo_hash`, which is stored inside the
                 // attributes as a hex string (ByteVec uses
                 // #[serde(with = "const_hex")] which serialises with a `0x`
@@ -236,42 +236,11 @@ impl DustGenerationsStorage for Storage {
                 // global) so any malformed input fails loudly at decode
                 // time rather than being silently rewritten. The indexed
                 // BYTEA/BLOB equality predicate on dgi then fires. The full
-                // attributes blob (JSONB on Postgres, TEXT on SQLite) is
+                // attributes blob (TEXT) is
                 // also returned so the caller can deserialise
                 // `LedgerEventAttributes::DustGenerationDtimeUpdate` to
                 // recover the tree_insertion_path (and dtime) without
                 // further SQL extraction.
-                #[cfg(feature = "cloud")]
-                let query = indoc! {"
-                    SELECT
-                        le.id AS ledger_event_id,
-                        dgi.generation_index AS generation_mt_index,
-                        dgi.owner,
-                        dgi.night_utxo_hash,
-                        le.attributes,
-                        le.transaction_id,
-                        t.hash AS transaction_hash
-                    FROM ledger_events le
-                    JOIN transactions t ON t.id = le.transaction_id
-                    JOIN dust_generation_info dgi
-                      ON dgi.night_utxo_hash = decode(
-                           regexp_replace(
-                               le.attributes -> 'DustGenerationDtimeUpdate'
-                                             -> 'generation_info'
-                                            ->> 'night_utxo_hash',
-                               '^0x', ''),
-                           'hex')
-                    WHERE le.variant = 'DustGenerationDtimeUpdate'
-                    AND t.block_id > $1
-                    AND t.block_id <= $5
-                    AND dgi.owner = $2
-                    AND dgi.dust_epoch = $6
-                    AND le.id > $3
-                    ORDER BY le.id
-                    LIMIT $4
-                "};
-
-                #[cfg(feature = "standalone")]
                 let query = indoc! {"
                     WITH dtime_events AS (
                         SELECT

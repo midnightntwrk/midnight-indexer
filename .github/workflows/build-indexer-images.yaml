@@ -34,9 +34,29 @@ env:
   CARGO_AUDITABLE_VERSION: 0.7.7
   # Builds the cargo chef dependency layer. Pinned: bump deliberately; the justfile reads this too.
   CARGO_CHEF_VERSION: 0.1.78
-  NODE_IMAGE: ghcr.io/midnightntwrk/midnight-node
+  NODE_IMAGE: ${{ vars.NODE_IMAGE || 'ghcr.io/midnightntwrk/midnight-node' }}
+  # The upstream build cache and QA images use this namespace.
+  REGISTRY: ghcr.io/midnightntwrk
+  # Only this repository publishes to the shared registries.
+  REPOSITORY: midnightntwrk/midnight-indexer
 
 jobs:
+  # The repository running the workflow determines the image registry.
+  resolve-registry:
+    name: Resolve registry override
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      registry: ${{ steps.namespace.outputs.registry }}
+    steps:
+      - name: Set repository registry
+        id: namespace
+        run: |
+          repository="${GITHUB_REPOSITORY,,}"
+          if [[ "$repository" != "$REPOSITORY" ]]; then
+            echo "registry=ghcr.io/$repository" >> "$GITHUB_OUTPUT"
+          fi
+
   # cargo-chef and cargo-auditable run inside every image build, but their locked dependencies are
   # outside the workspace Cargo.lock that rust-security-scan checks. Check the exact pinned
   # versions here. No job waits on this one, so an advisory fails the run without holding back
@@ -56,7 +76,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           # Same pin as rust-security-scan; see the note there before bumping.
           tool: cargo-deny@0.20.2
@@ -76,46 +96,48 @@ jobs:
 
       - name: Run cargo-deny on their lockfiles
         # --locked checks the Cargo.lock each crate ships, which is what `cargo install --locked`
-        # builds. -Aunmaintained matches rust-security-scan.
+        # builds. -Aunmaintained matches rust-security-scan. Every tool is checked before the step
+        # fails, so one tool's findings cannot hide another's.
         run: |
+          failed=""
           for name in cargo-chef cargo-auditable; do
             cargo deny --manifest-path "$name/Cargo.toml" --locked --config .github/deny.toml \
-              check -Aunmaintained advisories
+              check -Aunmaintained advisories || failed="$failed $name"
           done
+          if [ -n "$failed" ]; then
+            echo "::error::cargo-deny found advisories in:$failed"
+            exit 1
+          fi
 
   build-and-push:
-    name: Build and push (${{ matrix.image.name }}, ${{ matrix.platform.arch }})
+    name: Build and push (${{ matrix.platform.arch }})
+    needs: resolve-registry
     runs-on: ${{ matrix.platform.runner }}
     permissions:
+      contents: read
       packages: write
     env:
+      FETCH: ${{ github.event.repository.private && (secrets.FETCH_TOKEN != '' || secrets.NODE_GIT_TOKEN != '') }}
       PROFILE: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || inputs.profile || 'dev' }}
     strategy:
       fail-fast: false
       matrix:
-        image:
-          - name: chain-indexer
-            description: Midnight Chain Indexer
-          - name: indexer-api
-            description: Midnight Indexer API
-          - name: wallet-indexer
-            description: Midnight Wallet Indexer
-          - name: indexer-standalone
-            description: Midnight Indexer
-          - name: spo-indexer
-            description: Midnight SPO Indexer
-        # Each (image, arch) is an independent parallel job publishing an arch-suffixed tag, built
-        # natively on a runner of that arch (the same runner labels midnight-node uses). amd64 keeps
-        # the existing (warm) buildcache ref. Neither blocks the other, and each -amd64/-arm64 tag is
+        # Each architecture is an independent parallel job publishing an arch-suffixed tag, built
+        # natively on a runner of that arch. The amd64 build cache uses an unsuffixed tag.
+        # Neither build blocks the other, and each -amd64/-arm64 tag is
         # available as soon as that arch finishes. The downstream merge-manifests job then assembles
         # the unsuffixed tag into a real multi-arch manifest referencing both arches.
         platform:
           - arch: amd64
-            runner: ubuntu-latest-16-core-x64
+            runner: >-
+              ${{ vars.IMAGE_BUILD_RUNNER_AMD64 ||
+                  (needs.resolve-registry.outputs.registry != '' && 'ubuntu-latest' || 'ubuntu-latest-16-core-x64') }}
             suffix: "-amd64"
             cache_scope: ""
           - arch: arm64
-            runner: ubuntu-latest-8-core-arm64
+            runner: >-
+              ${{ vars.IMAGE_BUILD_RUNNER_ARM64 ||
+                  (needs.resolve-registry.outputs.registry != '' && 'ubuntu-24.04-arm' || 'ubuntu-latest-8-core-arm64') }}
             suffix: "-arm64"
             cache_scope: "-arm64"
     steps:
@@ -133,33 +155,39 @@ jobs:
           echo "TOOLCHAIN=$toolchain" | tee -a "$GITHUB_ENV"
           version=$(grep '^version.*=' Cargo.toml | sed -E 's/version.*=.*"(.*)"/\1/')
           echo "VERSION=$version" | tee -a "$GITHUB_ENV"
+          # The commit as local builds report it, for `--version` and the startup journal.
+          echo "GIT_SHA=${GITHUB_SHA::8}" | tee -a "$GITHUB_ENV"
 
-      - name: Login to DockerHub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - &login-docker-hub
+        name: Login to Docker Hub
+        if: needs.resolve-registry.outputs.registry == ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_MIDNIGHTNTWRK_USER }}
           password: ${{ secrets.DOCKERHUB_MIDNIGHTNTWRK_TOKEN }}
 
-      - name: Login to GHCR
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - &login-ghcr
+        name: Login to GHCR
+        uses: &ghcr-login-action docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
-          username: MidnightCI
-          password: ${{ secrets.MIDNIGHTCI_PACKAGES_WRITE }}
+          username: ${{ needs.resolve-registry.outputs.registry != '' && github.actor || 'MidnightCI' }}
+          password: ${{ needs.resolve-registry.outputs.registry != '' && github.token || secrets.MIDNIGHTCI_PACKAGES_WRITE }}
 
       - name: Setup Docker Metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         env:
           DOCKER_METADATA_SHORT_SHA_LENGTH: 8
+          REGISTRY: &resolved-registry ${{ needs.resolve-registry.outputs.registry || env.REGISTRY }}
         with:
           # midnight-ntwrk is the legacy GitHub org, dual-published to the current
           # midnightntwrk org until it is sunset. Tag builds also push to Docker
           # Hub, which is the registry docker-compose.yaml defaults to.
-          images: |
-            ghcr.io/midnight-ntwrk/${{ matrix.image.name }}
-            ghcr.io/midnightntwrk/${{ matrix.image.name }}
-            ${{ github.ref_type == 'tag' && format('midnightntwrk/{0}', matrix.image.name) || '' }}
+          images: &published-images |
+            ${{ env.REGISTRY }}/midnight-indexer
+            ${{ needs.resolve-registry.outputs.registry == '' && 'ghcr.io/midnight-ntwrk/midnight-indexer' || '' }}
+            ${{ needs.resolve-registry.outputs.registry == '' && github.ref_type == 'tag' && 'midnightntwrk/midnight-indexer' || '' }}
           # onlatest arch-suffixes the `latest` tag release tags get, which merge-manifests expects.
           flavor: |
             suffix=${{ matrix.platform.suffix }},onlatest=true
@@ -167,9 +195,9 @@ jobs:
             type=semver,pattern={{version}}
             ${{ github.ref_type != 'tag' && format('type=sha,prefix={0}-,format=short', env.VERSION) || '' }}
           labels: |
-            org.opencontainers.image.source=https://github.com/midnightntwrk/midnight-indexer/
-            org.opencontainers.image.title=${{ matrix.image.name }}
-            org.opencontainers.image.description=${{ matrix.image.description }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.title=midnight-indexer
+            org.opencontainers.image.description=Midnight Indexer
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -178,24 +206,45 @@ jobs:
       # push below then rebuilds from this builder's cache, so the image is only built once.
       - name: Build Docker Image for checks
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          REGISTRY: *resolved-registry
         with:
           context: .
-          file: ./${{ matrix.image.name }}/Dockerfile
+          file: ./midnight-indexer/Dockerfile
           # Export the image to the runner's Docker daemon (`buildx build --load`) instead of
           # leaving it in the BuildKit container, so syft can read it as docker:<tag>. Not pushed:
           # `local/` below is only a tag name. Works because each job builds a single platform.
           load: true
+          secrets: &fetch-token >-
+            ${{ env.FETCH == 'true' && format('git_token={0}', secrets.FETCH_TOKEN || secrets.NODE_GIT_TOKEN) || '' }}
           # Anchored here and reused by the push step below, so both builds match and share a cache.
           build-args: &build-args |
+            APT_UPGRADE_RUN_ID=${{ github.run_id }}
+            FETCH=${{ env.FETCH }}
             PROFILE=${{ env.PROFILE }}
             RUST_VERSION=${{ env.TOOLCHAIN }}
             CARGO_AUDITABLE_VERSION=${{ env.CARGO_AUDITABLE_VERSION }}
             CARGO_CHEF_VERSION=${{ env.CARGO_CHEF_VERSION }}
+            MIDNIGHT_INDEXER_GIT_SHA=${{ env.GIT_SHA }}
           platforms: linux/${{ matrix.platform.arch }}
-          tags: local/${{ matrix.image.name }}:check
+          tags: local/midnight-indexer:check
+          # Upstream builds reuse layers from the legacy cache during registry migration.
           cache-from: &cache-from |
-            type=registry,ref=ghcr.io/midnight-ntwrk/${{ matrix.image.name }}:buildcache${{ matrix.platform.cache_scope }}
-            type=registry,ref=ghcr.io/midnight-ntwrk/${{ matrix.image.name }}:buildcache-${{ env.PROFILE }}${{ matrix.platform.cache_scope }}
+            type=registry,ref=${{ env.REGISTRY }}/midnight-indexer:buildcache${{ matrix.platform.cache_scope }}
+            type=registry,ref=${{ env.REGISTRY }}/midnight-indexer:buildcache-${{ env.PROFILE }}${{ matrix.platform.cache_scope }}
+            ${{ needs.resolve-registry.outputs.registry == '' && format('type=registry,ref=ghcr.io/midnight-ntwrk/midnight-indexer:buildcache{0}', matrix.platform.cache_scope) || '' }}
+            ${{ needs.resolve-registry.outputs.registry == '' && format('type=registry,ref=ghcr.io/midnight-ntwrk/midnight-indexer:buildcache-{0}{1}', env.PROFILE, matrix.platform.cache_scope) || '' }}
+
+      - name: Check the image reports its commit
+        env:
+          IMAGE: midnight-indexer
+        run: |
+          version=$(docker run --rm --entrypoint "$IMAGE" "local/$IMAGE:check" --version)
+          echo "$version"
+          if ! grep -qF "$GIT_SHA" <<< "$version"; then
+            echo "the image does not report commit $GIT_SHA" >&2
+            exit 1
+          fi
 
       - name: Install Syft
         id: syft
@@ -211,7 +260,7 @@ jobs:
       - name: Check the image SBOM lists the Rust crates
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
-          IMAGE: local/${{ matrix.image.name }}:check
+          IMAGE: local/midnight-indexer:check
         run: |
           "$SYFT" scan "docker:$IMAGE" -o syft-json="$RUNNER_TEMP/sbom.syft.json"
           crates=$(jq '[.artifacts[] | select(.type == "rust-crate")] | length' "$RUNNER_TEMP/sbom.syft.json")
@@ -232,38 +281,34 @@ jobs:
 
       - name: Build and push Docker Image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          REGISTRY: *resolved-registry
         with:
           context: .
-          file: ./${{ matrix.image.name }}/Dockerfile
+          file: ./midnight-indexer/Dockerfile
           push: true
+          secrets: *fetch-token
           build-args: *build-args
           platforms: linux/${{ matrix.platform.arch }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: *cache-from
+          # Keep layers containing private Cargo sources out of the runtime image package.
           cache-to: |
-            type=registry,ref=ghcr.io/midnight-ntwrk/${{ matrix.image.name }}:buildcache${{ matrix.platform.cache_scope }},mode=max
-            type=registry,ref=ghcr.io/midnight-ntwrk/${{ matrix.image.name }}:buildcache-${{ env.PROFILE }}${{ matrix.platform.cache_scope }},mode=max
+            ${{ env.FETCH != 'true' && format('type=registry,ref={0}/midnight-indexer:buildcache{1},mode=max', env.REGISTRY, matrix.platform.cache_scope) || '' }}
+            ${{ env.FETCH != 'true' && format('type=registry,ref={0}/midnight-indexer:buildcache-{1}{2},mode=max', env.REGISTRY, env.PROFILE, matrix.platform.cache_scope) || '' }}
           # Attaches an SPDX SBOM to the published image, next to its provenance. BuildKit runs this
           # syft-based scanner image on the final stage; pinned by digest and bumped by hand.
           attests: |
             type=sbom,generator=docker/buildkit-syft-scanner:1.12.1@sha256:873a7458c3c8ac8e32c7b796c10e1600b07b963d2aa000a72a2d97aaaa2d6315
 
   merge-manifests:
-    name: Merge multi-arch manifest (${{ matrix.image.name }})
-    needs: build-and-push
+    name: Merge multi-arch manifest
+    needs: [build-and-push, resolve-registry]
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        image:
-          - name: chain-indexer
-          - name: indexer-api
-          - name: wallet-indexer
-          - name: indexer-standalone
-          - name: spo-indexer
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -276,18 +321,9 @@ jobs:
           version=$(grep '^version.*=' Cargo.toml | sed -E 's/version.*=.*"(.*)"/\1/')
           echo "VERSION=$version" | tee -a "$GITHUB_ENV"
 
-      - name: Login to DockerHub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          username: ${{ secrets.DOCKERHUB_MIDNIGHTNTWRK_USER }}
-          password: ${{ secrets.DOCKERHUB_MIDNIGHTNTWRK_TOKEN }}
+      - *login-docker-hub
 
-      - name: Login to GHCR
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          registry: ghcr.io
-          username: MidnightCI
-          password: ${{ secrets.MIDNIGHTCI_PACKAGES_WRITE }}
+      - *login-ghcr
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -300,12 +336,9 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         env:
           DOCKER_METADATA_SHORT_SHA_LENGTH: 8
+          REGISTRY: *resolved-registry
         with:
-          # Keep in sync with the images list in build-and-push.
-          images: |
-            ghcr.io/midnight-ntwrk/${{ matrix.image.name }}
-            ghcr.io/midnightntwrk/${{ matrix.image.name }}
-            ${{ github.ref_type == 'tag' && format('midnightntwrk/{0}', matrix.image.name) || '' }}
+          images: *published-images
           tags: |
             type=semver,pattern={{version}}
             ${{ github.ref_type != 'tag' && format('type=sha,prefix={0}-,format=short', env.VERSION) || '' }}
@@ -323,12 +356,19 @@ jobs:
 
   docker-compose-validation:
     name: Docker Compose Validation
-    needs: merge-manifests
+    needs: [merge-manifests, resolve-registry]
     runs-on: ubuntu-latest
     continue-on-error: true
-    strategy:
-      matrix:
-        profile: [cloud, standalone]
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE_REGISTRY: ${{ needs.resolve-registry.outputs.registry || (github.ref_type == 'tag' && 'docker.io/midnightntwrk' || 'ghcr.io/midnightntwrk') }}
+      USE_NODE_IMAGE_TOKEN: &use-node-image-token >-
+        ${{ github.event.repository.private && startsWith(vars.NODE_IMAGE, 'ghcr.io/') &&
+            vars.NODE_IMAGE_USERNAME != '' &&
+            ((vars.NODE_IMAGE_TOKEN == 'MIDNIGHTCI_PACKAGES_READ' && secrets.MIDNIGHTCI_PACKAGES_READ != '') ||
+             (vars.NODE_IMAGE_TOKEN != 'MIDNIGHTCI_PACKAGES_READ' && secrets.NODE_IMAGE_TOKEN != '')) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -342,19 +382,10 @@ jobs:
           docker compose version
 
       - name: Validate Docker Compose syntax
-        env:
-          PROFILE: ${{ matrix.profile }}
         run: |
-          echo "Validating Docker Compose syntax for $PROFILE profile..."
-          docker compose --profile "$PROFILE" config --quiet
+          echo "Validating Docker Compose syntax..."
+          docker compose config --quiet
           echo "Docker Compose syntax validation completed successfully"
-
-      - name: Login to GHCR
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          registry: ghcr.io
-          username: MidnightCI
-          password: ${{ secrets.MIDNIGHTCI_PACKAGES_WRITE }}
 
       - name: Derive image tags
         id: tags
@@ -376,43 +407,78 @@ jobs:
             echo "NODE_TAG=$NODE_TAG"
           } >> "$GITHUB_ENV"
 
-      - name: Set image registry
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-        run: |
-          if [ "$REF_TYPE" != "tag" ]; then
-            echo "IMAGE_REGISTRY=ghcr.io/midnight-ntwrk" >> "$GITHUB_ENV"
-          fi
+      - name: Login to GHCR for test images
+        uses: *ghcr-login-action
+        with:
+          registry: ghcr.io
+          username: >-
+            ${{ env.USE_NODE_IMAGE_TOKEN == 'true' && vars.NODE_IMAGE_USERNAME ||
+                ((needs.resolve-registry.outputs.registry != '' || startsWith(vars.NODE_IMAGE, 'ghcr.io/')) && github.actor || 'MidnightCI') }}
+          password: >-
+            ${{ (env.USE_NODE_IMAGE_TOKEN == 'true' &&
+                ((vars.NODE_IMAGE_TOKEN == 'MIDNIGHTCI_PACKAGES_READ' && secrets.MIDNIGHTCI_PACKAGES_READ) ||
+                 secrets.NODE_IMAGE_TOKEN)) ||
+                ((needs.resolve-registry.outputs.registry != '' || startsWith(vars.NODE_IMAGE, 'ghcr.io/')) && github.token || secrets.MIDNIGHTCI_PACKAGES_READ) }}
+
+      - name: Resolve images
+        id: images
+        uses: ./.github/actions/resolve-images
+        with:
+          node_image: ${{ env.NODE_IMAGE }}
+          node_tag: ${{ steps.tags.outputs.node_tag }}
+
+      - name: Login to GHCR for indexer images
+        if: env.USE_NODE_IMAGE_TOKEN == 'true'
+        uses: *ghcr-login-action
+        with:
+          registry: ghcr.io
+          username: ${{ (needs.resolve-registry.outputs.registry != '' || startsWith(vars.NODE_IMAGE, 'ghcr.io/')) && github.actor || 'MidnightCI' }}
+          password: ${{ (needs.resolve-registry.outputs.registry != '' || startsWith(vars.NODE_IMAGE, 'ghcr.io/')) && github.token || secrets.MIDNIGHTCI_PACKAGES_READ }}
 
       - name: Init Env Vars
         uses: ./.github/actions/init-env
 
       - name: Docker Compose Up
         env:
-          PROFILE: ${{ matrix.profile }}
+          NODE_IMAGE: ${{ steps.images.outputs.repository }}
+          NODE_PULL_POLICY: never
         run: |
           echo "Compose up with:"
           echo "- Indexer tag: $INDEXER_TAG"
           echo "- Node image : $NODE_IMAGE"
           echo "- Node tag   : $NODE_TAG"
-          echo "- Registry   : ${IMAGE_REGISTRY:-midnightntwrk}"
-          docker compose --profile "$PROFILE" up -d
+          echo "- Registry   : $IMAGE_REGISTRY"
+          docker compose up -d
 
       - name: Show running containers
         run: docker compose ps
 
       - name: Wait for services to be healthy
         run: |
-          # Wait for up to 60 seconds for all healthchecks to pass
+          # Wait for up to 60 seconds for every service in the compose file to be running and,
+          # where it has a healthcheck, healthy. Checked per service from the compose file:
+          # `docker compose ps` lists running containers only, so a service that exited would
+          # be missing from it rather than reported.
+          services=$(docker compose config --services)
           for i in $(seq 1 12); do
             echo "Check for services to be healthy... attempt $i"
-            unhealthy=$(docker compose ps |grep -E 'unhealthy|starting' || true)
-            if [ -z "$unhealthy" ]; then
-              echo "All services healthy!"
+            pending=""
+            for service in $services; do
+              status=$(docker compose ps --all --format '{{.State}} {{.Health}}' "$service")
+              case "$status" in
+                "running healthy" | "running ") ;;
+                exited* | dead*)
+                  echo "Service $service is not running: $status"
+                  exit 1
+                  ;;
+                *) pending="$pending $service(${status:-no container})" ;;
+              esac
+            done
+            if [ -z "$pending" ]; then
+              echo "All services running and healthy!"
               exit 0
-            else
-              echo "Unhealthy services: $unhealthy"
             fi
+            echo "Not ready:$pending"
             sleep 5
           done
           echo "Some services failed to become healthy:"
@@ -434,7 +500,7 @@ jobs:
     #
     # `needs` cannot name one leg of a matrix, so this job also waits for the
     # arm64 builds.
-    needs: build-and-push
+    needs: [build-and-push, resolve-registry]
     # Tag builds have their own release verification flow.
     if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
@@ -446,6 +512,8 @@ jobs:
     permissions:
       contents: read
       packages: read
+    env:
+      USE_NODE_IMAGE_TOKEN: *use-node-image-token
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -460,17 +528,20 @@ jobs:
 
       - name: Run QA suites against the freshly built images
         uses: ./.github/actions/qa-integration-tests
+        env:
+          REGISTRY: *resolved-registry
         with:
-          target_env: undeployed
           # Per-arch tag: see the `needs:` note above.
           indexer_tag: ${{ steps.tags.outputs.indexer_tag }}-amd64
+          node_image: ${{ env.NODE_IMAGE }}
           node_tag: ${{ steps.tags.outputs.node_tag }}
           node_toolkit_tag: ${{ steps.tags.outputs.node_toolkit_tag }}
-          # Docker Hub only receives release-tag builds, so the per-commit
-          # <version>-<sha8> images this job tests exist on GHCR alone. This job
-          # never runs for a tag ref, so the registry is unconditional here.
-          image_registry: ghcr.io/midnightntwrk
-          packages_read_token: ${{ secrets.MIDNIGHTCI_PACKAGES_READ }}
+          # The per-commit <version>-<sha8> images are published to GHCR.
+          image_registry: ${{ env.REGISTRY }}
+          packages_read_token: ${{ (needs.resolve-registry.outputs.registry != '' || startsWith(vars.NODE_IMAGE, 'ghcr.io/')) && github.token || secrets.MIDNIGHTCI_PACKAGES_READ }}
+          node_image_token: >-
+            ${{ env.USE_NODE_IMAGE_TOKEN == 'true' &&
+                ((vars.NODE_IMAGE_TOKEN == 'MIDNIGHTCI_PACKAGES_READ' && secrets.MIDNIGHTCI_PACKAGES_READ) ||
+                 secrets.NODE_IMAGE_TOKEN) || '' }}
+          node_image_username: ${{ vars.NODE_IMAGE_USERNAME }}
           app_infra_secret: ${{ secrets.APP__INFRA__SECRET }}
-          storage_password: ${{ secrets.APP__INFRA__STORAGE__PASSWORD }}
-          pub_sub_password: ${{ secrets.APP__INFRA__PUB_SUB__PASSWORD }}

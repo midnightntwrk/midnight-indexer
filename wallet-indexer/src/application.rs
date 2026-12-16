@@ -17,7 +17,10 @@ use async_stream::try_stream;
 use dashmap::DashMap;
 use fastrace::trace;
 use futures::{Stream, StreamExt, TryStreamExt, future::ok};
-use indexer_common::domain::{BlockIndexed, Publisher, Subscriber, WalletIndexed};
+use indexer_common::{
+    domain::{BlockIndexed, Publisher, Subscriber, WalletIndexed},
+    telemetry::component as task,
+};
 use itertools::Itertools;
 use log::{debug, warn};
 use serde::Deserialize;
@@ -29,7 +32,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{select, signal::unix::Signal, sync::Semaphore, task, time::sleep};
+use tokio::{select, signal::unix::Signal, sync::Semaphore, time::sleep};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -100,6 +103,8 @@ pub async fn run(
         task::spawn(async move {
             // As wallet IDs are cycled (see comment of `active_wallet_ids`), we prevent concurrent
             // processing of the same wallet by using a semaphore of one (see below) per wallet ID.
+            // This is the only mutual exclusion between passes of one wallet, and `index_wallet`
+            // relies on no other pass moving the wallet's cursors (see `domain::storage::Storage`).
             let worker_by_wallet_id = Arc::new(DashMap::new());
 
             active_wallet_ids(active_wallets_query_delay, active_wallets_ttl, &storage)
@@ -108,7 +113,7 @@ pub async fn run(
                     let worker_by_wallet_id = worker_by_wallet_id.clone();
                     let max_transaction_id = max_transaction_id.clone();
                     let mut publisher = publisher.clone();
-                    let mut storage = storage.clone();
+                    let storage = storage.clone();
 
                     async move {
                         let permit = worker_by_wallet_id
@@ -123,7 +128,7 @@ pub async fn run(
                                 transaction_batch_size,
                                 max_transaction_id,
                                 &mut publisher,
-                                &mut storage,
+                                &storage,
                             )
                             .await?;
                         }
@@ -205,24 +210,15 @@ fn active_wallet_ids(
 }
 
 #[trace(properties = { "wallet_id": "{wallet_id}" })]
-async fn index_wallet(
+pub(crate) async fn index_wallet(
     wallet_id: Uuid,
     transaction_batch_size: NonZeroUsize,
     max_transaction_id: Arc<AtomicU64>,
     publisher: &mut impl Publisher,
-    storage: &mut impl Storage,
+    storage: &impl Storage,
 ) -> anyhow::Result<()> {
-    let tx = storage
-        .acquire_lock(wallet_id)
-        .await
-        .with_context(|| format!("acquire lock for wallet ID {wallet_id}"))?;
-
-    let Some(mut tx) = tx else {
-        return Ok(());
-    };
-
     let wallet = storage
-        .get_wallet_by_id(wallet_id, &mut tx)
+        .get_wallet_by_id(wallet_id)
         .await
         .with_context(|| format!("get wallet for wallet ID {wallet_id}"))?;
 
@@ -234,7 +230,6 @@ async fn index_wallet(
                 wallet.wanted_start_index,
                 wallet.first_indexed_transaction_id,
                 transaction_batch_size,
-                &mut tx,
             )
             .await
             .context("get backward transactions")?;
@@ -263,14 +258,11 @@ async fn index_wallet(
                 wallet_id,
                 &relevant_transactions,
                 first_indexed_transaction_id,
-                &mut tx,
             )
             .await
             .with_context(|| {
                 format!("save backward relevant transactions for wallet ID {wallet_id}")
             })?;
-
-        tx.commit().await.context("commit database transaction")?;
 
         if !relevant_transactions.is_empty() {
             publisher
@@ -295,7 +287,7 @@ async fn index_wallet(
     if wallet.last_indexed_transaction_id < max_transaction_id.load(Ordering::Acquire) {
         let from = wallet.last_indexed_transaction_id + 1;
         let transactions = storage
-            .get_transactions(from, transaction_batch_size, &mut tx)
+            .get_transactions(from, transaction_batch_size)
             .await
             .context("get transactions")?;
 
@@ -323,12 +315,9 @@ async fn index_wallet(
                 &wallet.viewing_key,
                 &relevant_transactions,
                 last_indexed_transaction_id,
-                &mut tx,
             )
             .await
             .with_context(|| format!("save relevant transactions for wallet ID {wallet_id}"))?;
-
-        tx.commit().await.context("commit database transaction")?;
 
         if !relevant_transactions.is_empty() {
             publisher

@@ -34,13 +34,17 @@
 //! `config.yaml`s), and ledger deserialization is deliberately deep-recursive, so hundreds of
 //! concurrent walks commit stacks in the gigabytes.
 //!
-//! [`LedgerQueryLimiter`] bounds concurrent walks with a shared [`Semaphore`], sized off the
-//! ledger DB's connection pool rather than off the core count (see [`default_permits`]) — a walk
-//! is a chain of dependent round-trips, so connections are what it contends for, and the blocking
-//! pool only caps how many can be resident at all. Every ledger-DB-touching resolver acquires one permit *for
-//! the duration of its ledger work and no longer*: one-shot queries hold it across their single
-//! walk, and subscriptions acquire per emitted item rather than once per stream, so a long-lived
-//! subscription never pins a permit while idle.
+//! [`LedgerQueryLimiter`] bounds concurrent walks with a shared [`Semaphore`], and with them the
+//! blocking threads and stacks they occupy (see [`default_permits`]). Every ledger-DB-touching
+//! resolver acquires one permit *for the duration of its ledger work and no longer*: one-shot
+//! queries hold it across their single walk, and subscriptions acquire per emitted item rather
+//! than once per stream, so a long-lived subscription never pins a permit while idle.
+//!
+//! More permits do not make walks run in parallel. They all go through the one read-only ledger
+//! arena, whose storage-core backend takes a lock around each ledger DB call, so its walks issue
+//! one DB call at a time whatever the permits and connections: permits above one only overlap
+//! the work between DB calls. Walking in parallel needs a storage per walk, which storage-core
+//! does not offer yet (its default storage is one per DB type, with no scoped override).
 
 use metrics::{Counter, Gauge, counter, gauge};
 use std::{
@@ -57,15 +61,14 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 /// only real user is the `block_in_place` core handoff of a ledger walk.
 pub const DEFAULT_MAX_BLOCKING_THREADS: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
-/// Fraction of the ledger DB's connection pool that *all* arena work may occupy by default. It
-/// gets half; the rest stays available to every other resolver sharing that pool, so an arena
-/// storm degrades into latency for arena work rather than connection starvation for the whole API
-/// — readiness probes included.
+/// Fraction of the read-only ledger DB's connection pool that *all* arena work may occupy by
+/// default. It gets half; the rest stays free for the leases' root count reads
+/// ([Leases](indexer_common::domain::ledger::Leases)), so an arena storm cannot starve them.
 ///
 /// The budget is shared, not per-limiter: [`ContractStateCache`](super::contract_state_cache)
-/// bounds its own arena loads with a second semaphore, and the connection pool and the blocking
-/// pool see the sum. [`default_permits`] therefore subtracts that cache's allowance rather than
-/// claiming the whole half for ledger queries.
+/// bounds its own arena loads with a second semaphore, and the blocking pool sees the sum.
+/// [`default_permits`] therefore subtracts that cache's allowance rather than claiming the whole
+/// half for ledger queries.
 const ARENA_POOL_SHARE: usize = 2;
 
 /// Blocking threads left outside the ledger-query budget when the connection pool would otherwise
@@ -77,19 +80,13 @@ const BLOCKING_POOL_RESERVE: usize = 1;
 /// pool, less what [`ContractStateCache`](super::contract_state_cache) may already be loading,
 /// capped below `max_blocking_threads` and clamped to at least one.
 ///
-/// Sized off connections, not cores and not the blocking pool. A walk is I/O-bound — a long chain
-/// of dependent round-trips — so connections are the resource it contends for, shared in cloud
-/// with every other resolver. Sizing off `worker_threads` would serialize every ledger query on a
-/// two-core pod; sizing off the blocking pool would admit more walks than there are connections to
-/// serve them.
+/// The read-only ledger pool is the basis, as the default caps how many walks are resident at
+/// once, each holding a blocking thread; the walks themselves serialize on the read-only arena's
+/// lock (see the [module](self) doc), so the default stays small: 16 connections give the arena
+/// 8, of which the cache holds up to 6, leaving 2 here.
 ///
-/// `contract_state_loads` is that cache's own bound. Both limiters draw on one connection pool and
-/// one blocking pool, so the default budgets against it: in cloud, 25 connections give the arena
-/// 12, of which the cache holds 6, leaving 6 here — 12 of 25 in total rather than 18.
-///
-/// In standalone the ledger DB is SQLite pinned to a single connection, so the subtraction floors
-/// out at one permit — walks already serialize on that connection, and admitting more would only
-/// pin blocking threads waiting for it.
+/// `contract_state_loads` is that cache's own bound. Both limiters draw on one arena and one
+/// blocking pool, so the default budgets against it.
 pub fn default_permits(
     ledger_db_max_connections: NonZeroUsize,
     contract_state_loads: usize,
@@ -262,10 +259,10 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// The cloud ledger DB shares the API's Postgres pool; see `indexer-api/config.yaml`.
-    const CLOUD_MAX_CONNECTIONS: NonZeroUsize = NonZeroUsize::new(25).unwrap();
+    /// A ledger DB pool wide enough that the arena share, not the one-permit floor, decides.
+    const WIDE_POOL_CONNECTIONS: NonZeroUsize = NonZeroUsize::new(25).unwrap();
 
-    /// `contract_state_cache.max_concurrent_loads` in both `config.yaml`s.
+    /// `contract_state_cache.max_concurrent_loads` in `config.yaml`.
     const CONTRACT_STATE_LOADS: usize = 6;
 
     #[test]
@@ -273,7 +270,7 @@ mod tests {
         // 25 connections give the arena 12; the contract state cache already holds 6 of them.
         assert_eq!(
             default_permits(
-                CLOUD_MAX_CONNECTIONS,
+                WIDE_POOL_CONNECTIONS,
                 CONTRACT_STATE_LOADS,
                 DEFAULT_MAX_BLOCKING_THREADS
             )
@@ -288,21 +285,36 @@ mod tests {
         // pool sees their sum. Sized apart they were 12 + 6 of 25, leaving the rest of the API
         // seven connections.
         let permits = default_permits(
-            CLOUD_MAX_CONNECTIONS,
+            WIDE_POOL_CONNECTIONS,
             CONTRACT_STATE_LOADS,
             DEFAULT_MAX_BLOCKING_THREADS,
         );
 
         let arena_total = permits.get() + CONTRACT_STATE_LOADS;
         assert!(
-            arena_total <= CLOUD_MAX_CONNECTIONS.get() / ARENA_POOL_SHARE,
-            "arena work claimed {arena_total} of {CLOUD_MAX_CONNECTIONS} connections, over its share"
+            arena_total <= WIDE_POOL_CONNECTIONS.get() / ARENA_POOL_SHARE,
+            "arena work claimed {arena_total} of {WIDE_POOL_CONNECTIONS} connections, over its share"
         );
+    }
+
+    /// API walks go through the read-only ledger storage, whose default pool must admit more than
+    /// one walk at a time beside the contract state cache's loads.
+    #[test]
+    fn permits_on_the_default_read_only_pool_admit_two_walks() {
+        let read_max_connections =
+            indexer_common::infra::ledger_db::Config::default().read_max_connections;
+        let permits = default_permits(
+            NonZeroUsize::new(read_max_connections as usize).unwrap(),
+            CONTRACT_STATE_LOADS,
+            DEFAULT_MAX_BLOCKING_THREADS,
+        );
+
+        assert!(permits.get() >= 2, "{permits} permits");
     }
 
     #[test]
     fn permits_never_zero_on_a_single_connection_pool() {
-        // Standalone: SQLite pinned to one connection, which already serializes walks. The
+        // SQLite pinned to one connection, which already serializes walks. The
         // subtraction must floor at one rather than deadlocking the resolvers at zero.
         assert_eq!(
             default_permits(
@@ -320,7 +332,7 @@ mod tests {
         // A hand-lowered `max_blocking_threads` must not leave the default failing its own
         // validation: the connection pool would justify 12 permits, the pool cap allows 3.
         let max_blocking_threads = NonZeroUsize::new(4).unwrap();
-        let permits = default_permits(CLOUD_MAX_CONNECTIONS, 0, max_blocking_threads);
+        let permits = default_permits(WIDE_POOL_CONNECTIONS, 0, max_blocking_threads);
 
         assert_eq!(permits.get(), 3);
         assert!(validate_permits(permits, max_blocking_threads).is_ok());
@@ -331,7 +343,7 @@ mod tests {
         // The regression this guards: sizing off `worker_threads` gave a two-core pod exactly one
         // concurrent ledger query, serializing every wallet sync.
         let permits = default_permits(
-            CLOUD_MAX_CONNECTIONS,
+            WIDE_POOL_CONNECTIONS,
             CONTRACT_STATE_LOADS,
             DEFAULT_MAX_BLOCKING_THREADS,
         );

@@ -15,15 +15,15 @@
 //!
 //! Boots the ledger-9 migration node on a *ledger-8* chain-spec (so the chain
 //! starts below `spec_version` 2_000_000 but the migration host functions are
-//! present), attaches `indexer-standalone`, drives the governance runtime
+//! present), attaches `midnight-indexer`, drives the governance runtime
 //! upgrade, and checks that the indexer crosses the boundary in lock-step with
 //! the node.
 //!
 //! # What makes this a real test
 //!
 //! `chain-indexer` re-derives the whole ledger state itself and compares its
-//! arena root against the node's `ledger_state_root` on *every* block
-//! (`chain-indexer/src/application.rs`, "ledger state root mismatch"). That root
+//! arena key against the node's `StateKey` on *every* block
+//! (`chain-indexer/src/application.rs`, "ledger state root mismatch"). That key
 //! covers `dust`, so it is a total consistency oracle: a wrong dust wipe, a
 //! dropped replayed system transaction, or one applied out of order all bail the
 //! indexer on the very next block. This test's job is therefore not to invent a
@@ -48,7 +48,7 @@
 //!
 //! # Requirements
 //!
-//! Docker, plus these images (see `NODE_VERSIONS` and the `*_TAG` overrides):
+//! A container engine and these images (see `NODE_VERSIONS` and the `*_TAG` overrides):
 //!
 //! - `midnight-node:1.0.400` -- ledger-8 chain-spec source.
 //! - `midnight-node:2.1.101` + matching toolkit -- the migration node.
@@ -56,20 +56,18 @@
 //!   (`FROM_TOOLKIT_TAG`, paired with `FROM_NODE_TAG` unless overridden).
 //!
 //! Ignored by default: it pulls/boots containers and takes a few minutes. It runs
-//! the release build of `indexer-standalone`. Run it with
+//! the release build of `midnight-indexer`. Run it with
 //!
 //! ```text
-//! cargo build --release -p indexer-standalone --features standalone
-//! cargo nextest run -p indexer-tests --features standalone --run-ignored all hardfork
+//! cargo build --release -p midnight-indexer
+//! cargo nextest run -p indexer-tests --run-ignored all hardfork
 //! ```
-
-#![cfg(feature = "standalone")]
 
 use anyhow::{Context, bail};
 use futures::StreamExt;
 use indexer_api::infra::api::v4::{AddressType, encode_address};
 use indexer_common::domain::NetworkId;
-use indexer_tests::graphql_ws_client;
+use indexer_tests::{container, graphql_ws_client};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -91,6 +89,9 @@ use tokio::{
 
 /// Ledger-8 node whose `dev` preset provides the fork-from chain-spec.
 const FROM_NODE_TAG: &str = "1.0.400";
+
+/// Node line whose last `NODE_VERSIONS` entry migrates the ledger-8 chain at the 8 -> 9 fork.
+const TO_NODE_LINE: &str = "2.1.";
 
 /// Genesis-funded dev wallet the test transacts from.
 const SOURCE_SEED: &str = "0000000000000000000000000000000000000000000000000000000000000001";
@@ -151,7 +152,7 @@ const CONTRACT_ACTIONS_SUBSCRIPTION: &str = "
 
 const WS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
-/// Fallback for the one secret `indexer-standalone` refuses to start without. CI supplies it
+/// Fallback for the one secret `midnight-indexer` refuses to start without. CI supplies it
 /// (`.github/actions/init-env`) and so does `qa/scripts/test-hardfork-8to9.sh`; a developer
 /// running this test by hand usually has not, and without a default the omission surfaces as a
 /// readiness timeout rather than as the configuration error it is. An ambient value still wins.
@@ -161,7 +162,7 @@ fn image_registry() -> String {
     env::var("IMAGE_REGISTRY").unwrap_or_else(|_| "midnightntwrk".to_string())
 }
 
-/// The migration node under test: the last `NODE_VERSIONS` line, overridable.
+/// The migration node under test: the last `NODE_VERSIONS` line of [TO_NODE_LINE], overridable.
 fn to_node_tag() -> anyhow::Result<String> {
     if let Ok(tag) = env::var("TO_NODE_TAG") {
         return Ok(tag);
@@ -170,9 +171,10 @@ fn to_node_tag() -> anyhow::Result<String> {
         .context("read NODE_VERSIONS")?;
     versions
         .lines()
-        .rfind(|l| !l.trim().is_empty())
-        .map(|l| l.trim().to_string())
-        .context("NODE_VERSIONS is empty")
+        .map(str::trim)
+        .rfind(|line| line.starts_with(TO_NODE_LINE))
+        .map(str::to_string)
+        .with_context(|| format!("NODE_VERSIONS has no {TO_NODE_LINE}x version"))
 }
 
 fn toolkit_tag() -> anyhow::Result<String> {
@@ -217,21 +219,6 @@ fn free_port() -> anyhow::Result<u16> {
     Ok(listener.local_addr().context("local addr")?.port())
 }
 
-fn docker(args: &[&str]) -> anyhow::Result<String> {
-    let output = Command::new("docker")
-        .args(args)
-        .output()
-        .with_context(|| format!("run docker {}", args.join(" ")))?;
-    if !output.status.success() {
-        bail!(
-            "docker {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
 /// One unshielded output as the API reports it, reduced to the fields this test
 /// compares across the fork boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,7 +250,7 @@ impl CreatedOutput {
     }
 }
 
-/// The docker network, node container and indexer child process, all torn down
+/// The container network, node container and indexer child process, all torn down
 /// on drop so a failing assertion cannot leak them.
 struct Harness {
     network: String,
@@ -284,8 +271,8 @@ impl Drop for Harness {
             let _ = indexer.kill();
             let _ = indexer.wait();
         }
-        let _ = docker(&["rm", "-f", &self.node_container]);
-        let _ = docker(&["network", "rm", &self.network]);
+        let _ = container::command(&["rm", "-f", &self.node_container]);
+        let _ = container::command(&["network", "rm", &self.network]);
     }
 }
 
@@ -294,17 +281,22 @@ impl Harness {
     /// node as `ws://node:9944` from inside it rather than via `--network host`
     /// plus a published port: Docker Desktop for Mac gives containers no real
     /// host networking, so host-networked toolkit runs cannot reach the node.
-    /// `out_dir`, if given, is mounted at `/out`.
-    fn toolkit(&self, tag: &str, args: &[&str], out_dir: Option<&Path>) -> anyhow::Result<String> {
+    fn toolkit(
+        &self,
+        tag: &str,
+        args: &[&str],
+        input: Option<(&Path, &str)>,
+        output: Option<(&str, &Path)>,
+    ) -> anyhow::Result<String> {
         let image = format!("{}/midnight-node-toolkit:{tag}", image_registry());
-        let mount = out_dir.map(|out_dir| format!("{}:/out", out_dir.display()));
-        let mut full = vec!["run", "--rm", "--network", &self.network];
-        if let Some(mount) = &mount {
-            full.extend(["-v", mount]);
-        }
-        full.push(&image);
-        full.extend_from_slice(args);
-        docker(&full)
+        let mut toolkit_arguments = vec!["--network", &self.network, &image];
+        toolkit_arguments.extend_from_slice(args);
+        container::run(
+            &format!("{}-toolkit", self.node_container),
+            &toolkit_arguments,
+            input,
+            output,
+        )
     }
 
     async fn graphql(&self, query: &str, variables: Value) -> anyhow::Result<Value> {
@@ -522,15 +514,7 @@ impl Harness {
     }
 
     fn node_logs(&self) -> anyhow::Result<String> {
-        let output = Command::new("docker")
-            .args(["logs", &self.node_container])
-            .output()
-            .context("docker logs")?;
-        Ok(format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
+        container::logs(&self.node_container)
     }
 
     fn indexer_log(&self) -> anyhow::Result<String> {
@@ -554,11 +538,7 @@ impl Harness {
     /// exit.
     fn assert_indexer_healthy(&self, stage: &str) -> anyhow::Result<()> {
         let log = self.indexer_log().unwrap_or_default();
-        for marker in [
-            "ledger state root mismatch",
-            "zswap state root mismatch",
-            "translate ledger state",
-        ] {
+        for marker in ["ledger state root mismatch", "translate ledger state"] {
             if log.contains(marker) {
                 let context = log
                     .lines()
@@ -760,13 +740,13 @@ fn const_hex_decode(s: &str) -> anyhow::Result<Vec<u8>> {
         .collect()
 }
 
-// The docker and toolkit calls below are blocking `std::process::Command`s, and the runtime
+// The container engine and toolkit calls below are blocking `std::process::Command`s, and the runtime
 // upgrade one runs for minutes. They block the thread driving the test body, while the progress
 // watcher task runs on the runtime's workers and keeps polling. On a current-thread runtime the
 // watcher would share the blocked thread, and its frames would arrive as one burst with
 // meaningless arrival times.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "boots docker containers and drives a live runtime upgrade; run explicitly"]
+#[ignore = "starts containers and drives a live runtime upgrade; run explicitly"]
 async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
     let registry = image_registry();
     let to_node = to_node_tag()?;
@@ -781,7 +761,7 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
     // ships cNIGHT `utxo_owners` with matching ledger-8 dust generation entries,
     // which is what gives the wipe and the replay something to do.
     println!("[1] building ledger-8 chain-spec from node {FROM_NODE_TAG}");
-    let chainspec_json = docker(&[
+    let chainspec_json = container::command(&[
         "run",
         "--rm",
         "-e",
@@ -796,7 +776,7 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
         "the fork-from chain-spec must ship cNIGHT mappings, else the replay has nothing to do"
     );
     let chainspec_path = temp_dir.path().join("chainspec.json");
-    fs::write(&chainspec_path, &chainspec_json).context("write chain-spec")?;
+    container::write_input(&chainspec_path, &chainspec_json)?;
 
     // --- 2. Runtime WASM to upgrade to --------------------------------------
     //
@@ -810,45 +790,36 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
         "amd64"
     };
     let wasm_path = temp_dir.path().join("runtime.wasm");
-    let wasm = Command::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "--entrypoint",
-            "cat",
-            &format!("{registry}/midnight-node:{to_node}"),
-            &format!("/artifacts-{arch}/midnight_node_runtime.compact.compressed.wasm"),
-        ])
-        .output()
-        .context("extract runtime WASM")?;
-    if !wasm.status.success() {
-        bail!(
-            "extracting runtime WASM failed: {}",
-            String::from_utf8_lossy(&wasm.stderr)
-        );
-    }
-    fs::write(&wasm_path, &wasm.stdout).context("write runtime WASM")?;
-    println!("[2] runtime WASM: {} bytes", wasm.stdout.len());
+    let wasm = container::command_output(&[
+        "run",
+        "--rm",
+        "--entrypoint",
+        "cat",
+        &format!("{registry}/midnight-node:{to_node}"),
+        &format!("/artifacts-{arch}/midnight_node_runtime.compact.compressed.wasm"),
+    ])
+    .context("extract runtime WASM")?;
+    container::write_input(&wasm_path, &wasm)?;
+    println!("[2] runtime WASM: {} bytes", wasm.len());
 
     // --- 3. Boot the migration node on the ledger-8 chain-spec --------------
     let suffix = std::process::id();
     let network = format!("hardfork-e2e-{suffix}");
     let node_container = format!("hardfork-e2e-node-{suffix}");
-    docker(&["network", "create", &network])?;
-    let node_rpc_port = free_port()?;
+    container::command(&["network", "create", &network])?;
 
     let mut harness = Harness {
         network: network.clone(),
         node_container: node_container.clone(),
         indexer: Mutex::new(None),
-        node_rpc: format!("http://localhost:{node_rpc_port}"),
+        node_rpc: String::new(),
         api_url: String::new(),
         temp_dir,
     };
 
-    docker(&[
-        "run",
-        "-d",
+    // A stopped container lets the harness copy the chain spec before node startup.
+    container::command(&[
+        "create",
         "--name",
         &node_container,
         "--network",
@@ -857,19 +828,21 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
         "--network-alias",
         "node",
         "-p",
-        &format!("{node_rpc_port}:9944"),
+        "127.0.0.1::9944",
         "-e",
         "SHOW_CONFIG=false",
         "-e",
         "CFG_PRESET=dev",
         "-e",
-        "CHAIN=/chainspec/chainspec.json",
+        "CHAIN=/chainspec.json",
         "-e",
         "SIDECHAIN_BLOCK_BENEFICIARY=04bcf7ad3be7a5c790460be82a713af570f22e0f801f6659ab8e84a52be6969e",
-        "-v",
-        &format!("{}:/chainspec/chainspec.json", chainspec_path.display()),
         &format!("{registry}/midnight-node:{to_node}"),
     ])?;
+    container::copy_input(&node_container, &chainspec_path, "/chainspec.json")?;
+    container::command(&["start", &node_container])?;
+    let node_rpc_port = container::port(&node_container, "9944/tcp")?;
+    harness.node_rpc = format!("http://localhost:{node_rpc_port}");
 
     let pre_fork_spec = wait_for("node RPC", Duration::from_secs(90), || async {
         Ok(harness.spec_version().await.ok())
@@ -882,7 +855,7 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
     println!("[3] node up on ledger-8 spec_version {pre_fork_spec}");
 
     // spo-indexer reads block 1's timestamp on startup and exits if the block does not exist yet,
-    // which takes the whole `indexer-standalone` process down with it.
+    // which takes the whole `midnight-indexer` process down with it.
     wait_for("node block 1", Duration::from_secs(60), || async {
         Ok(harness
             .node_height()
@@ -911,7 +884,7 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
     .await
     .with_context(|| {
         format!(
-            "indexer-standalone never became ready; its log said:\n{}",
+            "midnight-indexer never became ready; its log said:\n{}",
             harness.indexer_log_tail(15)
         )
     })?;
@@ -998,11 +971,10 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
     // --- 4c. Deploy a contract on the ledger-8 side ---------------------------
     //
     // A contract with no action after the fork, whose state the indexer must serve translated.
-    // Deployed with the ledger-8 toolkit in two steps, write then send, through a mounted
-    // directory, and indexed before the upgrade.
+    // The harness copies the generated transaction between toolkit containers before the upgrade.
     let from_toolkit = from_toolkit_tag();
-    let out_dir = harness.temp_dir.path().join("toolkit-out");
-    fs::create_dir_all(&out_dir).context("create toolkit output dir")?;
+    let transaction_path = harness.temp_dir.path().join("deploy_tx.mn");
+    let container_transaction = "/tmp/deploy_tx.mn";
     println!("[4c] deploying a contract with toolkit {from_toolkit}");
     harness
         .toolkit(
@@ -1012,13 +984,14 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
                 "--src-url",
                 "ws://node:9944",
                 "--dest-file",
-                "/out/deploy_tx.mn",
+                container_transaction,
                 "contract-simple",
                 "deploy",
                 "--funding-seed",
                 SOURCE_SEED,
             ],
-            Some(&out_dir),
+            None,
+            Some((container_transaction, &transaction_path)),
         )
         .context("build the contract deploy transaction")?;
     harness
@@ -1027,19 +1000,21 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
             &[
                 "generate-txs",
                 "--src-file",
-                "/out/deploy_tx.mn",
+                container_transaction,
                 "send",
                 "-d",
                 "ws://node:9944",
             ],
-            Some(&out_dir),
+            Some((&transaction_path, container_transaction)),
+            None,
         )
         .context("send the contract deploy transaction")?;
     let contract_address = harness
         .toolkit(
             &from_toolkit,
-            &["contract-address", "--src-file", "/out/deploy_tx.mn"],
-            Some(&out_dir),
+            &["contract-address", "--src-file", container_transaction],
+            Some((&transaction_path, container_transaction)),
+            None,
         )
         .context("read the contract address")?
         .trim()
@@ -1094,35 +1069,33 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
 
     // --- 5. Governance runtime upgrade --------------------------------------
     println!("[5] driving the governance runtime upgrade");
-    // Not via `Harness::toolkit`: this one call needs the WASM bind-mounted.
-    let upgrade = docker(&[
-        "run",
-        "--rm",
-        "--network",
-        &network,
-        "-v",
-        &format!("{}:/wasm/runtime.wasm", wasm_path.display()),
-        &format!("{registry}/midnight-node-toolkit:{toolkit}"),
-        "runtime-upgrade",
-        "--wasm-file",
-        "/wasm/runtime.wasm",
-        "--rpc-url",
-        "ws://node:9944",
-        "-c",
-        "//Eve",
-        "-c",
-        "//Ferdie",
-        "-c",
-        "//Dave",
-        "-t",
-        "//Alice",
-        "-t",
-        "//Bob",
-        "-t",
-        "//Charlie",
-        "--signer-key",
-        "//Alice",
-    ])?;
+    // The runtime upgrade reads the WASM from the toolkit container's filesystem.
+    let upgrade = harness.toolkit(
+        &toolkit,
+        &[
+            "runtime-upgrade",
+            "--wasm-file",
+            "/runtime.wasm",
+            "--rpc-url",
+            "ws://node:9944",
+            "-c",
+            "//Eve",
+            "-c",
+            "//Ferdie",
+            "-c",
+            "//Dave",
+            "-t",
+            "//Alice",
+            "-t",
+            "//Bob",
+            "-t",
+            "//Charlie",
+            "--signer-key",
+            "//Alice",
+        ],
+        Some((&wasm_path, "/runtime.wasm")),
+        None,
+    )?;
     println!(
         "[5] {}",
         upgrade.lines().next_back().unwrap_or("upgrade done")
@@ -1476,6 +1449,7 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
                 "ws://node:9944",
             ],
             None,
+            None,
         )
         .and_then(|_| {
             println!("[9] submitting a ledger-9 transaction");
@@ -1501,6 +1475,7 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
                     "--destination-address",
                     "mn_addr_undeployed1gkasr3z3vwyscy2jpp53nzr37v7n4r3lsfgj6v5g584dakjzt0xqun4d4r",
                 ],
+                None,
                 None,
             )
         });
@@ -1817,14 +1792,12 @@ async fn hardfork_8_to_9_crossing() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Start `indexer-standalone` as a child process, logging to `dir/indexer.log`.
+/// Start `midnight-indexer` as a child process, logging to `dir/indexer.log`.
 fn start_indexer(dir: &Path, node_rpc_port: u16, api_port: u16) -> anyhow::Result<Child> {
     let target_dir = env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| format!("{WS_DIR}/target"));
-    let binary = format!("{target_dir}/release/indexer-standalone");
+    let binary = format!("{target_dir}/release/midnight-indexer");
     if !Path::new(&binary).exists() {
-        bail!(
-            "{binary} not found; build it with `cargo build --release -p indexer-standalone --features standalone`"
-        );
+        bail!("{binary} not found; build it with `cargo build --release -p midnight-indexer`");
     }
     let log = fs::File::create(dir.join("indexer.log")).context("create indexer log")?;
     let errors = log.try_clone().context("clone indexer log handle")?;
@@ -1832,11 +1805,11 @@ fn start_indexer(dir: &Path, node_rpc_port: u16, api_port: u16) -> anyhow::Resul
     Command::new(&binary)
         .env(
             "RUST_LOG",
-            "indexer_standalone=info,chain_indexer=info,indexer_api=info,error",
+            "midnight_indexer=info,chain_indexer=info,indexer_api=info,error",
         )
         .env(
             "CONFIG_FILE",
-            format!("{WS_DIR}/indexer-standalone/config.yaml"),
+            format!("{WS_DIR}/midnight-indexer/config.yaml"),
         )
         .env("APP__INFRA__API__PORT", api_port.to_string())
         // See PROGRESS_UPDATE_INTERVAL: production polls every 30s and backs a quiet
@@ -1876,7 +1849,6 @@ fn start_indexer(dir: &Path, node_rpc_port: u16, api_port: u16) -> anyhow::Resul
         .stderr(Stdio::from(errors))
         .spawn()
         .context(
-            "spawn indexer-standalone; build it with `cargo build --release -p indexer-standalone \
-             --features standalone`",
+            "spawn midnight-indexer; build it with `cargo build --release -p midnight-indexer`",
         )
 }

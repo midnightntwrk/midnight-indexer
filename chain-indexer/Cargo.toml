@@ -1,49 +1,49 @@
 [package]
 name          = "chain-indexer"
-description   = "Chain Indexer"
+description   = { workspace = true }
 version       = { workspace = true }
 edition       = { workspace = true }
 license       = { workspace = true }
 readme        = { workspace = true }
-homepage      = { workspace = true }
 repository    = { workspace = true }
 documentation = { workspace = true }
 publish       = { workspace = true }
 
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = [ "--cfg", "docsrs" ]
+[lints]
+workspace = true
 
 [dependencies]
 anyhow             = { workspace = true }
 async-stream       = { workspace = true }
-byte-unit-serde    = { workspace = true }
 const-hex          = { workspace = true }
 derive_more        = { workspace = true, features = [ "from" ] }
 fastrace           = { workspace = true, features = [ "enable" ] }
 futures            = { workspace = true }
 humantime-serde    = { workspace = true }
 indexer-common     = { path = "../indexer-common" }
+midnight-storage-core_v1 = { workspace = true, features = [ "layout-v2", "gc-v1" ] }
 indoc              = { workspace = true }
 itertools          = { workspace = true }
+jsonrpsee          = { workspace = true, features = [ "ws-client", "client-ws-transport-tls" ] }
 http               = { workspace = true }
 log                = { workspace = true, features = [ "kv_std" ] }
 metrics            = { workspace = true }
 parity-scale-codec = { workspace = true }
 parking_lot        = { workspace = true }
+rayon              = { workspace = true }
 serde              = { workspace = true, features = [ "derive" ] }
+serde_json         = { workspace = true }
 sha2               = { workspace = true }
-sqlx               = { workspace = true, features = [ "time" ] }
-subxt              = { workspace = true, features = [ "reconnecting-rpc-client" ] }
+sqlx               = { workspace = true, features = [ "time", "json" ] }
+subxt              = { workspace = true, features = [ "native" ] }
 thiserror          = { workspace = true }
-tokio              = { workspace = true, features = [ "macros", "rt-multi-thread", "time", "signal" ] }
+tokio              = { workspace = true, features = [ "macros", "rt-multi-thread", "sync", "time", "signal" ] }
 trait-variant      = { workspace = true }
 
 [dev-dependencies]
 clap      = { workspace = true, features = [ "derive" ] }
 const-hex = { workspace = true }
 criterion = { workspace = true }
-fake      = { workspace = true }
 fs_extra  = { workspace = true }
 indexer-common = { path = "../indexer-common", features = [ "testing" ] }
 reqwest   = { workspace = true, features = [ "json", "rustls" ] }
@@ -51,43 +51,40 @@ serde     = { workspace = true, features = [ "derive" ] }
 serde_json = { workspace = true }
 tempfile  = { workspace = true }
 testcontainers = { workspace = true }
-testcontainers-modules = { workspace = true, features = [ "postgres" ] }
+tokio     = { workspace = true, features = [ "test-util" ] }
 walkdir   = { workspace = true }
 # SPIKE — REMOVE BEFORE MERGE, together with tests/contract_state_arena.rs: the spike reaches
 # into the ledger arena directly, which production chain-indexer code does not.
 midnight-coin-structure_v2  = { workspace = true }
 midnight-coin-structure_v3  = { workspace = true }
+midnight-coin-structure_v4  = { workspace = true }
 midnight-onchain-runtime_v3 = { workspace = true }
 midnight-onchain-runtime_v4 = { workspace = true }
+midnight-onchain-runtime_v5 = { workspace = true }
 midnight-serialize_v1       = { workspace = true }
 midnight-storage-core_v1    = { workspace = true, features = [ "layout-v2", "gc-v1" ] }
 midnight-zswap_v8           = { workspace = true }
 midnight-zswap_v9           = { workspace = true }
+midnight-zswap_v10          = { workspace = true }
 
 [[bench]]
 name              = "ledger_state"
 harness           = false
-required-features = [ "standalone" ]
 
 [[bench]]
 name              = "apply_transaction"
 harness           = false
-required-features = [ "standalone" ]
 
 [[bench]]
 name              = "preprod_genesis"
 harness           = false
-required-features = [ "standalone" ]
 
 [build-dependencies]
 anyhow             = { workspace = true }
 itertools          = { workspace = true }
 parity-scale-codec = { workspace = true }
-subxt              = { workspace = true }
+subxt              = { workspace = true, features = [ "native" ] }
 
 [features]
-cloud      = [ "indexer-common/cloud" ]
-standalone = [ "indexer-common/standalone" ]
-
 # Local trial runs only, never in release builds: panic at the first divergence from the chain.
 divergence-halt = []

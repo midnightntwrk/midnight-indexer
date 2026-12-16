@@ -1,18 +1,16 @@
 [package]
 name          = "wallet-indexer"
-description   = "Wallet Indexer"
+description   = { workspace = true }
 version       = { workspace = true }
 edition       = { workspace = true }
 license       = { workspace = true }
 readme        = { workspace = true }
-homepage      = { workspace = true }
 repository    = { workspace = true }
 documentation = { workspace = true }
 publish       = { workspace = true }
 
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = [ "--cfg", "docsrs" ]
+[lints]
+workspace = true
 
 [dependencies]
 anyhow           = { workspace = true }
@@ -27,13 +25,11 @@ indexer-common   = { path = "../indexer-common" }
 indoc            = { workspace = true }
 log              = { workspace = true, features = [ "kv" ] }
 itertools        = { workspace = true }
-secrecy          = { workspace = true }
 serde            = { workspace = true, features = [ "derive" ] }
 sqlx             = { workspace = true, features = [ "time" ] }
 tokio            = { workspace = true, features = [ "macros", "rt-multi-thread", "time", "signal" ] }
 trait-variant    = { workspace = true }
 uuid             = { workspace = true, features = [ "v7" ] }
 
-[features]
-cloud      = [ "indexer-common/cloud" ]
-standalone = [ "indexer-common/standalone" ]
+[dev-dependencies]
+tempfile = { workspace = true }

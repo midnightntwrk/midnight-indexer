@@ -14,7 +14,7 @@
 // limitations under the License.
 
 import log from '@utils/logging/logger';
-import { env, EnvironmentName } from 'environment/model';
+import { env } from 'environment/model';
 import type { TestContext } from 'vitest';
 import { z } from 'zod';
 import '@utils/logging/test-logging-hooks';
@@ -848,7 +848,9 @@ describe('contract queries', () => {
 
 // Expected states come from the node and blocks from the fork fixture, never from the indexer
 // under test: a contract untouched since the fork must serve the node's translated state.
-describe.runIf(env.getCurrentEnvironmentName() === EnvironmentName.DEVNET)(
+// Runs wherever the fixture declares a hard fork: a chain that crossed none (or was reset
+// since) has no ledger-hard-fork.jsonc and skips.
+describe.runIf(dataProvider.getLedgerHardFork() !== null)(
   'contract queries across a ledger hard fork',
   () => {
     const nodeClient = new NodeRpcClient();
@@ -858,7 +860,7 @@ describe.runIf(env.getCurrentEnvironmentName() === EnvironmentName.DEVNET)(
 
     beforeAll(() => {
       const declared = dataProvider.getLedgerHardFork();
-      if (!declared) throw new Error('devnet must declare the hard fork it crossed');
+      if (!declared) throw new Error('no ledger hard fork fixture for this environment');
       fork = declared;
       ({ 'contract-address': address, 'contract-actions': actions } =
         fork['untouched-contracts'][0]);

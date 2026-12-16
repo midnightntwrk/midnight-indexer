@@ -28,21 +28,20 @@ bun install
 # Run the scanner (defaults to undeployed environment)
 bun run src/scanner.ts
 
-# Run with specific environment
-TARGET_ENV=devnet bun run src/scanner.ts
-
 # Run to generate test data for the indexer tests
 bun run src/scanner.ts <path/to/test/data/folder>
 
 # Start scanning from a specific block height (must be less than latest)
-START_BLOCK_HEIGHT=1000 TARGET_ENV=devnet bun run src/scanner.ts
+START_BLOCK_HEIGHT=1000 bun run src/scanner.ts
+
+# Scan an environment that has no built-in host
+TARGET_ENV=<env> INDEXER_HOST=<indexer host> bun run src/scanner.ts
 ```
 
 ### Available Environments (these might change in future)
 
 - `undeployed` - Local development (ws://localhost:8088/api/v4/graphql/ws)
-- `devnet` - Development network
-- `qanet` - QA network
+- Any other name - set `INDEXER_HOST` to the indexer's host; `TARGET_ENV` still names the output folder
 
 ### Scripts
 
@@ -75,6 +74,7 @@ TARGET_ENV=undeployed bun run scan
 The scanner uses this information as configuration input:
 
 - Environment variables for target environment (`TARGET_ENV`, defaults to `undeployed`)
+- **INDEXER_HOST** (optional) — Override the deployed indexer hostname (and optional port), without a scheme or path. Both HTTPS harvesting and secure WebSocket scanning use this host; `TARGET_ENV` still selects the output directory. Useful for private endpoints or a specific deployment instance. The `undeployed` target keeps its built-in loopback endpoint.
 - **START_BLOCK_HEIGHT** (optional) — Start scanning from this block height. Must be less than the latest block height. When set, overrides resume behavior and the blocks file is created/overwritten (not appended). Stats at end are still merged with any existing stats for that environment.
 - WebSocket URLs for different networks (automatically extracted from the target environment)
 - GraphQL subscription queries (available in a separate GraphQL file)

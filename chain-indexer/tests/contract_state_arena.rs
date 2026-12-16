@@ -31,7 +31,7 @@
 //! ```text
 //! SPIKE_INDEXER_DB=/abs/path/indexer.sqlite \
 //! SPIKE_LEDGER_DB=/abs/path/ledger-db.sqlite \
-//! cargo nextest run -p chain-indexer --features standalone --run-ignored all \
+//! cargo nextest run -p chain-indexer --run-ignored all \
 //!     --no-capture -E 'binary(contract_state_arena)'
 //! ```
 //!
@@ -93,13 +93,11 @@
 //! - Stagenet runs `V2_0` throughout, so only the `LedgerVersion::V9` / `ContractStateV4` arm is
 //!   exercised. The V8 / `ContractStateV3` arm needs a preprod prefix and is still unmeasured.
 
-#![cfg(feature = "standalone")]
-
 use anyhow::{Context, bail};
 use indexer_common::{
     domain::{
         ByteVec, LedgerVersion, ProtocolVersion, SerializedContractAddress,
-        SerializedLedgerStateKey, ledger::LedgerState,
+        SerializedLedgerStateKey, ledger,
     },
     infra::{
         ledger_db::{self, v1_1},
@@ -108,8 +106,10 @@ use indexer_common::{
 };
 use midnight_coin_structure_v2::contract::ContractAddress as ContractAddressV8;
 use midnight_coin_structure_v3::contract::ContractAddress as ContractAddressV9;
+use midnight_coin_structure_v4::contract::ContractAddress as ContractAddressV10;
 use midnight_onchain_runtime_v3::state::ContractState as ContractStateV3;
 use midnight_onchain_runtime_v4::state::ContractState as ContractStateV4;
+use midnight_onchain_runtime_v5::state::ContractState as ContractStateV5;
 use midnight_serialize_v1::{Deserializable, Serializable, Tagged, tagged_serialize};
 use midnight_storage_core_v1::{
     DefaultHasher, Storage,
@@ -119,10 +119,13 @@ use midnight_storage_core_v1::{
 };
 use midnight_zswap_v8::ledger::State as ZswapStateV8;
 use midnight_zswap_v9::ledger::State as ZswapStateV9;
+use midnight_zswap_v10::ledger::State as ZswapStateV10;
 use std::{
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
+
+type LedgerState = ledger::LedgerState<v1_1::LedgerDb>;
 
 /// One candidate action: everything needed to reproduce its state from the arena and compare.
 #[derive(Debug, Clone)]
@@ -553,10 +556,10 @@ async fn measure_root_row_growth() -> anyhow::Result<()> {
     let actions =
         consecutive_actions(&indexer, &address, env_usize("SPIKE_DELTA_ACTIONS", 25)).await?;
 
-    let roots_before = LedgerState::persisted_root_hashes().len();
+    let roots_before = ledger_db::root_count().context("ledger DB initialized")?;
     let keys = contract_state_keys(&actions)?;
     flush();
-    let roots_after = LedgerState::persisted_root_hashes().len();
+    let roots_after = ledger_db::root_count().context("ledger DB initialized")?;
 
     let mut per_state = HashMap::<Vec<u8>, usize>::new();
     for (_, key) in &keys {
@@ -584,6 +587,7 @@ async fn init() -> anyhow::Result<SqlitePool> {
     ledger_db::init(ledger_db::Config {
         cache_max_nodes: env_usize("SPIKE_CACHE_MAX_NODES", 100_000),
         cnn_url: env_var("SPIKE_LEDGER_DB")?,
+        ..Default::default()
     })
     .await
     .context("init ledger db")?;
@@ -753,6 +757,7 @@ fn contract_state_keys(candidates: &[Candidate]) -> anyhow::Result<Vec<(Candidat
 enum StateKey {
     V3(TypedArenaKey<ContractStateV3<v1_1::LedgerDb>, DefaultHasher>),
     V4(TypedArenaKey<ContractStateV4<v1_1::LedgerDb>, DefaultHasher>),
+    V5(TypedArenaKey<ContractStateV5<v1_1::LedgerDb>, DefaultHasher>),
 }
 
 impl StateKey {
@@ -760,6 +765,7 @@ impl StateKey {
         match self {
             Self::V3(key) => key.key.hash(),
             Self::V4(key) => key.key.hash(),
+            Self::V5(key) => key.key.hash(),
         }
     }
 }
@@ -792,6 +798,16 @@ fn contract_state_key(
                 StateKey::V4(sp.as_typed_key())
             }))
         }
+
+        LedgerState::V10 { ledger_state, .. } => {
+            let address = ContractAddressV10::deserialize(&mut address.as_ref(), 0)
+                .context("deserialize contract address")?;
+
+            Ok(ledger_state.contract.lookup_sp(&address).map(|mut sp| {
+                sp.persist();
+                StateKey::V5(sp.as_typed_key())
+            }))
+        }
     }
 }
 
@@ -816,6 +832,17 @@ fn contract_state_bytes(
 
         LedgerState::V9 { ledger_state, .. } => {
             let address = ContractAddressV9::deserialize(&mut address.as_ref(), 0)
+                .context("deserialize contract address")?;
+
+            ledger_state
+                .contract
+                .lookup_sp(&address)
+                .map(|sp| tagged_bytes(&sp))
+                .transpose()
+        }
+
+        LedgerState::V10 { ledger_state, .. } => {
+            let address = ContractAddressV10::deserialize(&mut address.as_ref(), 0)
                 .context("deserialize contract address")?;
 
             ledger_state
@@ -858,6 +885,18 @@ fn alloc_zswap_state(
             sp.persist();
             sp.hash()
         }
+
+        LedgerState::V10 { ledger_state, .. } => {
+            let address = ContractAddressV10::deserialize(&mut address.as_ref(), 0)
+                .context("deserialize contract address")?;
+
+            let mut zswap_state = ZswapStateV10::new();
+            zswap_state.coin_coms = ledger_state.zswap.filter(&[address]);
+
+            let mut sp = storage.alloc(zswap_state);
+            sp.persist();
+            sp.hash()
+        }
     };
 
     Ok(hash)
@@ -876,6 +915,11 @@ fn load_and_serialize(
         ),
 
         StateKey::V4(key) => tagged_bytes(
+            &storage
+                .get_lazy(key)
+                .with_context(|| format!("get contract state of action {}", candidate.id))?,
+        ),
+        StateKey::V5(key) => tagged_bytes(
             &storage
                 .get_lazy(key)
                 .with_context(|| format!("get contract state of action {}", candidate.id))?,

@@ -61,7 +61,7 @@ use std::{future::ready, time::Duration};
 use tokio::time::sleep;
 use unshielded_transactions_subscription::UnshieldedTransactionsSubscriptionUnshieldedTransactions as UnshieldedTransactions;
 
-const MAX_HEIGHT: usize = 40;
+const MAX_HEIGHT: usize = 45;
 
 /// Run comprehensive e2e tests for the Indexer. It is expected that the Indexer is set up with all
 /// needed dependencies, e.g. a Node, and its API is exposed securely (https and wss) or insecurely
@@ -1404,7 +1404,8 @@ where
     Ok(data)
 }
 
-fn viewing_key(network_id: &NetworkId) -> &'static str {
+/// The viewing key of the e2e wallet on the given network.
+pub fn viewing_key(network_id: &NetworkId) -> &'static str {
     match network_id.as_ref() {
         "undeployed" => {
             "mn_shield-esk_undeployed1dlyj7u8juj68fd4psnkqhjxh32sec0q480vzswg8kd485e2kljcs9ete5h"

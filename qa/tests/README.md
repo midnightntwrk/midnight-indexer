@@ -35,10 +35,11 @@ cd ../.. && source .envrc
 #     NODE_TAG must be one of the values listed in NODE_VERSIONS (repo root);
 #     INDEXER_TAG must be an indexer version compatible with that node version.
 cd qa/tests
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:smoke
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 TARGET_ENV=undeployed bun run test:smoke
 
-# 3b) Or run against a DEPLOYED environment (versions are fixed by the env — do NOT set NODE_TAG/INDEXER_TAG)
-TARGET_ENV=qanet bun run test:integration
+# 3b) Or run against a DEPLOYED environment (versions are fixed by the env — do NOT set NODE_TAG/INDEXER_TAG).
+#     Deployed environments have no built-in hosts: supply them.
+TARGET_ENV=<env> INDEXER_HOST=<indexer host> NODE_HOST=<node host> bun run test:integration
 ```
 
 See [Test Framework Organization](#-test-framework-organization) for the difference between `test:smoke`, `test:integration`, and `test:e2e`, and the [Environment Variables](#-environment-variables-reference) reference table for every supported variable.
@@ -78,9 +79,8 @@ Before running the QA tests, make sure your local environment is configured acco
 Define the build/runtime secrets (sourced via `~/.midnight-indexer.envrc` or `./.envrc.local`):
 
 ```bash
-export APP__INFRA__STORAGE__PASSWORD=postgres
-export APP__INFRA__PUB_SUB__PASSWORD=nats
 export APP__INFRA__SECRET=303132333435363738393031323334353637383930313233343536373839303132  # hex-encoded 32-byte value
+export APP__INFRA__SPO_NODE__BLOCKFROST_ID=<your-blockfrost-api-key>  # any non-empty value if not testing SPO features
 ```
 
 #### Step 2 — [Required Configuration for Private Repositories](../../README.md#required-configuration-for-private-repositories)
@@ -183,12 +183,12 @@ When running against undeployed (local) environments, you may override Node, Ind
 
 ```bash
 # Set desired versions of Indexer + Node + Toolkit (must be done BEFORE running the startup scripts)
-export NODE_TAG=1.0.0
-export INDEXER_TAG=4.3.2
-export NODE_TOOLKIT_TAG=1.0.0
+export NODE_TAG=2.1.101
+export INDEXER_TAG=4.5.0
+export NODE_TOOLKIT_TAG=2.1.101
 ```
 
-> ⚠️ **`NODE_TAG` must be one of the versions listed in [`NODE_VERSIONS`](../../NODE_VERSIONS)** (in the repo root) — only those node versions have published images and prepared chain data. The chosen **`INDEXER_TAG` must be an indexer version compatible with the selected node version**; an incompatible pair will fail to index.
+> ⚠️ **`NODE_TAG` must be one of the versions listed in [`NODE_VERSIONS`](../../NODE_VERSIONS)** (in the repo root) — only those node versions have published images and prepared chain data. The chosen **`INDEXER_TAG` must be an indexer version compatible with the selected node version**; an incompatible pair will fail to index. It must also be published as the `midnight-indexer` image, which releases before 4.5.0 are not.
 
 Note: if you need to match a particular toolkit version:
 
@@ -196,7 +196,7 @@ Note: if you need to match a particular toolkit version:
 export NODE_TOOLKIT_TAG=1.0.0
 ```
 
-#### Deployed environment (devnet, qanet, preview, etc)
+#### Deployed environment
 
 When running against deployed environments, the Node and Indexer versions are fixed by the target environment and must not be overridden.
 
@@ -224,25 +224,25 @@ This controls the version segment in the API endpoint paths (e.g. `/api/v3/graph
 
 #### Indexer Blue/Green Instance
 
-The blue/green environments run two indexer instances behind the public `indexer.<env>.midnight.network` URL. In normal conditions that URL points at whichever instance is currently primary; a new indexer version is rolled out to the secondary instance first, so QA can validate it before it is promoted. To target a specific instance, set the `INDEXER_INSTANCE` environment variable:
+For a deployment with blue/green instances, set `INDEXER_HOST` to its primary `indexer.<domain>` host. In normal conditions that URL points at whichever instance is currently primary; a new indexer version is rolled out to the secondary instance first, so QA can validate it before it is promoted. To target a specific instance, set the `INDEXER_INSTANCE` environment variable:
 
 ```bash
 # Target the blue instance
-INDEXER_INSTANCE=blue TARGET_ENV=qanet bun run test:smoke
+INDEXER_INSTANCE=blue TARGET_ENV=<env> INDEXER_HOST=<indexer host> NODE_HOST=<node host> bun run test:smoke
 
 # Target the green instance
-INDEXER_INSTANCE=green TARGET_ENV=qanet bun run test:smoke
+INDEXER_INSTANCE=green TARGET_ENV=<env> INDEXER_HOST=<indexer host> NODE_HOST=<node host> bun run test:smoke
 ```
 
-This rewrites the indexer host to `indexer-blue.<env>.midnight.network` / `indexer-green.<env>.midnight.network` for both the HTTP and WebSocket clients. If not set, the clients use the primary `indexer.<env>.midnight.network` URL. The value is case-insensitive and accepts only `blue` or `green`; any other value fails fast.
+This rewrites the indexer host to `indexer-blue.<domain>` / `indexer-green.<domain>` for both the HTTP and WebSocket clients. If not set, the clients use the primary `indexer.<domain>` URL. The value is case-insensitive and accepts only `blue` or `green`; any other value fails fast.
 
-**Supported environments:** `INDEXER_INSTANCE` is only meaningful on the blue/green environments — `qanet`, `preview`, and `preprod`. It is ignored on `undeployed` (localhost has no blue/green split) and has no usable target on `devnet` (single instance) — see the preflight behaviour below.
+**Supported environments:** `INDEXER_INSTANCE` is only meaningful on the blue/green environments, such as `preview`. It is ignored on `undeployed` (localhost has no blue/green split) and has no usable target on a single-instance environment — see the preflight behaviour below. It rewrites a leading `indexer.` label, so with an `INDEXER_HOST` that does not start with `indexer.` it fails fast: put the instance's own host in `INDEXER_HOST` and unset `INDEXER_INSTANCE` instead.
 
 When `INDEXER_INSTANCE` is set, a preflight check hits the resolved host's `/ready` endpoint before any tests run and fails fast with a clear message if the target isn't usable:
 
 - **HTTP 200** — routed and ready; tests proceed.
 - **HTTP 503** — routed but the instance hasn't caught up yet; wait for it to finish syncing.
-- **HTTP 404 / anything else** — no ingress for that colour. Only the *secondary* instance gets a colour-suffixed host; the *primary* is served at the bare `indexer.<env>` URL and flips colour on promotion. A 404 therefore means the chosen colour is currently the primary — target the other colour, or unset `INDEXER_INSTANCE`. (This also covers single-instance environments like `devnet`.)
+- **HTTP 404 / anything else** — no ingress for that colour. Only the *secondary* instance gets a colour-suffixed host; the *primary* is served at the bare `indexer.<domain>` URL and flips colour on promotion. A 404 therefore means the chosen colour is currently the primary — target the other colour, or unset `INDEXER_INSTANCE`. (This also covers single-instance environments.)
 
 #### Vitest Worker Pool Cap
 
@@ -250,10 +250,10 @@ By default Vitest sizes its worker pool to all available parallelism (≈ `os.cp
 
 ```bash
 # Cap to a single worker (serial file execution)
-VITEST_MAX_WORKERS=1 TARGET_ENV=qanet bun run test:integration
+VITEST_MAX_WORKERS=1 TARGET_ENV=undeployed bun run test:integration
 
 # Or a percentage of available CPUs
-VITEST_MAX_WORKERS=50% TARGET_ENV=qanet bun run test:integration
+VITEST_MAX_WORKERS=50% TARGET_ENV=undeployed bun run test:integration
 ```
 
 Accepted values: a positive integer (`1`, `2`, …) or a `"<n>%"` percentage. Invalid values fail fast at config load with a clear error rather than crashing inside the worker pool. When the variable is unset, Vitest falls back to its default (all available parallelism), so local and unconstrained CI runs are unaffected.
@@ -274,7 +274,7 @@ suite finishes. **No manual script invocation is required.**
 > and `INDEXER_TAG` must be an indexer version compatible with that node
 > version. `NODE_TOOLKIT_TAG` defaults to `latest-main` if unset.
 
-Stack flavour by suite:
+Stack by suite:
 
 | Suite         | Provisioning script invoked                   | Chain state                                |
 | ------------- | --------------------------------------------- | ------------------------------------------ |
@@ -282,7 +282,7 @@ Stack flavour by suite:
 | `integration` | `qa/scripts/startup-localenv-with-data.sh`    | pre-seeded from `.node/<NODE_TAG>/`        |
 | `e2e`         | `qa/scripts/startup-localenv-from-genesis.sh` | fresh (toolkit generates data dynamically) |
 
-> ℹ️ **`.node/<NODE_TAG>/` must exist** for the with-data flavour. Generate it
+> ℹ️ **`.node/<NODE_TAG>/` must exist** for the with-data stack. Generate it
 > via `./generate_node_data.sh <NODE_TAG>` from the repo root if it isn't there.
 > The script needs `docker` and the `compact` CLI. For compactc versions with no
 > final release (e.g. `0.33.0-rc.2`, used for node `2.1.*`), it also needs an
@@ -295,8 +295,8 @@ Stack flavour by suite:
 
 ```bash
 cd qa/tests
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:smoke
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:integration
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 TARGET_ENV=undeployed bun run test:smoke
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 TARGET_ENV=undeployed bun run test:integration
 ```
 
 Smoke uses the same with-data stack as integration, so a smoke pass is a
@@ -311,8 +311,36 @@ cache). Start it once before running:
 bash qa/scripts/start-toolkit-postgres.sh
 
 cd qa/tests
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 TARGET_ENV=undeployed bun run test:e2e
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 TARGET_ENV=undeployed bun run test:e2e
 ```
+
+#### Transaction backend: toolkit or moth
+
+`TX_BACKEND` picks what builds and submits the e2e transactions. The default,
+`toolkit`, replays the chain inside a `midnight-node-toolkit` container on every
+call, which grows with the chain. `TX_BACKEND=moth` builds them in-process with
+moth-wallet's sync engine, which restores a wallet's own state from
+`~/.moth/sync/<network>/` and catches up in seconds:
+
+```bash
+TX_BACKEND=moth NODE_TAG=2.1.101 INDEXER_TAG=<tag> NODE_TOOLKIT_TAG=2.1.101 \
+  TARGET_ENV=undeployed bun run test:e2e
+```
+
+Two things to know before picking it:
+
+- **Indexer.** moth's DUST sync reads the `dustGenerations`,
+  `dustNullifierTransactions` and `dustCommitmentMerkleTreeUpdate` queries, which
+  the indexer serves from 4.1.0, and on a ledger-9 chain the indexer must itself
+  be a release that indexes ledger 9. Nothing in `utils/moth` checks
+  `INDEXER_TAG`, so an older indexer fails inside the wallet sync with nothing
+  pointing at the indexer.
+- **Ledger 8.** moth builds contract deploys, calls and updates through
+  midnight-js 5, whose current era is ledger 9. On a ledger-8 chain those go
+  through the toolkit container instead (the harness starts it on first use and
+  compiles fixtures with the node line's compactc), and the suites that need
+  moth to author the contract transaction skip. Transfers go through moth on
+  either ledger.
 
 ### Clash safety
 
@@ -328,14 +356,14 @@ to manage the stack yourself (e.g. to keep it up across many `bun run test:*`
 runs, or for debugging):
 
 ```bash
-# pre-seeded data flavour
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 bash qa/scripts/startup-localenv-with-data.sh
+# pre-seeded data
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 bash qa/scripts/startup-localenv-with-data.sh
 
-# fresh-from-genesis flavour
-NODE_TAG=1.0.0 INDEXER_TAG=4.3.2 bash qa/scripts/startup-localenv-from-genesis.sh
+# fresh from genesis
+NODE_TAG=2.1.101 INDEXER_TAG=4.5.0 bash qa/scripts/startup-localenv-from-genesis.sh
 
 # teardown
-docker compose --profile cloud down
+docker compose down --remove-orphans
 ```
 
 See the individual project README files for detailed information about each test suite.
@@ -410,30 +438,33 @@ TARGET_ENV=undeployed bun run test:integration
 
 ## 🌐 Running Against Deployed Environments
 
-There are a number of deployed environments that are used for testing components of the Midnight network. They are:
+This repository carries hosts only for the local `undeployed` stack. (`testnet` is a Cardano network type, not a `TARGET_ENV` value.)
 
-- devnet
-- qanet
-- preview
-- preprod
-- mainnet
+### Environments without built-in hosts
 
-Endpoints are derived automatically from the `TARGET_ENV` name (e.g. `qanet.midnight.network`), so you do **not** need to configure URLs manually. (`testnet` is a Cardano network type, not a `TARGET_ENV` value.)
+`preview`, `preprod`, `mainnet`, `devnet`, `qanet` and `stagenet` are valid `TARGET_ENV` values, but this repository does not carry their hosts. The name still selects the network ID, the Cardano network and the per-environment test behaviour, so keep it set and supply the rest:
+
+```bash
+TARGET_ENV=<env> INDEXER_HOST=<indexer host> NODE_HOST=<node host> bun run test:integration
+```
+
+- `INDEXER_HOST` and `NODE_HOST` are bare hosts with an optional port, without a scheme or path. Without them the run stops before any test starts and names the missing variable.
+- Test data is read from `data/static/<env>/`, as for every other environment.
+- Both variables also override the built-in host of `undeployed`.
 
 When running **E2E tests** against deployed environments,
 the test harness auto-starts the toolkit fetch cache (Postgres) container locally (see “Toolkit
-fetch cache (Postgres)” above) — unlike the **undeployed** e2e flow, which currently requires you to start it manually with `bash qa/scripts/start-toolkit-postgres.sh`. Just change the `TARGET_ENV` variable accordingly
+fetch cache (Postgres)” above) — unlike the **undeployed** e2e flow, which currently requires you to start it manually with `bash qa/scripts/start-toolkit-postgres.sh`. Set `TARGET_ENV` and the hosts accordingly
 (NOTE: use lower case for environment names):
 
 ```bash
-TARGET_ENV=devnet bun run test       # devnet
-TARGET_ENV=qanet bun run test    # qanet
+TARGET_ENV=<env> INDEXER_HOST=<indexer host> NODE_HOST=<node host> bun run test
 ```
 
 If the target environment uses a different indexer API version than the default (`v4`), set `INDEXER_API_VERSION` accordingly:
 
 ```bash
-TARGET_ENV=preprod INDEXER_API_VERSION=v3 bun run test:integration
+TARGET_ENV=<env> INDEXER_HOST=<indexer host> NODE_HOST=<node host> INDEXER_API_VERSION=v3 bun run test:integration
 ```
 
 ---
@@ -442,29 +473,35 @@ TARGET_ENV=preprod INDEXER_API_VERSION=v3 bun run test:integration
 
 | Variable              | Required                          | Default                | Description                                                                                          |
 | --------------------- | --------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------- |
-| `TARGET_ENV`          | Yes                               | —                      | Target environment: `undeployed`, `devnet`, `qanet`, `preview`, `preprod`, `mainnet` (lower case). Required; unset or invalid throws. |
+| `TARGET_ENV`          | Yes                               | —                      | Target environment: `undeployed`, or one without built-in hosts (`preview`, `preprod`, `mainnet`, `devnet`, `qanet`, `stagenet`) together with `INDEXER_HOST` and `NODE_HOST` (lower case). Required; unset or invalid throws. |
+| `INDEXER_HOST`        | Only without built-in hosts       | by `TARGET_ENV`        | Indexer host with optional port, no scheme or path. Overrides the built-in host. |
+| `NODE_HOST`           | Only without built-in hosts       | by `TARGET_ENV`        | Node RPC host with optional port, no scheme or path. Overrides the built-in host. |
 | `NODE_TAG`            | Yes (undeployed only)             | —                      | Node image tag. **Must be a value listed in [`NODE_VERSIONS`](../../NODE_VERSIONS) (repo root).** No auto-derivation. Must NOT be set for deployed envs (fixed by the env). |
 | `INDEXER_TAG`         | Yes (undeployed only)             | —                      | Indexer image tag. **Must be compatible with the selected `NODE_TAG`.** Must NOT be set for deployed envs (fixed by the env). |
 | `NODE_TOOLKIT_TAG`    | No                                | `latest-main`          | Node Toolkit version used by e2e/integration tests.                                                  |
 | `INDEXER_API_VERSION` | No                                | `v4`                   | GraphQL API version segment, e.g. `v3` → `/api/v3/graphql`.                                            |
 | `VITEST_MAX_WORKERS`  | No                                | all available CPUs     | Cap the Vitest worker pool. Accepts a positive integer (`1`, `2`, …) or a percentage (`"50%"`).       |
 | `MN_FETCH_CACHE`      | No (managed by harness)           | auto                   | Postgres-backed toolkit fetch cache. The `toolkit-postgres` container is started automatically.       |
-| `INDEXER_INSTANCE`    | No                                | (primary)              | Blue/green indexer instance to target: `blue` / `green`. Unset → primary (bare `indexer.<env>`). Only meaningful on `qanet`/`preview`/`preprod`; ignored for `undeployed`. A `/ready` preflight fails fast if the colour isn't routed. |
+| `INDEXER_INSTANCE`    | No                                | (primary)              | Blue/green indexer instance to target: `blue` / `green`. Unset → primary (bare `indexer.<env>`). Only meaningful on blue/green environments such as `preview`; ignored for `undeployed`. A `/ready` preflight fails fast if the colour isn't routed. |
+| `TX_BACKEND`          | No                                | `toolkit`              | What builds e2e transactions: `toolkit` (container) or `moth` (in-process moth-wallet). See [Transaction backend](#transaction-backend-toolkit-or-moth). |
+| `TX_BACKEND_MOTH_WALLET` | No                                | `qa-<seed fingerprint>` | Name of moth's on-disk wallet cache under `~/.moth/sync/<network>/`, to keep a dedicated light wallet warm. |
+| `FUNDING_SEED_<ENV>_LIGHT` | No                                | `FUNDING_SEED_<ENV>`   | Under `TX_BACKEND=moth`, a funded wallet with little history for transfers; its restore cost tracks the wallet's state, not the chain. |
+| `PROOF_SERVER_TAG`    | No                                | by ledger: `8.1.0` / `9.0.2` | `midnightntwrk/proof-server` image tag for the on-demand proof server (moth backend only). |
+| `PROOF_SERVER_URL`    | No                                | (started on demand)    | A proof server you run yourself; nothing is started when set (moth backend only). |
+| `MOTH_REGISTER_DUST`  | No                                | unset                  | Under `TX_BACKEND=moth`, `1` lets the harness register a spending wallet's NIGHT for DUST generation when it holds NIGHT but no DUST (after a hard fork); otherwise it fails with that diagnosis. |
+| `MN_SYNC_TIMEOUT_MS`  | No                                | `21600000` (6 h)       | Bound on a moth wallet sync that makes no progress. Lower it on CI; a warm wallet syncs in seconds. |
 
 **Sync test project only** (`bun run test:sync`, see [tests/sync/README.md](tests/sync/README.md)):
 
 | Variable              | Required | Default         | Description                                                                                              |
 | --------------------- | -------- | --------------- | -------------------------------------------------------------------------------------------------------- |
 | `SYNC_INDEXER_TAG`    | Yes      | —               | Indexer image tag under test. Separate from `INDEXER_TAG`, which must not be set for deployed envs.       |
-| `SYNC_TOPOLOGY`       | No       | `cloud`         | `cloud` (the deployed shape) or `standalone` (single container; markedly slower, see the suite README).   |
-| `SYNC_IMAGE_REGISTRY` | No       | `midnightntwrk` | Image registry for the indexer images.                                                                   |
+| `SYNC_IMAGE_REGISTRY` | No       | `midnightntwrk` | Image registry for the `midnight-indexer` image.                                                          |
 | `MAX_BLOCKS`          | No       | `2000`          | Blocks to index before the run passes. **`0` means unbounded — sync to the chain tip**, not zero blocks.  |
 | `MAX_DURATION_MS`     | No       | `1800000`       | Wall-clock bound on a run; the only bound when `MAX_BLOCKS=0`.                                            |
 | `SYNC_PROGRESS`       | No       | auto            | Progress output mode: `live` or `plain`. Auto-detected from `CI` and whether stdout is a terminal.        |
 | `SYNC_API_PORT`       | No       | `8188`          | Host port for the local indexer API.                                                                     |
 | `SYNC_METRICS_PORT`   | No       | `9100`          | Host port for the Prometheus endpoint progress is read from.                                              |
-| `SYNC_POSTGRES_PORT`  | No       | `5433`          | Host port for the cloud profile's Postgres.                                                               |
-| `SYNC_NATS_PORT`      | No       | `4422`          | Host port for the cloud profile's NATS.                                                                   |
 
 **Runtime-upgrade test only** (`qa/scripts/test-runtime-upgrade.sh`):
 
@@ -493,7 +530,7 @@ TARGET_ENV=preprod INDEXER_API_VERSION=v3 bun run test:integration
 
 - **Smart Cache Management**: E2E tests include toolkit cache warmup; integration and smoke tests start immediately
 
-- **Custom Reporters**: JUnit-compatible output for CI integration
+- **Reports**: every run writes JUnit to `reports/junit/test-results.xml` and JSON to `reports/json/test-results.json`, replacing the previous run's. Set `REPORT_NAME=<name>` (lower case) to write `reports/<name>/junit.xml` and `results.json` instead, plus a blob in `reports/blob/`; `bun run test:merge-reports` then combines the blobs into the two default files, whether or not `REPORT_NAME` is still set. The merge adds the blobs up without de-duplicating: give each named run different test files, because a file that two runs both cover is counted twice, and re-run a flaky suite under the same name so that its blob is replaced. The merge then deletes `reports/blob/`, so each merge covers only the named runs since the last one; when it cannot write the merged files it keeps the blobs, so that it can be run again. It prints only the paths it wrote, and exits non-zero when a merged run has a failure. Pass the expected names (`bun run test:merge-reports smoke integration`) to get a warning for each run that left no blob. On GitHub Actions a run also writes a job summary and failure annotations
 
 - **Improved Logging**: Configurable logging for debugging and test traceability
 

@@ -12,14 +12,17 @@
 // limitations under the License.
 
 use crate::{
-    domain::{self, Transaction, storage::SqlxTransaction},
+    domain::{self, Transaction},
     infra::storage,
 };
 use chacha20poly1305::ChaCha20Poly1305;
 use derive_more::Debug;
 use fastrace::trace;
 use futures::TryStreamExt;
-use indexer_common::domain::{ByteVec, DecryptViewingKeyError, ViewingKey};
+use indexer_common::{
+    domain::{ByteVec, DecryptViewingKeyError, ViewingKey},
+    infra::pool::sqlite::SqlitePool,
+};
 use indoc::indoc;
 use sqlx::{
     QueryBuilder, Row,
@@ -28,89 +31,31 @@ use sqlx::{
 };
 use std::{num::NonZeroUsize, time::Duration};
 
-/// Unified storage implementation for PostgreSQL (cloud) and SQLite (standalone). Uses Cargo
-/// features to select the appropriate database backend at build time.
+/// Storage implementation on SQLite.
 #[derive(Debug, Clone)]
 pub struct Storage {
     #[debug(skip)]
     cipher: ChaCha20Poly1305,
-
-    #[cfg(feature = "cloud")]
-    pool: indexer_common::infra::pool::postgres::PostgresPool,
-
-    #[cfg(feature = "standalone")]
-    pool: indexer_common::infra::pool::sqlite::SqlitePool,
+    write: SqlitePool,
+    read: SqlitePool,
 }
 
 impl Storage {
-    #[cfg(feature = "cloud")]
-    pub fn new(
-        cipher: ChaCha20Poly1305,
-        pool: indexer_common::infra::pool::postgres::PostgresPool,
-    ) -> Self {
-        Self { cipher, pool }
-    }
-
-    #[cfg(feature = "standalone")]
-    pub fn new(
-        cipher: ChaCha20Poly1305,
-        pool: indexer_common::infra::pool::sqlite::SqlitePool,
-    ) -> Self {
-        Self { cipher, pool }
+    pub fn new(cipher: ChaCha20Poly1305, write: SqlitePool, read: SqlitePool) -> Self {
+        Self {
+            cipher,
+            write,
+            read,
+        }
     }
 }
 
 impl domain::storage::Storage for Storage {
-    #[cfg(feature = "cloud")]
-    type Database = sqlx::Postgres;
-
-    #[cfg(feature = "standalone")]
-    type Database = sqlx::Sqlite;
-
-    #[cfg(feature = "cloud")]
-    #[trace(properties = { "wallet_id": "{wallet_id}" })]
-    async fn acquire_lock(
-        &mut self,
-        wallet_id: Uuid,
-    ) -> Result<Option<SqlxTransaction<Self::Database>>, sqlx::Error> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-
-        let mut tx = self.pool.begin().await?;
-
-        // Convert UUID to two i32 values by hashing to u64 and splitting into two.
-        let mut hasher = DefaultHasher::new();
-        wallet_id.hash(&mut hasher);
-        let hash = hasher.finish();
-        let high = (hash >> 32) as i32;
-        let low = hash as i32;
-
-        let lock_acquired = sqlx::query("SELECT pg_try_advisory_xact_lock($1, $2)")
-            .bind(high)
-            .bind(low)
-            .fetch_one(&mut *tx)
-            .await
-            .and_then(|row| row.try_get::<bool, _>(0))?;
-
-        Ok(lock_acquired.then_some(tx))
-    }
-
-    #[cfg(feature = "standalone")]
-    async fn acquire_lock(
-        &mut self,
-        _wallet_id: Uuid,
-    ) -> Result<Option<SqlxTransaction<Self::Database>>, sqlx::Error> {
-        // SQLite doesn't support advisory locks like PostgreSQL. But in standalone mode (single
-        // instance) we need not exclude other replicas, i.e. "locking" is always successful.
-        let tx = self.pool.begin().await?;
-        Ok(Some(tx))
-    }
-
     #[trace(properties = { "from": "{from}", "limit": "{limit}" })]
     async fn get_transactions(
         &self,
         from: u64,
         limit: NonZeroUsize,
-        tx: &mut SqlxTransaction<Self::Database>,
     ) -> Result<Vec<Transaction>, sqlx::Error> {
         let query = indoc! {"
             SELECT
@@ -127,7 +72,7 @@ impl domain::storage::Storage for Storage {
         sqlx::query_as(query)
             .bind(from as i64)
             .bind(limit.get() as i32)
-            .fetch_all(&mut **tx)
+            .fetch_all(&*self.read)
             .await
     }
 
@@ -137,7 +82,6 @@ impl domain::storage::Storage for Storage {
         from: u64,
         to: u64,
         limit: NonZeroUsize,
-        tx: &mut SqlxTransaction<Self::Database>,
     ) -> Result<Vec<Transaction>, sqlx::Error> {
         let query = indoc! {"
             SELECT
@@ -156,7 +100,7 @@ impl domain::storage::Storage for Storage {
             .bind(from as i64)
             .bind(to as i64)
             .bind(limit.get() as i32)
-            .fetch_all(&mut **tx)
+            .fetch_all(&*self.read)
             .await
     }
 
@@ -166,8 +110,9 @@ impl domain::storage::Storage for Storage {
         viewing_key: &ViewingKey,
         transactions: &[Transaction],
         last_indexed_transaction_id: u64,
-        tx: &mut SqlxTransaction<Self::Database>,
     ) -> Result<(), sqlx::Error> {
+        let mut tx = self.write.begin().await?;
+
         let id = Uuid::now_v7();
         let viewing_key_hash = viewing_key.hash();
         let viewing_key = viewing_key
@@ -196,7 +141,7 @@ impl domain::storage::Storage for Storage {
             .bind(viewing_key)
             .bind(last_indexed_transaction_id as i64)
             .bind(OffsetDateTime::now_utc())
-            .fetch_one(&mut **tx)
+            .fetch_one(&mut *tx)
             .await?
             .try_get::<Uuid, _>("id")?;
 
@@ -213,9 +158,11 @@ impl domain::storage::Storage for Storage {
                     q.push_bind(wallet_id).push_bind(transaction.id as i64);
                 })
                 .build()
-                .execute(&mut **tx)
+                .execute(&mut *tx)
                 .await?;
         }
+
+        tx.commit().await?;
 
         Ok(())
     }
@@ -226,8 +173,9 @@ impl domain::storage::Storage for Storage {
         wallet_id: Uuid,
         transactions: &[Transaction],
         first_indexed_transaction_id: u64,
-        tx: &mut SqlxTransaction<Self::Database>,
     ) -> Result<(), sqlx::Error> {
+        let mut tx = self.write.begin().await?;
+
         let query = indoc! {"
             UPDATE wallets
             SET first_indexed_transaction_id = $1
@@ -237,7 +185,7 @@ impl domain::storage::Storage for Storage {
         sqlx::query(query)
             .bind(first_indexed_transaction_id as i64)
             .bind(wallet_id)
-            .execute(&mut **tx)
+            .execute(&mut *tx)
             .await?;
 
         if !transactions.is_empty() {
@@ -253,9 +201,11 @@ impl domain::storage::Storage for Storage {
                     q.push_bind(wallet_id).push_bind(transaction.id as i64);
                 })
                 .build()
-                .execute(&mut **tx)
+                .execute(&mut *tx)
                 .await?;
         }
+
+        tx.commit().await?;
 
         Ok(())
     }
@@ -270,8 +220,10 @@ impl domain::storage::Storage for Storage {
             WHERE session_id IS NOT NULL
         "};
 
+        // Polled every `active_wallets_query_delay`: only the cleanup below writes, so the scan
+        // does not take one of the writer pool's connections.
         let wallets = sqlx::query_as::<_, (Uuid, OffsetDateTime)>(query)
-            .fetch(&*self.pool)
+            .fetch(&*self.read)
             .try_collect::<Vec<_>>()
             .await?;
 
@@ -282,32 +234,6 @@ impl domain::storage::Storage for Storage {
             .filter_map(|&(id, last_active)| (last_active < min_last_active).then_some(id))
             .collect::<Vec<_>>();
 
-        if !outdated_ids.is_empty() {
-            #[cfg(feature = "cloud")]
-            {
-                use indexer_common::infra::sqlx::postgres::ignore_deadlock_detected;
-
-                let query = indoc! {"
-                    UPDATE wallets
-                    SET session_id = NULL
-                    WHERE id = ANY($1)
-                    AND last_active < $2
-                "};
-
-                // This could cause a "deadlock_detected" error when the indexer-api updates a
-                // wallet session_id at the same time. These errors can be ignored, because this
-                // operation will be executed "very soon" again.
-                sqlx::query(query)
-                    .bind(outdated_ids)
-                    .bind(min_last_active)
-                    .execute(&*self.pool)
-                    .await
-                    .map(|_| ())
-                    .or_else(|error| ignore_deadlock_detected(error, || ()))?;
-            }
-        }
-
-        #[cfg(feature = "standalone")]
         {
             for id in outdated_ids {
                 let query = indoc! {"
@@ -319,11 +245,11 @@ impl domain::storage::Storage for Storage {
 
                 // Housekeeping: if the shared writer is starved past busy_timeout, skip this
                 // wallet instead of failing the poll (which would take down the whole
-                // standalone process); the next poll retries.
+                // process); the next poll retries.
                 let result = sqlx::query(query)
                     .bind(id)
                     .bind(min_last_active)
-                    .execute(&*self.pool)
+                    .execute(&*self.write)
                     .await;
                 match result {
                     Err(error) if indexer_common::infra::pool::sqlite::is_busy_error(&error) => {
@@ -345,11 +271,7 @@ impl domain::storage::Storage for Storage {
     }
 
     #[trace(properties = { "id": "{id}" })]
-    async fn get_wallet_by_id(
-        &self,
-        id: Uuid,
-        tx: &mut SqlxTransaction<Self::Database>,
-    ) -> Result<domain::Wallet, sqlx::Error> {
+    async fn get_wallet_by_id(&self, id: Uuid) -> Result<domain::Wallet, sqlx::Error> {
         let query = indoc! {"
             SELECT
                 id,
@@ -363,7 +285,7 @@ impl domain::storage::Storage for Storage {
 
         let wallet = sqlx::query_as::<_, storage::Wallet>(query)
             .bind(id)
-            .fetch_one(&mut **tx)
+            .fetch_one(&*self.read)
             .await?;
 
         domain::Wallet::try_from((wallet, &self.cipher))
@@ -388,17 +310,52 @@ pub struct Wallet {
     pub last_indexed_transaction_id: u64,
 }
 
-#[cfg(all(test, feature = "standalone"))]
+impl TryFrom<(Wallet, &ChaCha20Poly1305)> for domain::Wallet {
+    type Error = DecryptViewingKeyError;
+
+    fn try_from((wallet, cipher): (Wallet, &ChaCha20Poly1305)) -> Result<Self, Self::Error> {
+        let Wallet {
+            id,
+            viewing_key,
+            wanted_start_index,
+            first_indexed_transaction_id,
+            last_indexed_transaction_id,
+        } = wallet;
+
+        let viewing_key = ViewingKey::decrypt(&viewing_key, id, cipher)?;
+
+        Ok(domain::Wallet {
+            viewing_key,
+            wanted_start_index,
+            first_indexed_transaction_id,
+            last_indexed_transaction_id,
+        })
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use crate::{domain::storage::Storage as _, infra::storage::Storage};
+    use crate::{
+        application::index_wallet, domain::storage::Storage as _, infra::storage::Storage,
+    };
     use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit};
-    use indexer_common::infra::{
-        migrations,
-        pool::sqlite::{Config, SqlitePool},
+    use indexer_common::{
+        domain::ViewingKey,
+        infra::{
+            migrations,
+            pool::sqlite::{Access, Config, SqlitePool, is_busy_error},
+            pub_sub::in_mem::InMemPubSub,
+        },
     };
     use indoc::indoc;
     use sqlx::types::{Uuid, time::OffsetDateTime};
-    use std::{error::Error as StdError, num::NonZeroUsize};
+    use std::{
+        error::Error as StdError,
+        num::NonZeroUsize,
+        sync::{Arc, atomic::AtomicU64},
+        time::Duration,
+    };
+    use tempfile::TempDir;
 
     // Seed a single block so that transactions can satisfy their FK.
     async fn seed_block(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
@@ -456,17 +413,57 @@ mod tests {
         Ok(())
     }
 
-    async fn new_storage() -> Result<(Storage, SqlitePool), Box<dyn StdError>> {
-        let pool = SqlitePool::new(Config::default()).await?;
-        migrations::sqlite::run(&pool).await?;
+    /// A storage over a file shared by a writer pool and a `query_only` read pool; two pools on
+    /// `sqlite::memory:` would be two databases. Returns the writer for seeding, and the
+    /// directory, which must outlive the test.
+    async fn new_storage() -> Result<(Storage, SqlitePool, TempDir), Box<dyn StdError>> {
+        let temp_dir = tempfile::tempdir()?;
+        let cnn_url = temp_dir.path().join("indexer.sqlite").display().to_string();
+        let config = Config::with_url(cnn_url);
+        let write = SqlitePool::new(config.clone()).await?;
+        migrations::sqlite::run(&write).await?;
+        let read = SqlitePool::new(Config {
+            access: Access::QueryOnly,
+            ..config
+        })
+        .await?;
         let cipher = ChaCha20Poly1305::new(Key::from_slice(&[0u8; 32]));
-        Ok((Storage::new(cipher, pool.clone()), pool))
+        Ok((Storage::new(cipher, write.clone(), read), write, temp_dir))
+    }
+
+    // Seed a wallet whose viewing key decrypts with the storage's cipher.
+    async fn seed_encrypted_wallet(
+        pool: &SqlitePool,
+        cipher: &ChaCha20Poly1305,
+        id: Uuid,
+        first_indexed: i64,
+        wanted_start: i64,
+    ) -> Result<(), Box<dyn StdError>> {
+        let viewing_key = ViewingKey::from([1u8; 32]);
+        let query = indoc! {"
+            INSERT INTO wallets (
+                id, viewing_key_hash, viewing_key,
+                wanted_start_index, first_indexed_transaction_id, last_indexed_transaction_id,
+                last_active, session_id
+            )
+            VALUES ($1, $2, $3, $4, $5, $5, $6, NULL)
+        "};
+        sqlx::query(query)
+            .bind(id)
+            .bind(viewing_key.hash().as_ref())
+            .bind(viewing_key.encrypt(id, cipher)?)
+            .bind(wanted_start)
+            .bind(first_indexed)
+            .bind(OffsetDateTime::now_utc())
+            .execute(&**pool)
+            .await?;
+        Ok(())
     }
 
     /// Half-open `[from, to)` range, DESC order, filters `variant = 'Regular'`, honours limit.
     #[tokio::test]
     async fn get_transactions_in_range_semantics() -> Result<(), Box<dyn StdError>> {
-        let (storage, pool) = new_storage().await?;
+        let (storage, pool, _temp_dir) = new_storage().await?;
         let block_id = seed_block(&pool).await?;
 
         // Transactions 1..=10: even ids are Regular, odd ids are System (interleaved).
@@ -476,12 +473,9 @@ mod tests {
         }
 
         let limit = NonZeroUsize::new(100).unwrap();
-        let mut tx = pool.begin().await?;
 
         // Range [3, 9) — Regular ids in that range: {4, 6, 8}, DESC.
-        let result = storage
-            .get_transactions_in_range(3, 9, limit, &mut tx)
-            .await?;
+        let result = storage.get_transactions_in_range(3, 9, limit).await?;
         let ids = result.iter().map(|t| t.id).collect::<Vec<_>>();
         assert_eq!(
             ids,
@@ -490,30 +484,22 @@ mod tests {
         );
 
         // `from` is inclusive.
-        let result = storage
-            .get_transactions_in_range(4, 9, limit, &mut tx)
-            .await?;
+        let result = storage.get_transactions_in_range(4, 9, limit).await?;
         assert_eq!(result.first().map(|t| t.id), Some(8));
         assert!(result.iter().any(|t| t.id == 4), "`from` must be inclusive");
 
         // `to` is exclusive.
-        let result = storage
-            .get_transactions_in_range(3, 8, limit, &mut tx)
-            .await?;
+        let result = storage.get_transactions_in_range(3, 8, limit).await?;
         assert!(!result.iter().any(|t| t.id == 8), "`to` must be exclusive");
 
         // Empty range collapses to empty result.
-        let result = storage
-            .get_transactions_in_range(5, 5, limit, &mut tx)
-            .await?;
+        let result = storage.get_transactions_in_range(5, 5, limit).await?;
         assert!(result.is_empty());
 
         // Limit is respected — request 2 from [0, 11): Regular = {2,4,6,8,10}, DESC top 2 = [10,
         // 8].
         let two = NonZeroUsize::new(2).unwrap();
-        let result = storage
-            .get_transactions_in_range(0, 11, two, &mut tx)
-            .await?;
+        let result = storage.get_transactions_in_range(0, 11, two).await?;
         assert_eq!(result.iter().map(|t| t.id).collect::<Vec<_>>(), vec![10, 8]);
 
         Ok(())
@@ -523,15 +509,13 @@ mod tests {
     /// inserted.
     #[tokio::test]
     async fn save_backward_empty_batch_advances_cursor_only() -> Result<(), Box<dyn StdError>> {
-        let (storage, pool) = new_storage().await?;
+        let (storage, pool, _temp_dir) = new_storage().await?;
         let wallet_id = Uuid::now_v7();
         seed_wallet(&pool, wallet_id, 1000, 0).await?;
 
-        let mut tx = pool.begin().await?;
         storage
-            .save_backward_relevant_transactions(wallet_id, &[], 0, &mut tx)
+            .save_backward_relevant_transactions(wallet_id, &[], 0)
             .await?;
-        tx.commit().await?;
 
         let (first_indexed,): (i64,) =
             sqlx::query_as("SELECT first_indexed_transaction_id FROM wallets WHERE id = $1")
@@ -556,7 +540,7 @@ mod tests {
     /// With a non-empty batch the cursor advances and relevant rows are inserted atomically.
     #[tokio::test]
     async fn save_backward_with_batch_inserts_relevant_rows() -> Result<(), Box<dyn StdError>> {
-        let (storage, pool) = new_storage().await?;
+        let (storage, pool, _temp_dir) = new_storage().await?;
         let block_id = seed_block(&pool).await?;
         for id in [50i64, 75, 90] {
             seed_transaction(&pool, id, block_id, "Regular").await?;
@@ -566,9 +550,8 @@ mod tests {
         seed_wallet(&pool, wallet_id, 1000, 0).await?;
 
         // Simulate a DESC batch covering [50, 100): minimum id = 50, new cursor = 50.
-        let mut tx = pool.begin().await?;
         let batch = storage
-            .get_transactions_in_range(50, 100, NonZeroUsize::new(10).unwrap(), &mut tx)
+            .get_transactions_in_range(50, 100, NonZeroUsize::new(10).unwrap())
             .await?;
         assert_eq!(
             batch.iter().map(|t| t.id).collect::<Vec<_>>(),
@@ -577,9 +560,8 @@ mod tests {
 
         let new_cursor = batch.last().map(|t| t.id).unwrap();
         storage
-            .save_backward_relevant_transactions(wallet_id, &batch, new_cursor, &mut tx)
+            .save_backward_relevant_transactions(wallet_id, &batch, new_cursor)
             .await?;
-        tx.commit().await?;
 
         let (first_indexed,): (i64,) =
             sqlx::query_as("SELECT first_indexed_transaction_id FROM wallets WHERE id = $1")
@@ -602,27 +584,137 @@ mod tests {
 
         Ok(())
     }
-}
 
-impl TryFrom<(Wallet, &ChaCha20Poly1305)> for domain::Wallet {
-    type Error = DecryptViewingKeyError;
-
-    fn try_from((wallet, cipher): (Wallet, &ChaCha20Poly1305)) -> Result<Self, Self::Error> {
-        let Wallet {
-            id,
-            viewing_key,
-            wanted_start_index,
-            first_indexed_transaction_id,
-            last_indexed_transaction_id,
-        } = wallet;
-
-        let viewing_key = ViewingKey::decrypt(&viewing_key, id, cipher)?;
-
-        Ok(domain::Wallet {
-            viewing_key,
-            wanted_start_index,
-            first_indexed_transaction_id,
-            last_indexed_transaction_id,
+    /// A save whose `begin` is starved past the pool's retries is an error like any other:
+    /// `index_wallet` returns the busy error and nothing is written.
+    #[tokio::test]
+    async fn index_wallet_fails_when_save_is_starved() -> Result<(), Box<dyn StdError>> {
+        let temp_dir = tempfile::tempdir()?;
+        let cnn_url = temp_dir.path().join("indexer.sqlite").display().to_string();
+        let config = Config {
+            busy_timeout: Duration::from_millis(50),
+            ..Config::with_url(cnn_url)
+        };
+        let pool = SqlitePool::new(config.clone()).await?;
+        migrations::sqlite::run(&pool).await?;
+        let read = SqlitePool::new(Config {
+            access: Access::QueryOnly,
+            ..config.clone()
         })
+        .await?;
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&[0u8; 32]));
+        let storage = Storage::new(cipher.clone(), pool.clone(), read);
+
+        // A wallet with a backward gap and no transactions in it: an unblocked round would
+        // collapse first_indexed_transaction_id to wanted_start_index.
+        let wallet_id = Uuid::now_v7();
+        let viewing_key = ViewingKey::from([1u8; 32]);
+        let query = indoc! {"
+            INSERT INTO wallets (
+                id, viewing_key_hash, viewing_key,
+                wanted_start_index, first_indexed_transaction_id, last_indexed_transaction_id,
+                last_active, session_id
+            )
+            VALUES ($1, $2, $3, 0, 1000, 1000, $4, NULL)
+        "};
+        sqlx::query(query)
+            .bind(wallet_id)
+            .bind(viewing_key.hash().as_ref())
+            .bind(viewing_key.encrypt(wallet_id, &cipher)?)
+            .bind(OffsetDateTime::now_utc())
+            .execute(&*pool)
+            .await?;
+
+        // Hold the writer lock from a second pool over the same file.
+        let other = SqlitePool::new(config).await?;
+        let blocker = other.begin().await?;
+
+        let mut publisher = InMemPubSub::default().publisher();
+        let error = index_wallet(
+            wallet_id,
+            NonZeroUsize::new(10).unwrap(),
+            Arc::new(AtomicU64::new(u64::MAX)),
+            &mut publisher,
+            &storage,
+        )
+        .await
+        .expect_err("starved save is an error");
+        assert!(
+            error
+                .chain()
+                .find_map(|e| e.downcast_ref::<sqlx::Error>())
+                .is_some_and(is_busy_error),
+            "unexpected error: {error:#}"
+        );
+
+        blocker.rollback().await?;
+
+        let (first_indexed, last_indexed): (i64, i64) = sqlx::query_as(
+            "SELECT first_indexed_transaction_id, last_indexed_transaction_id FROM wallets WHERE id = $1",
+        )
+        .bind(wallet_id)
+        .fetch_one(&*pool)
+        .await?;
+        assert_eq!((first_indexed, last_indexed), (1000, 1000));
+
+        let (relevant_count,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM relevant_transactions WHERE wallet_id = $1")
+                .bind(wallet_id)
+                .fetch_one(&*pool)
+                .await?;
+        assert_eq!(relevant_count, 0);
+
+        Ok(())
+    }
+
+    /// What the storage saves through the write pool, its reads through the read pool see.
+    #[tokio::test]
+    async fn reads_see_writes_across_pools() -> Result<(), Box<dyn StdError>> {
+        let (storage, pool, _temp_dir) = new_storage().await?;
+        let block_id = seed_block(&pool).await?;
+        for id in [50i64, 75, 90] {
+            seed_transaction(&pool, id, block_id, "Regular").await?;
+        }
+        let wallet_id = Uuid::now_v7();
+        seed_encrypted_wallet(&pool, &storage.cipher, wallet_id, 1000, 0).await?;
+
+        let batch = storage
+            .get_transactions_in_range(50, 100, NonZeroUsize::new(10).unwrap())
+            .await?;
+        assert_eq!(
+            batch.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![90, 75, 50]
+        );
+
+        storage
+            .save_backward_relevant_transactions(wallet_id, &batch, 50)
+            .await?;
+
+        let wallet = storage.get_wallet_by_id(wallet_id).await?;
+        assert_eq!(wallet.first_indexed_transaction_id, 50);
+
+        Ok(())
+    }
+
+    /// The storage's read pool cannot write.
+    #[tokio::test]
+    async fn read_pool_rejects_writes() -> Result<(), Box<dyn StdError>> {
+        let (storage, pool, _temp_dir) = new_storage().await?;
+        let wallet_id = Uuid::now_v7();
+        seed_wallet(&pool, wallet_id, 1000, 0).await?;
+
+        let error = sqlx::query("UPDATE wallets SET session_id = NULL WHERE id = $1")
+            .bind(wallet_id)
+            .execute(&*storage.read)
+            .await
+            .expect_err("write through the read pool");
+        let code = match &error {
+            sqlx::Error::Database(db) => db.code().and_then(|code| code.parse::<i32>().ok()),
+            _ => None,
+        };
+        // SQLITE_READONLY is 8; extended codes carry it in the low byte.
+        assert_eq!(code.map(|code| code & 0xff), Some(8), "{error}");
+
+        Ok(())
     }
 }

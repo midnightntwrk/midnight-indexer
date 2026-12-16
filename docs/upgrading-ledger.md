@@ -4,13 +4,14 @@ How to move the indexer to a new `midnight-ledger` release.
 
 ## Why this is fiddly
 
-The indexer supports **two ledger majors at once**, so it can index chains that
+The indexer supports **several ledger majors at once**, so it can index chains that
 straddle a protocol upgrade:
 
 | Ledger | Protocol versions | Source    |
 | ------ | ----------------- | --------- |
 | v8     | `0.22`, `1.0`     | crates.io |
-| v9     | `2.0`             | crates.io |
+| v9     | `2.0`, `2.1`      | crates.io |
+| v10    | `3.0`             | ledger release-candidate tags via `[patch.crates-io]` |
 
 The mapping is `ProtocolVersion::ledger_version` in
 `indexer-common/src/domain/protocol_version.rs`. Both stacks come in side by
@@ -26,10 +27,12 @@ side via suffixed aliases in `[workspace.dependencies]` - e.g.
 Every ledger crate in `[workspace.dependencies]` carries an `=` pin to the
 version the matching
 [`midnightntwrk/midnight-node`](https://github.com/midnightntwrk/midnight-node)
-release resolves in its `Cargo.lock`. The one git dependency is
-`v8-to-v9-state-translation` in `indexer-common/Cargo.toml`, pinned to the same
+release resolves in its `Cargo.lock`. The git dependencies are
+`v8-to-v9-state-translation` and `v9-to-v10-state-translation` in
+`indexer-common/Cargo.toml`, pinned to the same
 [`midnightntwrk/midnight-ledger`](https://github.com/midnightntwrk/midnight-ledger)
-tag as the node. The fork-boundary block compares the arena root the indexer
+tag or commit as the node, and the ledger 10 release candidates, which the root
+`Cargo.toml` patches in from the same per-crate tags the node uses. The fork-boundary block compares the arena root the indexer
 derives against the node's, so any drift from the node breaks that block.
 
 The comment block above the ledger aliases in the root `Cargo.toml` is the
@@ -52,11 +55,10 @@ source of truth - read it first.
    transitively (e.g. `midnight-ledger-static`, `midnight-zkir`) are pinned by
    the lockfile alone.
 
-3. **Build both features** (either can break alone):
+3. **Build**:
 
    ```bash
-   just feature=cloud check
-   just feature=standalone check
+   just check
    ```
 
 4. **Fix domain code if the API moved.** Ledger types are consumed in
@@ -79,8 +81,8 @@ source of truth - read it first.
    `indexer-common/src/domain/ledger/state_translation_v8_to_v9.rs` is a manual
    re-port of the node's `ledger/helpers/src/state_translation_v8_to_v9.rs` and
    must stay semantically identical to it — the ledger-8→9 fork-boundary block
-   re-derives `ledger_state.root()` and compares it to the node's on-chain
-   migration output, so any drift breaks that block permanently. If the node's
+   re-derives the translated state and compares its key to the node's on-chain
+   `StateKey`, so any drift breaks that block permanently. If the node's
    table or the v9 `INITIAL_PARAMETERS` it seeds change:
 
    - re-port the file and keep the provenance header's node commit current, and
@@ -92,7 +94,7 @@ source of truth - read it first.
    Drift is caught by `test_translate` (characterization guard) and the ported
    module's `table_is_closed` / `table_tags_match_types` tests.
 
-7. **Run** `just all-all`.
+7. **Run** `just all`.
 
 ## Adding a new ledger major
 
@@ -104,6 +106,12 @@ When a chain needs a third concurrent ledger:
    `protocol_version.rs`.
 3. Add per-major match arms wherever ledger types are dispatched in
    `indexer-common/src/domain/ledger/`.
+4. Mirror the node's `Ledger` wrapper for the new major in
+   `indexer-common/src/domain/ledger/state_key.rs`, and pin its genesis
+   state and block-0 `StateKey`, read from a real node, in
+   `state_key_matches_node_at_genesis`. The chain-indexer validates every
+   block against the node's `StateKey`, so a wrapper that drifts from the node
+   halts indexing; the node pins the same vector in its own golden test.
 
 ## See also
 

@@ -15,7 +15,17 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod application;
-#[cfg(feature = "cloud")]
-pub mod config;
 pub mod domain;
 pub mod infra;
+
+use indexer_common::{domain::ledger, infra::ledger_db::v1_1::LedgerDbRo};
+
+/// The ledger state as the API reads it: the API only reads the ledger arena, through the
+/// read-only storage.
+pub(crate) type LedgerState = ledger::LedgerState<LedgerDbRo>;
+
+/// A contract's state as the API reads it, through the read-only storage.
+pub(crate) type LedgerDbContractState = ledger::ContractState<LedgerDbRo>;
+
+/// A contract's zswap state as the API reads it, through the read-only storage.
+pub(crate) type ContractZswapState = ledger::ContractZswapState<LedgerDbRo>;

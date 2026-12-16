@@ -1,18 +1,16 @@
 [package]
 name          = "spo-indexer"
-description   = "SPO Indexer"
+description   = { workspace = true }
 version       = { workspace = true }
 edition       = { workspace = true }
 license       = { workspace = true }
 readme        = { workspace = true }
-homepage      = { workspace = true }
 repository    = { workspace = true }
 documentation = { workspace = true }
 publish       = { workspace = true }
 
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = [ "--cfg", "docsrs" ]
+[lints]
+workspace = true
 
 [dependencies]
 anyhow          = { workspace = true }
@@ -28,18 +26,13 @@ log             = { workspace = true, features = [ "kv_std" ] }
 serde           = { workspace = true, features = [ "derive" ] }
 serde_json      = { workspace = true }
 secrecy         = { workspace = true, features = [ "serde" ] }
-sqlx            = { workspace = true, features = [ "runtime-tokio", "time", "chrono", "macros" ] }
-subxt           = { workspace = true, features = [ "reconnecting-rpc-client" ] }
+sqlx            = { workspace = true, features = [ "runtime-tokio", "sqlite", "time", "chrono", "macros" ] }
+subxt           = { workspace = true, features = [ "jsonrpsee", "native", "reconnecting-rpc-client" ] }
 thiserror       = { workspace = true }
 tokio           = { workspace = true, features = [ "macros", "rt-multi-thread", "time", "signal" ] }
 trait-variant   = { workspace = true }
 reqwest         = { workspace = true, features = [ "json", "rustls" ] }
 
 [dev-dependencies]
+indexer-common         = { path = "../indexer-common", features = [ "testing" ] }
 tempfile               = { workspace = true }
-testcontainers         = { workspace = true }
-testcontainers-modules = { workspace = true, features = [ "postgres" ] }
-
-[features]
-cloud      = [ "indexer-common/cloud", "sqlx/postgres" ]
-standalone = [ "indexer-common/standalone", "sqlx/sqlite" ]

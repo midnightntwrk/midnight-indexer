@@ -16,21 +16,21 @@
 //! node 1.0 support fail here, either with `ProtocolVersionError::Unsupported(1_000_000)`
 //! or with subxt metadata validation errors.
 
-#![cfg(any(feature = "cloud", feature = "standalone"))]
-
 use anyhow::Context;
 use chain_indexer::{
-    domain::{
-        BlockRef,
-        node::{Node, Transaction},
+    domain::{BlockRef, node::Transaction},
+    infra::subxt_node::Config,
+    pipeline::{
+        self,
+        decode::{CpuPool, TEST_STACK_SIZE},
+        sourcing::Source,
     },
-    infra::subxt_node::{Config, SubxtNode},
 };
 use fs_extra::dir::{CopyOptions, copy};
 use futures::TryStreamExt;
-use std::{fs, path::Path, pin::pin, time::Duration};
+use std::{fs, num::NonZeroUsize, path::Path, pin::pin, sync::Arc, time::Duration};
 use testcontainers::{
-    GenericImage, ImageExt,
+    ContainerAsync, ContainerRequest, GenericImage, ImageExt,
     core::{Mount, WaitFor},
     runners::AsyncRunner,
 };
@@ -45,15 +45,89 @@ const NODE_IMAGE: &str = "ghcr.io/midnightntwrk/midnight-node";
 const NODE_VERSION: &str = "1.0.0";
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_finalized_blocks_node_1_0() -> anyhow::Result<()> {
+async fn test_source_node_1_0() -> anyhow::Result<()> {
     let _ledger_db = init_ledger_db().await?;
+    let node = start_node().await?;
 
+    let source = Source::connect(&node.url, (&config(&node.url)).into())
+        .await
+        .context("connect block source")?;
+    let pool =
+        Arc::new(CpuPool::new(NonZeroUsize::MIN, TEST_STACK_SIZE).context("create decode pool")?);
+
+    let (blocks, _) = pipeline::finalized_blocks(&source, pool, None, Some(2));
+    let mut blocks = pin!(blocks);
+    for _ in 0..3 {
+        let block = blocks
+            .try_next()
+            .await
+            .context("get next block")?
+            .context("block stream must not end")?;
+        assert_eq!(u32::from(block.protocol_version), 1_000_000);
+    }
+
+    // Only the new JSON-RPC spec's methods are called.
+    let legacy = source
+        .counters()
+        .counts()
+        .into_keys()
+        .filter(|key| {
+            ["chain_", "state_", "system_"]
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
+        })
+        .collect::<Vec<_>>();
+    assert!(legacy.is_empty(), "legacy methods called: {legacy:?}");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_source_requires_archive() -> anyhow::Result<()> {
+    // The dev preset's arguments, pruning state and blocks instead of archiving them. The node
+    // refuses to open the archived snapshot with another pruning mode, so it starts on an empty
+    // base path.
+    let args = [
+        "--base-path",
+        "/tmp/node",
+        "--dev",
+        "--node-key",
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        "--rpc-external",
+        "--rpc-cors=all",
+        "--state-pruning",
+        "256",
+        "--blocks-pruning",
+        "256",
+    ];
+    let node = start_bare_node(&args.join(" ")).await?;
+
+    let Err(error) = Source::connect(&node.url, (&config(&node.url)).into()).await else {
+        panic!("connecting to a node without archive pruning must fail");
+    };
+    let error = format!("{:#}", anyhow::Error::from(error));
+    assert!(error.contains("archive_v1_"), "{error}");
+    assert!(error.contains("--state-pruning archive"), "{error}");
+
+    Ok(())
+}
+
+/// A running node container of [NODE_VERSION], and the copy of its `.node` snapshot it runs on, if
+/// any.
+struct Node {
+    url: String,
+    _container: ContainerAsync<GenericImage>,
+    _snapshot: Option<tempfile::TempDir>,
+}
+
+/// Start a [NODE_VERSION] node on a copy of its snapshot with the dev preset.
+async fn start_node() -> anyhow::Result<Node> {
     let node_dir = Path::new(&format!("{}/../.node", env!("CARGO_MANIFEST_DIR")))
         .join(NODE_VERSION)
         .canonicalize()
         .context("create path to node directory")?;
-    let temp_dir = tempfile::tempdir().context("create tempdir")?;
-    copy(&node_dir, &temp_dir, &CopyOptions::default())
+    let snapshot = tempfile::tempdir().context("create tempdir")?;
+    copy(&node_dir, &snapshot, &CopyOptions::default())
         .context("copy .node directory into tempdir")?;
 
     // The node container runs as non-root user (appuser), so the bind-mounted directory
@@ -62,7 +136,7 @@ async fn test_finalized_blocks_node_1_0() -> anyhow::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
 
-        let chain_dir = temp_dir.path().join(NODE_VERSION).join("chain");
+        let chain_dir = snapshot.path().join(NODE_VERSION).join("chain");
         if chain_dir.exists() {
             for entry in WalkDir::new(&chain_dir) {
                 let entry = entry.context("walk chain directory")?;
@@ -74,40 +148,53 @@ async fn test_finalized_blocks_node_1_0() -> anyhow::Result<()> {
         }
     }
 
-    let node_path = temp_dir.path().join(NODE_VERSION).display().to_string();
-    let node_container = GenericImage::new(NODE_IMAGE, NODE_VERSION)
+    let node_path = snapshot.path().join(NODE_VERSION).display().to_string();
+    let image = node_image().with_mount(Mount::bind_mount(node_path, "/node"));
+    run_node(image, Some(snapshot)).await
+}
+
+/// Start a [NODE_VERSION] node with the dev preset's arguments replaced by `args`, on no snapshot.
+async fn start_bare_node(args: &str) -> anyhow::Result<Node> {
+    run_node(node_image().with_env_var("ARGS", args), None).await
+}
+
+/// The [NODE_VERSION] node image with the dev preset.
+fn node_image() -> ContainerRequest<GenericImage> {
+    GenericImage::new(NODE_IMAGE, NODE_VERSION)
         .with_wait_for(WaitFor::message_on_stderr("9944"))
-        .with_mount(Mount::bind_mount(node_path, "/node"))
         .with_env_var("SHOW_CONFIG", "false")
         .with_env_var("CFG_PRESET", "dev")
-        .start()
-        .await
-        .context("start node container")?;
-    let node_port = node_container
+}
+
+/// Run a node container from `image`, on `snapshot` if given.
+async fn run_node(
+    image: ContainerRequest<GenericImage>,
+    snapshot: Option<tempfile::TempDir>,
+) -> anyhow::Result<Node> {
+    let container = image.start().await.context("start node container")?;
+    let port = container
         .get_host_port_ipv4(9944)
         .await
         .context("get node port")?;
 
-    let config = Config {
-        url: format!("ws://localhost:{node_port}"),
+    Ok(Node {
+        url: format!("ws://localhost:{port}"),
+        _container: container,
+        _snapshot: snapshot,
+    })
+}
+
+fn config(url: &str) -> Config {
+    Config {
+        url: url.to_owned(),
         reconnect_max_delay: Duration::from_secs(1),
         reconnect_max_attempts: 1,
         subscription_recovery_timeout: Duration::from_secs(30),
-    };
-    let mut node = SubxtNode::new(config).await.context("create SubxtNode")?;
-
-    let blocks = node.finalized_blocks(None);
-    let mut blocks = pin!(blocks);
-    for _ in 0..3 {
-        let block = blocks
-            .try_next()
-            .await
-            .context("get next finalized block")?
-            .context("stream of finalized blocks must not end")?;
-        assert_eq!(u32::from(block.protocol_version), 1_000_000);
+        source_chunk_size: NonZeroUsize::new(64).unwrap(),
+        source_chunks_ahead: NonZeroUsize::new(8).unwrap(),
+        rpc_batch_size: NonZeroUsize::new(64).unwrap(),
+        rpc_batches_in_flight: NonZeroUsize::new(16).unwrap(),
     }
-
-    Ok(())
 }
 
 /// Ingest the exact mainnet blocks at the runtime upgrade boundary via the public mainnet
@@ -118,7 +205,7 @@ async fn test_finalized_blocks_node_1_0() -> anyhow::Result<()> {
 /// 1.0 runtime ("unsupported protocol version 1000000" on v4.0.x).
 ///
 /// Requires network access, hence ignored by default; run explicitly:
-/// `cargo nextest run -p chain-indexer --features cloud --run-ignored all -E
+/// `cargo nextest run -p chain-indexer --run-ignored all -E
 /// 'test(test_mainnet_runtime_upgrade_boundary)'`
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires network access to the public mainnet RPC"]
@@ -133,8 +220,16 @@ async fn test_mainnet_runtime_upgrade_boundary() -> anyhow::Result<()> {
         reconnect_max_delay: Duration::from_secs(1),
         reconnect_max_attempts: 3,
         subscription_recovery_timeout: Duration::from_secs(30),
+        source_chunk_size: NonZeroUsize::new(64).unwrap(),
+        source_chunks_ahead: NonZeroUsize::new(8).unwrap(),
+        rpc_batch_size: NonZeroUsize::new(64).unwrap(),
+        rpc_batches_in_flight: NonZeroUsize::new(16).unwrap(),
     };
-    let mut node = SubxtNode::new(config).await.context("create SubxtNode")?;
+    let source = Source::connect(&config.url, (&config).into())
+        .await
+        .context("connect block source")?;
+    let pool =
+        Arc::new(CpuPool::new(NonZeroUsize::MIN, TEST_STACK_SIZE).context("create decode pool")?);
 
     let after = BlockRef {
         hash: const_hex::decode_to_array::<_, 32>(
@@ -144,14 +239,14 @@ async fn test_mainnet_runtime_upgrade_boundary() -> anyhow::Result<()> {
         .into(),
         height: 1_774_490,
     };
-    let blocks = node.finalized_blocks(Some(after));
+    let (blocks, _) = pipeline::finalized_blocks(&source, pool, Some(after), Some(1_774_492));
     let mut blocks = pin!(blocks);
 
     let block = blocks
         .try_next()
         .await
         .context("get mainnet block 1_774_491")?
-        .context("stream of finalized blocks must not end")?;
+        .context("block stream must not end")?;
     assert_eq!(block.height, 1_774_491);
     assert_eq!(u32::from(block.protocol_version), 22_000);
     let contract_action = block
@@ -167,9 +262,9 @@ async fn test_mainnet_runtime_upgrade_boundary() -> anyhow::Result<()> {
                 == const_hex::decode(CONTRACT_ADDRESS).expect("valid address")
         })
         .context("mainnet block 1_774_491 must contain the known contract call")?;
-    // The node adapter no longer fetches contract state: it is captured from the indexer's own
-    // ledger state once per block, after all transactions are applied, so an action coming straight
-    // off the block stream carries no key yet. Asserting that guards against reintroducing a
+    // Contract state is not fetched from the node: it is captured from the indexer's own ledger
+    // state once per block, after all transactions are applied, so an action coming straight off
+    // the block stream carries no key yet. Asserting that guards against reintroducing a
     // per-action runtime API call here.
     assert!(contract_action.state_key.is_none());
     assert!(contract_action.zswap_state_key.is_none());
@@ -178,65 +273,13 @@ async fn test_mainnet_runtime_upgrade_boundary() -> anyhow::Result<()> {
         .try_next()
         .await
         .context("get mainnet block 1_774_492")?
-        .context("stream of finalized blocks must not end")?;
+        .context("block stream must not end")?;
     assert_eq!(block.height, 1_774_492);
     assert_eq!(u32::from(block.protocol_version), 1_000_000);
 
     Ok(())
 }
 
-#[cfg(feature = "cloud")]
-async fn init_ledger_db()
--> anyhow::Result<testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>> {
-    use indexer_common::infra::{
-        ledger_db, migrations,
-        pool::postgres::{Config, PostgresPool},
-    };
-    use sqlx::postgres::PgSslMode;
-    use testcontainers_modules::postgres::Postgres;
-
-    let postgres_container = Postgres::default()
-        .with_db_name("indexer")
-        .with_user("indexer")
-        .with_password("postgres")
-        .with_tag("17.1-alpine")
-        .start()
-        .await
-        .context("start Postgres container")?;
-    let postgres_port = postgres_container
-        .get_host_port_ipv4(5432)
-        .await
-        .context("get Postgres port")?;
-
-    let config = Config {
-        host: "localhost".to_string(),
-        port: postgres_port,
-        dbname: "indexer".to_string(),
-        user: "indexer".to_string(),
-        password: "postgres".to_string().into(),
-        sslmode: PgSslMode::Prefer,
-        max_connections: 10,
-        idle_timeout: Duration::from_secs(60),
-        max_lifetime: Duration::from_secs(5 * 60),
-    };
-    let pool = PostgresPool::new(config)
-        .await
-        .context("create PostgresPool")?;
-    migrations::postgres::run(&pool)
-        .await
-        .context("run Postgres migrations")?;
-
-    ledger_db::init(
-        ledger_db::Config {
-            cache_max_nodes: 1_024,
-        },
-        pool,
-    );
-
-    Ok(postgres_container)
-}
-
-#[cfg(feature = "standalone")]
 async fn init_ledger_db() -> anyhow::Result<tempfile::TempDir> {
     use indexer_common::infra::ledger_db;
 
@@ -250,6 +293,7 @@ async fn init_ledger_db() -> anyhow::Result<tempfile::TempDir> {
     ledger_db::init(ledger_db::Config {
         cache_max_nodes: 1_024,
         cnn_url,
+        ..Default::default()
     })
     .await
     .context("init ledger db")?;

@@ -12,54 +12,17 @@
 // limitations under the License.
 
 use crate::domain::{
-    self, BlockRef, ContractAction, DustRegistrationEvent, SystemParametersChange,
+    self, BlockRef, ContractAction, DParameter, DustRegistrationEvent, TermsAndConditions,
     extrinsic::{Applied, EventIndex, Phase},
 };
-use futures::Stream;
 use indexer_common::domain::{
-    BlockAuthor, BlockHash, ByteVec, NodeVersion, ProtocolVersion, SerializedTransaction,
-    SerializedTransactionIdentifier, TransactionHash,
-    bridge::BridgeEvent,
-    ledger::{self, ZswapMerkleTreeRoot},
+    BlockAuthor, BlockHash, ByteVec, ProtocolVersion, SerializedTransaction,
+    SerializedTransactionIdentifier, TransactionHash, bridge::BridgeEvent,
 };
-use std::{error::Error as StdError, fmt::Debug};
+use std::fmt::Debug;
 
-/// Node abstraction.
-#[trait_variant::make(Send)]
-pub trait Node
-where
-    Self: Clone + Send + Sync + 'static,
-{
-    /// Error type for items of the stream of finalized [Block]s.
-    type Error: StdError + Send + Sync + 'static;
-
-    /// A stream of the latest/highest finalized blocks.
-    async fn highest_blocks(
-        &self,
-    ) -> Result<impl Stream<Item = Result<BlockRef, Self::Error>> + Send, Self::Error>;
-
-    /// A stream of finalized [Block]s in natural parent-child order without duplicates but possibly
-    /// with gaps, starting after the given block.
-    fn finalized_blocks(
-        &mut self,
-        after: Option<BlockRef>,
-    ) -> impl Stream<Item = Result<Block, Self::Error>>;
-
-    /// Fetch system parameters (D-Parameter and Terms & Conditions) at a given block.
-    async fn fetch_system_parameters(
-        &self,
-        block_hash: BlockHash,
-        block_height: u64,
-        timestamp: u64,
-        node_version: NodeVersion,
-    ) -> Result<SystemParametersChange, Self::Error>;
-
-    /// Fetch serialized genesis ledger state from the chain spec's system properties.
-    /// Returns the raw bytes of the genesis `LedgerState`, errs if unavailable.
-    async fn fetch_genesis_ledger_state(&self) -> Result<ByteVec, Self::Error>;
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Block {
     pub hash: BlockHash,
     pub height: u64,
@@ -67,8 +30,8 @@ pub struct Block {
     pub parent_hash: BlockHash,
     pub author: Option<BlockAuthor>,
     pub timestamp: u64,
-    pub zswap_merkle_tree_root: ZswapMerkleTreeRoot,
-    pub ledger_state_root: Option<ByteVec>,
+    /// The node's end-of-block `pallet_midnight::StateKey`: the tagged arena key of its ledger.
+    pub state_key: ByteVec,
     /// Transactions in execution order, each with its phase and how it was applied or why it
     /// failed.
     pub transactions: Vec<(Phase, Transaction, Result<Applied, String>)>,
@@ -76,19 +39,22 @@ pub struct Block {
     pub dust_registration_events: Vec<(Phase, EventIndex, DustRegistrationEvent)>,
     /// c2m-bridge events in execution order, each with its phase and event index.
     pub bridge_events: Vec<(Phase, EventIndex, BridgeEvent)>,
+    /// D-parameter in this block's state.
+    pub d_parameter: Option<DParameter>,
+    /// Terms and conditions in this block's state, if set and read: at genesis, at a run's first
+    /// block and where they changed; `None` otherwise.
+    pub terms_and_conditions: Option<TermsAndConditions>,
+    /// Serialized genesis ledger state; present at height 0.
+    pub genesis_ledger_state: Option<ByteVec>,
 }
 
-impl TryFrom<Block>
+impl From<Block>
     for (
         domain::Block,
         Vec<(Phase, Transaction, Result<Applied, String>)>,
     )
 {
-    type Error = ledger::Error;
-
-    fn try_from(block: Block) -> Result<Self, Self::Error> {
-        let zswap_merkle_tree_root = block.zswap_merkle_tree_root.serialize()?;
-
+    fn from(block: Block) -> Self {
         let transactions = block.transactions;
         // Phase and event index are not persisted; the order is kept.
         let dust_registration_events = block
@@ -109,8 +75,7 @@ impl TryFrom<Block>
             parent_hash: block.parent_hash,
             author: block.author,
             timestamp: block.timestamp,
-            zswap_merkle_tree_root,
-            ledger_state_root: block.ledger_state_root,
+            zswap_merkle_tree_root: Default::default(),
             dust_registration_events,
             bridge_events,
             ledger_parameters: Default::default(),
@@ -121,7 +86,7 @@ impl TryFrom<Block>
             dust_generation_merkle_tree_root: Default::default(),
         };
 
-        Ok((block, transactions))
+        (block, transactions)
     }
 }
 

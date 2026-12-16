@@ -1,6 +1,6 @@
 # Memory: allocator metrics and heap profiling
 
-On Linux every indexer executable uses jemalloc as its global allocator (declared in each binary's
+On Linux the indexer uses jemalloc as its global allocator (declared in `midnight-indexer`'s
 `main.rs` from the `Jemalloc` that `indexer-common` re-exports, as the node does in its binary).
 This guide covers the two ways to look into its memory use: the allocator metrics that every build
 exports, and heap profiles from a build with the `jemalloc-profiling` feature. Other platforms keep
@@ -37,18 +37,17 @@ How to read them when memory grows:
 
 The indexer's jemalloc also replaces the C `malloc`, so memory allocated by C code linked into
 the process is counted in these statistics and sampled by heap profiles. That includes SQLite's
-page cache in standalone mode: when it grows, `allocated` grows.
+page cache: when it grows, `allocated` grows.
 
 ## Heap profiles
 
 ### Build
 
-The feature lives on `indexer-common`, so enable it through that crate whichever executable you
-build:
+The feature lives on `indexer-common`, so enable it through that crate:
 
 ```bash
 CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
-  cargo build --release -p chain-indexer --features cloud,indexer-common/jemalloc-profiling
+  cargo build --release -p midnight-indexer --features indexer-common/jemalloc-profiling
 ```
 
 The feature builds jemalloc with `--enable-prof`. Without debug line tables the profile shows
@@ -65,8 +64,8 @@ Enable profiling through `MALLOC_CONF`. The indexer's jemalloc is unprefixed, so
 
 ```bash
 mkdir -p /data/heap
-MALLOC_CONF=prof:true,prof_final:true,lg_prof_interval:30,prof_prefix:/data/heap/chain-indexer \
-  ./target/release/chain-indexer
+MALLOC_CONF=prof:true,prof_final:true,lg_prof_interval:30,prof_prefix:/data/heap/midnight-indexer \
+  ./target/release/midnight-indexer
 ```
 
 - `prof:true` turns sampling on. Allocations are sampled about once every 512 KiB
@@ -95,8 +94,8 @@ The most useful view for growth is the difference between an early and a late du
 call stacks whose live memory grew in between:
 
 ```bash
-jeprof --text --cum --base=/data/heap/chain-indexer.123.10.i10.heap \
-  ./target/release/chain-indexer /data/heap/chain-indexer.123.80.i80.heap | head -40
+jeprof --text --cum --base=/data/heap/midnight-indexer.123.10.i10.heap \
+  ./target/release/midnight-indexer /data/heap/midnight-indexer.123.80.i80.heap | head -40
 ```
 
 Use `--cum`. In the default flat view almost all memory is attributed to jemalloc's own
@@ -105,7 +104,7 @@ Use `--cum`. In the default flat view almost all memory is attributed to jemallo
 To render the same comparison as a call graph:
 
 ```bash
-jeprof --svg --base=early.heap ./target/release/chain-indexer late.heap > growth.svg
+jeprof --svg --base=early.heap ./target/release/midnight-indexer late.heap > growth.svg
 ```
 
 Pass the binary that wrote the dumps. A binary from another build resolves the addresses wrongly.

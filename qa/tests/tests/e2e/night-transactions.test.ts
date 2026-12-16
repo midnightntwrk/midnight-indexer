@@ -13,6 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { randomBytes } from 'crypto';
 import type { TestContext } from 'vitest';
 import { env } from 'environment/model';
 import log from '@utils/logging/logger';
@@ -111,20 +112,30 @@ function validateCrossWalletTransaction(
     // Cross-link consistency
     expect(srcUtxo.createdAtTransaction.hash).toBe(destTx.transaction.hash);
 
-    // The source funds the transfer by spending an input, so its stream must carry a spent UTXO.
-    // Assert that rather than guarding on it, or the checks below silently disappear.
+    // The source funds the transfer by spending at least one input, so its stream must carry a
+    // spent UTXO. Assert that rather than guarding on it, or the checks below silently disappear.
     expect(
       srcTx.spentUtxos,
       `No spent UTXO in the source stream for ${srcAddr} on hash ${destTx.transaction.hash}`,
     ).not.toHaveLength(0);
 
-    const spent = srcTx.spentUtxos[0];
-    expect(spent.spentAtTransaction.hash).toBe(destTx.transaction.hash);
-    const spentTx = spent.spentAtTransaction as { hash: string; identifiers?: string[] };
-    expect(spentTx.identifiers?.[0]).toBe(destTx.transaction.identifiers?.[0]);
+    // The source may spend more than one input: the wallet SDK behind the moth backend selects
+    // the smallest coin first and keeps adding coins until the amount is covered, so a small
+    // UTXO left by an earlier transfer is spent alongside a large one. Every spent UTXO must
+    // point back at this transaction.
+    srcTx.spentUtxos.forEach((spent) => {
+      expect(spent.spentAtTransaction.hash).toBe(destTx.transaction.hash);
+      const spentTx = spent.spentAtTransaction as { hash: string; identifiers?: string[] };
+      expect(spentTx.identifiers?.[0]).toBe(destTx.transaction.identifiers?.[0]);
+    });
 
-    // Value conservation: the destination receives the spent input minus the change kept by source.
-    expect(BigInt(destUtxo.value)).toBe(BigInt(spent.value) - BigInt(srcUtxo.value));
+    // Value conservation over totals, not over the first input: the destination receives
+    // everything the source spent minus everything the source got back as change.
+    const totalValue = (utxos: UnshieldedUtxo[]) =>
+      utxos.reduce((sum, utxo) => sum + BigInt(utxo.value), 0n);
+    expect(BigInt(destUtxo.value)).toBe(
+      totalValue(srcTx.spentUtxos) - totalValue(srcTx.createdUtxos),
+    );
 
     log.debug(`Validation complete for hash=${destTx.transaction.hash}`);
   });
@@ -395,14 +406,16 @@ describe.skipIf(skipNight)('unshielded NIGHT transactions', NIGHT_SUITE_OPTS, ()
     /**
      * Validates event subscription behavior for an empty wallet.
      *
-     * @given an empty wallet subscribed to unshielded transaction events
+     * @given a wallet derived from a fresh random seed, subscribed to unshielded transaction events
      * @when no transactions are performed
      * @then only ProgressUpdate events should be emitted by the indexer
      */
     test('should emit only ProgressUpdate for empty wallet', async (ctx: TestContext) => {
       ctx.task!.meta.custom = { labels: ['Wallet', 'Subscription', 'EmptyWallet'] };
 
-      const emptySeed = '000000000000000000000000000000000000000000000000000000000000000E';
+      // A fresh random seed per run: a fixed "known empty" seed stops being empty as soon as
+      // anyone funds it (as happened on devnet), and a funded address never becomes empty again.
+      const emptySeed = randomBytes(32).toString('hex');
       const emptyAddress = (await deriveAddresses(emptySeed, scenario.toolkit)).unshielded;
       log.debug(`Empty wallet address: ${emptyAddress}`);
 

@@ -32,7 +32,7 @@ use crate::domain::storage::{
     dust_generations::DustGenerationsStorage, ledger_events::LedgerEventStorage,
     ledger_state::LedgerStateStorage, shielded_nullifiers::ShieldedNullifiersStorage,
     spo::SpoStorage, system_parameters::SystemParametersStorage, transaction::TransactionStorage,
-    unshielded::UnshieldedUtxoStorage, wallet::WalletStorage,
+    unshielded::UnshieldedUtxoStorage,
 };
 
 /// Storage abstraction.
@@ -51,7 +51,6 @@ where
         + SystemParametersStorage
         + TransactionStorage
         + UnshieldedUtxoStorage
-        + WalletStorage
         + ShieldedNullifiersStorage
         + Clone
         + Send
@@ -60,8 +59,8 @@ where
 {
 }
 
-/// Just needed as a type argument for `infra::api::export_schema` which should not depend on any
-/// features like "cloud" and hence types like `infra::postgres::PostgresStorage` cannot be used.
+/// Just needed as a type argument for `infra::api::export_schema`, which should not depend on a
+/// concrete storage like `infra::storage::Storage`.
 /// Once traits with async functions are object safe, this can go away and be replaced with
 /// `Box<dyn Storage>` at the type level.
 #[derive(Clone, Default)]

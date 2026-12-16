@@ -20,6 +20,7 @@ pub mod dataloader;
 pub mod directives;
 pub mod dust;
 pub mod dust_generations;
+pub(super) mod extensions;
 pub mod ledger_events;
 pub mod merkle_tree_collapsed_update;
 pub mod mutation;
@@ -36,7 +37,7 @@ pub mod ws_deflate;
 use crate::{
     domain::{
         LedgerStateCache,
-        storage::{NoopStorage, Storage},
+        storage::{NoopStorage, Storage, wallet::WalletStorage},
     },
     infra::api::{
         ApiResult, ContextExt, Metrics, OptionExt, ResultExt, SubscriptionConfig,
@@ -73,14 +74,19 @@ use const_hex::FromHexError;
 use derive_more::{AsRef, Debug, Display};
 use indexer_common::domain::{
     ByteVec, CardanoRewardAddress as DomainCardanoRewardAddress, NetworkId, NoopSubscriber,
-    Subscriber,
+    Subscriber, UnshieldedAddress, ledger::Leases,
 };
+use indexer_common::telemetry::component;
 use serde::{Deserialize, Serialize};
 use std::{
     any::type_name,
     sync::{Arc, atomic::AtomicBool},
 };
 use thiserror::Error;
+
+/// The client error when the ledger state read for a request is no longer persisted as its walk
+/// starts: the writer moved past its retention window in between.
+pub(crate) const LEDGER_STATE_UNAVAILABLE: &str = "ledger state is no longer available, retry";
 
 /// Wrapper around hex-encoded bytes.
 #[derive(Debug, Display, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, AsRef)]
@@ -369,18 +375,28 @@ impl From<&NetworkId> for CardanoNetworkId {
 pub fn export_schema() -> String {
     // Once traits with async functions are object safe, `NoopStorage` can be replaced with
     // `<Box<dyn Storage>`.
-    schema_builder::<NoopStorage, NoopSubscriber>()
+    schema_builder::<NoopStorage, NoopStorage, NoopSubscriber>()
         .finish()
         .sdl()
 }
 
+/// Size limits for GraphQL WebSocket connections.
+#[derive(Clone, Copy)]
+struct WebSocketLimits {
+    /// Upper bound for a message, a frame and an inflated deflate message, in bytes.
+    max_message_size: usize,
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn make_app<S, B>(
+pub fn make_app<S, W: WalletStorage, B>(
     network_id: NetworkId,
     ledger_state_cache: LedgerStateCache,
     storage: S,
+    wallet_storage: W,
     subscriber: B,
     ledger_query_limiter: LedgerQueryLimiter,
+    leases: Leases,
+    request_body_limit: usize,
     max_complexity: usize,
     max_depth: usize,
     subscription_config: SubscriptionConfig,
@@ -394,10 +410,11 @@ where
 {
     let metrics = Metrics::default();
 
-    let schema = schema_builder::<S, B>()
+    let schema = schema_builder::<S, W, B>()
         .data(network_id)
         .data(ledger_state_cache)
         .data(ledger_query_limiter)
+        .data(leases)
         .data(DataLoader::new(
             BlockByHashLoader::new(storage.clone()),
             tokio::spawn,
@@ -423,6 +440,7 @@ where
             tokio::spawn,
         ))
         .data(storage)
+        .data(wallet_storage)
         .data(subscriber)
         .data(metrics)
         .data(subscription_config)
@@ -435,9 +453,12 @@ where
         .finish();
 
     Router::new()
-        .route("/graphql", post(graphql_no_batch::<S, B>))
-        .route("/graphql/ws", get(graphql_ws::<S, B>))
+        .route("/graphql", post(graphql_no_batch::<S, W, B>))
+        .route("/graphql/ws", get(graphql_ws::<S, W, B>))
         .layer(Extension(schema))
+        .layer(Extension(WebSocketLimits {
+            max_message_size: request_body_limit,
+        }))
 }
 
 /// Custom WebSocket handler that wires `on_connection_init` to attach a [`PerConnectionCounter`]
@@ -449,9 +470,13 @@ where
 /// zlib-compressed payloads as binary frames (see [`ws_deflate`] for the wire format), all other
 /// clients never receive compressed frames. The message format always follows the subprotocol
 /// selected here, not the order of the client's offer.
+///
+/// Messages and frames larger than [`WebSocketLimits::max_message_size`] end the connection, and
+/// so do deflate messages that inflate beyond it.
 #[allow(clippy::type_complexity)]
-async fn graphql_ws<S, B>(
-    Extension(schema): Extension<Schema<Query<S>, Mutation<S>, Subscription<S, B>>>,
+async fn graphql_ws<S, W: WalletStorage, B>(
+    Extension(schema): Extension<Schema<Query<S>, Mutation<W>, Subscription<S, W, B>>>,
+    Extension(limits): Extension<WebSocketLimits>,
     ws_deflate::DeflateGraphQLProtocol(protocol): ws_deflate::DeflateGraphQLProtocol,
     upgrade: WebSocketUpgrade,
 ) -> Response
@@ -459,29 +484,37 @@ where
     S: Storage,
     B: Subscriber,
 {
+    // The upgraded connection is served in a task of its own, which would lose the tag.
+    let component = component::current();
+
     upgrade
+        .max_message_size(limits.max_message_size)
+        .max_frame_size(limits.max_message_size)
         .protocols(
             std::iter::once(ws_deflate::GRAPHQL_TRANSPORT_WS_DEFLATE)
                 .chain(ALL_WEBSOCKET_PROTOCOLS.iter().copied()),
         )
-        .on_upgrade(move |stream| async move {
-            let deflate = stream.protocol().is_some_and(|p| {
-                p.as_bytes() == ws_deflate::GRAPHQL_TRANSPORT_WS_DEFLATE.as_bytes()
-            });
+        .on_upgrade(move |stream| {
+            component::with(component, async move {
+                let deflate = stream.protocol().is_some_and(|p| {
+                    p.as_bytes() == ws_deflate::GRAPHQL_TRANSPORT_WS_DEFLATE.as_bytes()
+                });
 
-            if deflate {
-                serve_graphql_ws(ws_deflate::DeflateWebSocket::new(stream), schema, protocol).await
-            } else {
-                serve_graphql_ws(stream, schema, protocol).await
-            }
+                if deflate {
+                    let stream = ws_deflate::DeflateWebSocket::new(stream, limits.max_message_size);
+                    serve_graphql_ws(stream, schema, protocol).await
+                } else {
+                    serve_graphql_ws(stream, schema, protocol).await
+                }
+            })
         })
 }
 
 /// Runs the GraphQL-over-WebSocket protocol on the given (possibly compression-wrapped) socket,
 /// attaching a fresh [`PerConnectionCounter`] on connection init.
-async fn serve_graphql_ws<St, S, B>(
+async fn serve_graphql_ws<St, S, W: WalletStorage, B>(
     stream: St,
-    schema: Schema<Query<S>, Mutation<S>, Subscription<S, B>>,
+    schema: Schema<Query<S>, Mutation<W>, Subscription<S, W, B>>,
     protocol: GraphQLProtocol,
 ) where
     St: futures::Stream<Item = Result<axum::extract::ws::Message, axum::Error>>
@@ -501,8 +534,8 @@ async fn serve_graphql_ws<St, S, B>(
 
 // This prevents batch requests, because `GraphQLRequest` only accepts single requests.
 #[allow(clippy::type_complexity)]
-async fn graphql_no_batch<S, B>(
-    Extension(schema): Extension<Schema<Query<S>, Mutation<S>, Subscription<S, B>>>,
+async fn graphql_no_batch<S, W: WalletStorage, B>(
+    Extension(schema): Extension<Schema<Query<S>, Mutation<W>, Subscription<S, W, B>>>,
     request: GraphQLRequest,
 ) -> GraphQLResponse
 where
@@ -512,16 +545,19 @@ where
     schema.execute(request.into_inner()).await.into()
 }
 
-fn schema_builder<S, B>() -> SchemaBuilder<Query<S>, Mutation<S>, Subscription<S, B>>
+fn schema_builder<S, W: WalletStorage, B>()
+-> SchemaBuilder<Query<S>, Mutation<W>, Subscription<S, W, B>>
 where
     S: Storage,
     B: Subscriber,
 {
     Schema::build(
         Query::<S>::default(),
-        Mutation::<S>::default(),
-        Subscription::<S, B>::default(),
+        Mutation::<W>::default(),
+        Subscription::<S, W, B>::default(),
     )
+    // Registered first, so its checks run before any other extension parses the document.
+    .extension(extensions::DocumentLimits)
     .extension(async_graphql::extensions::Tracing)
 }
 
@@ -571,6 +607,32 @@ async fn resolve_height<S: Storage>(
             Ok(height)
         }
     }
+}
+
+/// The bridge balance the given address can still claim, per the latest ledger state; 0 before
+/// there is one. Holds no ledger query permit, which is the caller's.
+async fn claimable_bridge_balance<S: Storage>(
+    storage: &S,
+    ledger_state_cache: &LedgerStateCache,
+    address: UnshieldedAddress,
+) -> ApiResult<u128> {
+    let Some((height, protocol_version, key)) = storage
+        .get_highest_ledger_state()
+        .await
+        .map_err_into_server_error(|| "get highest ledger state")?
+    else {
+        return Ok(0);
+    };
+
+    let (ledger_state, _protocol_version, _lease) = ledger_state_cache
+        .at_least(height, &key, protocol_version)
+        .await
+        .map_err_into_server_error(|| "load ledger state")?
+        .some_or_client_error(|| LEDGER_STATE_UNAVAILABLE)?;
+
+    Ok(tokio::task::block_in_place(|| {
+        ledger_state.bridge_receiving(address)
+    }))
 }
 
 #[cfg(test)]
@@ -628,7 +690,7 @@ mod tests {
     #[tokio::test]
     async fn test_wallet_secrets_not_in_telemetry() {
         let capture = CaptureExecuteDoc::default();
-        let schema = schema_builder::<NoopStorage, NoopSubscriber>()
+        let schema = schema_builder::<NoopStorage, NoopStorage, NoopSubscriber>()
             .extension(capture.clone())
             .data(Metrics::default())
             .data(NetworkId::try_from("undeployed").expect("network ID is valid"))
@@ -676,7 +738,7 @@ mod tests {
             max_concurrent_per_connection: NonZeroUsize::new(10).expect("10 is non-zero"),
             max_session_subscriptions_per_minute: NonZeroU32::new(1).expect("1 is non-zero"),
         };
-        let schema = schema_builder::<NoopStorage, NoopSubscriber>()
+        let schema = schema_builder::<NoopStorage, NoopStorage, NoopSubscriber>()
             .data(NoopStorage)
             .data(Metrics::default())
             .data(NetworkId::try_from("undeployed").expect("network ID is valid"))

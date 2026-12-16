@@ -15,15 +15,19 @@ use crate::{
     domain::{
         ContractAction, ContractAttributes, LedgerVersion, SerializedContractAddress,
         SerializedTransactionIdentifier, TransactionHash, ViewingKey,
-        ledger::{Error, SerializableExt, TransactionV8, TransactionV9},
+        ledger::{Error, SerializableExt, TransactionV8, TransactionV9, TransactionV10},
     },
     infra::ledger_db::v1_1,
 };
 use fastrace::trace;
 use log::warn;
+use midnight_base_crypto_v1::hash::HashOutput;
 use midnight_coin_structure_v2::{coin::Info, contract::ContractAddress};
 use midnight_coin_structure_v3::{
     coin::Info as InfoV9, contract::ContractAddress as ContractAddressV9,
+};
+use midnight_coin_structure_v4::{
+    coin::Info as InfoV10, contract::ContractAddress as ContractAddressV10,
 };
 use midnight_ledger_v8::structure::{
     ContractAction as ContractActionV8, StandardTransaction as StandardTransactionV8,
@@ -33,43 +37,74 @@ use midnight_ledger_v9::structure::{
     ContractAction as ContractActionV9, StandardTransaction as StandardTransactionV9,
     SystemTransaction as LedgerSystemTransactionV9,
 };
-use midnight_serialize_v1::tagged_deserialize;
-use midnight_storage_core_v1::db::DB;
+use midnight_ledger_v10::structure::{
+    ContractAction as ContractActionV10, StandardTransaction as StandardTransactionV10,
+    SystemTransaction as LedgerSystemTransactionV10,
+};
+use midnight_serialize_v1::{GLOBAL_TAG, Tagged, tagged_deserialize, tagged_serialize};
+use midnight_storage_core_v1::{Storable, Storage, arena::Sp, db::DB};
 use midnight_transient_crypto_v2::{encryption::SecretKey, proofs::Proof};
 use midnight_transient_crypto_v3::{
     encryption::SecretKey as SecretKeyV9, proofs::Proof as ProofV9,
 };
+use midnight_transient_crypto_v4::{
+    encryption::SecretKey as SecretKeyV10, proofs::Proof as ProofV10,
+};
 use midnight_zswap_v8::Offer as OfferV8;
 use midnight_zswap_v9::Offer as OfferV9;
+use midnight_zswap_v10::Offer as OfferV10;
 use secrecy::zeroize::Zeroizing;
-use std::str;
+use sha2::{Digest, Sha256};
+use std::{io, str};
 
+/// A ledger transaction, its `Sp` nodes allocated in the storage of `D`.
 #[derive(Debug, Clone)]
-pub enum Transaction {
-    V8(TransactionV8<v1_1::LedgerDb>),
-    V9(TransactionV9<v1_1::LedgerDb>),
+pub enum Transaction<D: DB = v1_1::LedgerDb> {
+    V8(TransactionV8<D>),
+    V9(TransactionV9<D>),
+    V10(TransactionV10<D>),
 }
 
 impl Transaction {
+    /// Deserialize into the ledger DB's storage.
     #[trace(properties = { "ledger_version": "{ledger_version}" })]
     pub fn deserialize(
         transaction: impl AsRef<[u8]>,
         ledger_version: LedgerVersion,
     ) -> Result<Self, Error> {
-        let transaction = match ledger_version {
-            LedgerVersion::V8 => {
-                let transaction = tagged_deserialize(&mut transaction.as_ref())
-                    .map_err(|error| Error::Deserialize("LedgerTransactionV8", error))?;
-                Self::V8(transaction)
-            }
-            LedgerVersion::V9 => {
-                let transaction = tagged_deserialize(&mut transaction.as_ref())
-                    .map_err(|error| Error::Deserialize("LedgerTransactionV9", error))?;
-                Self::V9(transaction)
-            }
-        };
+        match ledger_version {
+            LedgerVersion::V8 => tagged_deserialize(&mut transaction.as_ref())
+                .map(Self::V8)
+                .map_err(|error| Error::Deserialize("LedgerTransactionV8", error)),
+            LedgerVersion::V9 => tagged_deserialize(&mut transaction.as_ref())
+                .map(Self::V9)
+                .map_err(|error| Error::Deserialize("LedgerTransactionV9", error)),
+            LedgerVersion::V10 => tagged_deserialize(&mut transaction.as_ref())
+                .map(Self::V10)
+                .map_err(|error| Error::Deserialize("LedgerTransactionV10", error)),
+        }
+    }
+}
 
-        Ok(transaction)
+impl<D: DB> Transaction<D> {
+    /// Deserialize into the given storage.
+    pub fn deserialize_into(
+        storage: &Storage<D>,
+        transaction: impl AsRef<[u8]>,
+        ledger_version: LedgerVersion,
+    ) -> Result<Self, Error> {
+        let transaction = transaction.as_ref();
+        match ledger_version {
+            LedgerVersion::V8 => tagged_deserialize_into(storage, transaction)
+                .map(Self::V8)
+                .map_err(|error| Error::Deserialize("LedgerTransactionV8", error)),
+            LedgerVersion::V9 => tagged_deserialize_into(storage, transaction)
+                .map(Self::V9)
+                .map_err(|error| Error::Deserialize("LedgerTransactionV9", error)),
+            LedgerVersion::V10 => tagged_deserialize_into(storage, transaction)
+                .map(Self::V10)
+                .map_err(|error| Error::Deserialize("LedgerTransactionV10", error)),
+        }
     }
 
     /// Get the hash.
@@ -77,6 +112,7 @@ impl Transaction {
         match self {
             Self::V8(transaction) => transaction.transaction_hash().0.0.into(),
             Self::V9(transaction) => transaction.transaction_hash().0.0.into(),
+            Self::V10(transaction) => transaction.transaction_hash().0.0.into(),
         }
     }
 
@@ -101,6 +137,15 @@ impl Transaction {
                     Ok(identifier)
                 })
                 .collect(),
+            Self::V10(transaction) => transaction
+                .identifiers()
+                .map(|identifier| {
+                    let identifier = identifier
+                        .serialize()
+                        .map_err(|error| Error::Serialize("TransactionIdentifierV10", error))?;
+                    Ok(identifier)
+                })
+                .collect(),
         }
     }
 
@@ -119,7 +164,9 @@ impl Transaction {
                     .actions()
                     .map(|(segment, contract_action)| match contract_action {
                         ContractActionV8::Deploy(deploy) => Ok(ContractAction {
-                            address: serialize_contract_address(deploy.address())?,
+                            address: serialize_contract_address(ContractAddress(address(
+                                &deploy,
+                            )?))?,
                             segment,
                             has_guaranteed_transcript: false,
                             raw_entry_point: None,
@@ -157,7 +204,9 @@ impl Transaction {
                     .actions()
                     .map(|(segment, contract_action)| match contract_action {
                         ContractActionV9::Deploy(deploy) => Ok(ContractAction {
-                            address: serialize_contract_address_v9(deploy.address())?,
+                            address: serialize_contract_address_v9(ContractAddressV9(address(
+                                &deploy,
+                            )?))?,
                             segment,
                             has_guaranteed_transcript: false,
                             raw_entry_point: None,
@@ -188,6 +237,46 @@ impl Transaction {
                     .collect(),
 
                 TransactionV9::ClaimRewards(_) => Ok(vec![]),
+            },
+
+            Self::V10(transaction) => match transaction {
+                TransactionV10::Standard(standard_transaction) => standard_transaction
+                    .actions()
+                    .map(|(segment, contract_action)| match contract_action {
+                        ContractActionV10::Deploy(deploy) => Ok(ContractAction {
+                            address: serialize_contract_address_v10(ContractAddressV10(address(
+                                &deploy,
+                            )?))?,
+                            segment,
+                            has_guaranteed_transcript: false,
+                            raw_entry_point: None,
+                            attributes: ContractAttributes::Deploy,
+                        }),
+
+                        ContractActionV10::Call(call) => {
+                            let address = serialize_contract_address_v10(call.address)?;
+                            let entry_point = decode_entry_point(call.entry_point.as_ref());
+
+                            Ok(ContractAction {
+                                address,
+                                segment,
+                                has_guaranteed_transcript: call.guaranteed_transcript.is_some(),
+                                raw_entry_point: Some(call.entry_point.as_ref().to_vec().into()),
+                                attributes: ContractAttributes::Call { entry_point },
+                            })
+                        }
+
+                        ContractActionV10::Maintain(update) => Ok(ContractAction {
+                            address: serialize_contract_address_v10(update.address)?,
+                            segment,
+                            has_guaranteed_transcript: false,
+                            raw_entry_point: None,
+                            attributes: ContractAttributes::Update,
+                        }),
+                    })
+                    .collect(),
+
+                TransactionV10::ClaimRewards(_) => Ok(vec![]),
             },
         }
     }
@@ -250,6 +339,34 @@ impl Transaction {
 
                 TransactionV9::ClaimRewards(_) => false,
             },
+
+            Self::V10(transaction) => match transaction {
+                TransactionV10::Standard(StandardTransactionV10 {
+                    guaranteed_coins,
+                    fallible_coins,
+                    ..
+                }) => {
+                    let secret_key = Zeroizing::new(
+                        SecretKeyV10::from_repr(viewing_key.expose_secret())
+                            .expect("SecretKey can be created from repr"),
+                    );
+
+                    let can_decrypt_guaranteed_coins = guaranteed_coins
+                        .as_ref()
+                        .map(|guaranteed_coins| can_decrypt_v10(&secret_key, guaranteed_coins))
+                        .unwrap_or_default();
+
+                    let can_decrypt_fallible_coins = || {
+                        fallible_coins
+                            .values()
+                            .any(|fallible_coins| can_decrypt_v10(&secret_key, &fallible_coins))
+                    };
+
+                    can_decrypt_guaranteed_coins || can_decrypt_fallible_coins()
+                }
+
+                TransactionV10::ClaimRewards(_) => false,
+            },
         }
     }
 }
@@ -259,6 +376,7 @@ impl Transaction {
 pub enum SystemTransaction {
     V8(LedgerSystemTransactionV8),
     V9(LedgerSystemTransactionV9),
+    V10(LedgerSystemTransactionV10),
 }
 
 impl SystemTransaction {
@@ -278,6 +396,11 @@ impl SystemTransaction {
                     .map_err(|error| Error::Deserialize("LedgerSystemTransactionV9", error))?;
                 Self::V9(transaction)
             }
+            LedgerVersion::V10 => {
+                let transaction = tagged_deserialize(&mut transaction.as_ref())
+                    .map_err(|error| Error::Deserialize("LedgerSystemTransactionV10", error))?;
+                Self::V10(transaction)
+            }
         };
 
         Ok(transaction)
@@ -288,8 +411,52 @@ impl SystemTransaction {
         match self {
             Self::V8(transaction) => transaction.transaction_hash().0.0.into(),
             Self::V9(transaction) => transaction.transaction_hash().0.0.into(),
+            Self::V10(transaction) => transaction.transaction_hash().0.0.into(),
         }
     }
+}
+
+/// `tagged_deserialize` of all the given bytes, the value's nodes allocated in the given storage
+/// rather than the default storage of `D`.
+fn tagged_deserialize_into<T: Storable<D> + Tagged, D: DB>(
+    storage: &Storage<D>,
+    mut bytes: &[u8],
+) -> io::Result<T> {
+    // The header tag `{GLOBAL_TAG}{tag}:`, stripped part by part rather than formatted per call.
+    let tag = T::tag();
+    bytes = bytes
+        .strip_prefix(GLOBAL_TAG.as_bytes())
+        .and_then(|bytes| bytes.strip_prefix(tag.as_bytes()))
+        .and_then(|bytes| bytes.strip_prefix(b":"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected header tag '{GLOBAL_TAG}{tag}:'"),
+            )
+        })?;
+    let value = storage.arena.deserialize_sp::<T, _>(&mut bytes, 0)?;
+    if !bytes.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} bytes left after the value", bytes.len()),
+        ));
+    }
+
+    // The value is cloned out of its `Sp`. Its maps and coin sets are `Sp`-backed themselves, so
+    // the clone mostly increments reference counts. `Sp::into_inner` avoids the clone only when
+    // nothing else refers to the value, and leaves no way back to it when something does.
+    Ok((*value).clone())
+}
+
+/// A deploy's address, as `ContractDeploy::address` hashes it: SHA-256 of its tagged
+/// serialization. That method serializes through `Sp::new`, which allocates in the default storage
+/// and panics if the deploy's nodes are in another one, whereas the deploy's own `Sp` serializes in
+/// the storage it is in.
+fn address<T: Storable<D> + Tagged, D: DB>(deploy: &Sp<T, D>) -> Result<HashOutput, Error> {
+    let mut serialized = vec![];
+    tagged_serialize(deploy, &mut serialized)
+        .map_err(|error| Error::Serialize("ContractDeploy", error))?;
+    Ok(HashOutput(Sha256::digest(&serialized).into()))
 }
 
 fn serialize_contract_address(
@@ -306,6 +473,14 @@ fn serialize_contract_address_v9(
     address
         .serialize()
         .map_err(|error| Error::Serialize("ContractAddressV9", error))
+}
+
+fn serialize_contract_address_v10(
+    address: ContractAddressV10,
+) -> Result<SerializedContractAddress, Error> {
+    address
+        .serialize()
+        .map_err(|error| Error::Serialize("ContractAddressV10", error))
 }
 
 /// Decode arbitrary entry-point bytes for the text-only API representation without allowing a
@@ -357,73 +532,354 @@ fn can_decrypt_v9<D: DB>(key: &SecretKeyV9, offer: &OfferV9<ProofV9, D>) -> bool
     })
 }
 
+fn can_decrypt_v10<D: DB>(key: &SecretKeyV10, offer: &OfferV10<ProofV10, D>) -> bool {
+    let outputs = offer.outputs.iter().filter_map(|o| o.ciphertext.clone());
+    let transient = offer.transient.iter().filter_map(|o| o.ciphertext.clone());
+    let mut ciphertexts = outputs.chain(transient);
+
+    ciphertexts.any(|ciphertext| {
+        key.decrypt::<InfoV10>(&(*ciphertext).to_owned().into())
+            .is_some()
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::testing::init_ledger_db;
     use crate::{
         domain::{
-            LedgerVersion, ViewingKey,
-            ledger::{Transaction, transaction::decode_entry_point},
+            ContractAttributes, LedgerVersion, ViewingKey,
+            ledger::{
+                Transaction, TransactionV8, TransactionV9, TransactionV10,
+                transaction::{
+                    address, decode_entry_point, serialize_contract_address,
+                    serialize_contract_address_v9, serialize_contract_address_v10,
+                },
+            },
         },
         error::BoxError,
     };
     use anyhow::Context;
     use bip32::{DerivationPath, XPrv};
+    use midnight_base_crypto_v1::hash::HashOutput;
+    use midnight_coin_structure_v2::coin::{TokenType, UnshieldedTokenType};
+    use midnight_coin_structure_v3::coin::{
+        TokenType as TokenTypeV9, UnshieldedTokenType as UnshieldedTokenTypeV9,
+    };
+    use midnight_coin_structure_v4::coin::{
+        TokenType as TokenTypeV10, UnshieldedTokenType as UnshieldedTokenTypeV10,
+    };
+    use midnight_ledger_v8::structure::{
+        ContractAction as ContractActionV8, ContractDeploy as ContractDeployV8,
+    };
+    use midnight_ledger_v9::structure::{
+        ContractAction as ContractActionV9, ContractDeploy as ContractDeployV9,
+    };
+    use midnight_ledger_v10::structure::{
+        ContractAction as ContractActionV10, ContractDeploy as ContractDeployV10,
+    };
+    use midnight_onchain_runtime_v3::state::ContractState as ContractStateV8;
+    use midnight_onchain_runtime_v4::state::ContractState as ContractStateV9;
+    use midnight_onchain_runtime_v5::state::ContractState as ContractStateV10;
+    use midnight_serialize_v1::{GLOBAL_TAG, Serializable, Tagged, tagged_serialize};
+    use midnight_storage_core_v1::{
+        Storable, Storage, arena::Sp, db::InMemoryDB, storage::default_storage,
+    };
     use midnight_zswap_v8::keys::{SecretKeys, Seed};
     use std::{fs, str::FromStr};
 
-    /// Notice: The raw test data is created with `generate_txs.sh`.
-    #[cfg(any(feature = "cloud", feature = "standalone"))]
+    /// SHA-256 of a transaction's bytes is its hash: deserialization accepts only the tagged
+    /// serialization that `transaction_hash` hashes.
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_deserialize_relevant() -> Result<(), BoxError> {
-        #[cfg(feature = "cloud")]
-        let _postgres_container = {
-            use crate::infra::{ledger_db, migrations, pool::postgres::PostgresPool};
-            use sqlx::postgres::PgSslMode;
-            use std::time::Duration;
-            use testcontainers::{ImageExt, runners::AsyncRunner};
-            use testcontainers_modules::postgres::Postgres;
+    async fn hash_from_bytes() -> Result<(), BoxError> {
+        use crate::domain::ledger::SystemTransaction;
+        use sha2::{Digest, Sha256};
 
-            let postgres_container = Postgres::default()
-                .with_db_name("indexer")
-                .with_user("indexer")
-                .with_password(env!("APP__INFRA__STORAGE__PASSWORD"))
-                .with_tag("17.1-alpine")
-                .start()
-                .await
-                .context("start Postgres container")?;
-            let postgres_port = postgres_container
-                .get_host_port_ipv4(5432)
-                .await
-                .context("get Postgres port")?;
+        let _ledger_db = init_ledger_db().await?;
 
-            let config = crate::infra::pool::postgres::Config {
-                host: "localhost".to_string(),
-                port: postgres_port,
-                dbname: "indexer".to_string(),
-                user: "indexer".to_string(),
-                password: env!("APP__INFRA__STORAGE__PASSWORD").into(),
-                sslmode: PgSslMode::Prefer,
-                max_connections: 10,
-                idle_timeout: Duration::from_secs(60),
-                max_lifetime: Duration::from_secs(5 * 60),
+        // File, ledger version, system transaction.
+        let fixtures = [
+            ("block_128537_tx.raw", LedgerVersion::V8, false),
+            ("block_164460_tx.raw", LedgerVersion::V8, false),
+            ("block_1788980_tx.raw", LedgerVersion::V8, false),
+            (
+                "v8_regular_tx_deploy_undeployed.raw",
+                LedgerVersion::V8,
+                false,
+            ),
+            ("v8_system_tx_devnet_1.raw", LedgerVersion::V8, true),
+            ("tx_1_2_2.raw", LedgerVersion::V10, false),
+            ("tx_1_2_3.raw", LedgerVersion::V10, false),
+            ("v9_regular_tx_devnet_182048.raw", LedgerVersion::V9, false),
+            ("v9_regular_tx_devnet_210505.raw", LedgerVersion::V9, false),
+            ("v9_system_tx_devnet_169509.raw", LedgerVersion::V9, true),
+        ];
+        for (file, ledger_version, system) in fixtures {
+            let raw = fs::read(format!("{}/tests/{file}", env!("CARGO_MANIFEST_DIR")))?;
+            let hash = if system {
+                SystemTransaction::deserialize(&raw, ledger_version)?.hash()
+            } else {
+                Transaction::deserialize(&raw, ledger_version)?.hash()
             };
+            assert_eq!(hash.as_ref(), Sha256::digest(&raw).as_slice(), "{file}");
+        }
 
-            let pool = PostgresPool::new(config).await.context("create pool")?;
-            migrations::postgres::run(&pool)
-                .await
-                .context("run migrations")?;
+        Ok(())
+    }
 
-            ledger_db::init(
-                ledger_db::Config {
-                    cache_max_nodes: 1_024,
-                },
-                pool,
+    /// Deserialized into an in-memory storage, a transaction gives the same identifiers and contract
+    /// actions as deserialized into the ledger DB.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deserialization_matches_ledger_db() -> Result<(), BoxError> {
+        let _ledger_db = init_ledger_db().await?;
+        let separate_storage = Storage::<InMemoryDB>::new(1_024, InMemoryDB::default());
+
+        let fixtures = [
+            ("block_128537_tx.raw", LedgerVersion::V8),
+            ("block_164460_tx.raw", LedgerVersion::V8),
+            ("block_1788980_tx.raw", LedgerVersion::V8),
+            ("v8_regular_tx_deploy_undeployed.raw", LedgerVersion::V8),
+            ("tx_1_2_2.raw", LedgerVersion::V10),
+            ("tx_1_2_3.raw", LedgerVersion::V10),
+            ("v9_regular_tx_devnet_182048.raw", LedgerVersion::V9),
+            ("v9_regular_tx_devnet_210505.raw", LedgerVersion::V9),
+        ];
+        for (file, ledger_version) in fixtures {
+            let raw = fs::read(format!("{}/tests/{file}", env!("CARGO_MANIFEST_DIR")))?;
+            let ledger_db = Transaction::deserialize(&raw, ledger_version)?;
+            let in_memory = Transaction::deserialize_into(&separate_storage, &raw, ledger_version)?;
+
+            assert_eq!(in_memory.identifiers()?, ledger_db.identifiers()?, "{file}");
+            assert_eq!(
+                in_memory.contract_actions()?,
+                ledger_db.contract_actions()?,
+                "{file}"
+            );
+        }
+
+        Ok(())
+    }
+
+    /// Each ledger version's deploy, deserialized into a storage of its own, gets the contract
+    /// address the ledger's `ContractDeploy::address` gives it in the ledger DB. The v8
+    /// fixture is node 1.0.400's `res/test-contract/contract_tx_1_deploy_undeployed.mn`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deploy_addresses_match_the_ledgers() -> Result<(), BoxError> {
+        let _ledger_db = init_ledger_db().await?;
+        let separate_storage = Storage::<InMemoryDB>::new(1_024, InMemoryDB::default());
+
+        for ledger_version in LedgerVersion::ALL {
+            let file = match ledger_version {
+                LedgerVersion::V8 => "v8_regular_tx_deploy_undeployed.raw",
+                LedgerVersion::V9 => "v9_regular_tx_devnet_182048.raw",
+                LedgerVersion::V10 => "v10_regular_tx_deploy_undeployed.raw",
+            };
+            let raw = fs::read(format!("{}/tests/{file}", env!("CARGO_MANIFEST_DIR")))?;
+
+            // Our addresses for the deploys, deserialized into the separate storage, first, so that
+            // no copy of the transaction is in another storage yet.
+            let transaction =
+                Transaction::deserialize_into(&separate_storage, &raw, ledger_version)?;
+            match &transaction {
+                Transaction::V8(TransactionV8::Standard(transaction)) => {
+                    transaction.actions().for_each(|(_, action)| {
+                        if let ContractActionV8::Deploy(deploy) = action {
+                            assert_stored_outside_default_storage(&deploy, file);
+                        }
+                    })
+                }
+                Transaction::V9(TransactionV9::Standard(transaction)) => {
+                    transaction.actions().for_each(|(_, action)| {
+                        if let ContractActionV9::Deploy(deploy) = action {
+                            assert_stored_outside_default_storage(&deploy, file);
+                        }
+                    })
+                }
+                Transaction::V10(TransactionV10::Standard(transaction)) => {
+                    transaction.actions().for_each(|(_, action)| {
+                        if let ContractActionV10::Deploy(deploy) = action {
+                            assert_stored_outside_default_storage(&deploy, file);
+                        }
+                    })
+                }
+                Transaction::V8(TransactionV8::ClaimRewards(_))
+                | Transaction::V9(TransactionV9::ClaimRewards(_))
+                | Transaction::V10(TransactionV10::ClaimRewards(_)) => {}
+            }
+            let addresses = transaction
+                .contract_actions()?
+                .into_iter()
+                .filter(|action| action.attributes == ContractAttributes::Deploy)
+                .map(|action| action.address)
+                .collect::<Vec<_>>();
+
+            // The ledger's addresses for the same deploys, deserialized into the ledger DB.
+            let ledger_contract_addresses = match Transaction::deserialize(&raw, ledger_version)? {
+                Transaction::V8(TransactionV8::Standard(transaction)) => transaction
+                    .actions()
+                    .filter_map(|(_, action)| match action {
+                        ContractActionV8::Deploy(deploy) => Some(deploy.address()),
+                        _ => None,
+                    })
+                    .map(serialize_contract_address)
+                    .collect::<Result<Vec<_>, _>>()?,
+                Transaction::V9(TransactionV9::Standard(transaction)) => transaction
+                    .actions()
+                    .filter_map(|(_, action)| match action {
+                        ContractActionV9::Deploy(deploy) => Some(deploy.address()),
+                        _ => None,
+                    })
+                    .map(serialize_contract_address_v9)
+                    .collect::<Result<Vec<_>, _>>()?,
+                Transaction::V10(TransactionV10::Standard(transaction)) => transaction
+                    .actions()
+                    .filter_map(|(_, action)| match action {
+                        ContractActionV10::Deploy(deploy) => Some(deploy.address()),
+                        _ => None,
+                    })
+                    .map(serialize_contract_address_v10)
+                    .collect::<Result<Vec<_>, _>>()?,
+                Transaction::V8(TransactionV8::ClaimRewards(_))
+                | Transaction::V9(TransactionV9::ClaimRewards(_))
+                | Transaction::V10(TransactionV10::ClaimRewards(_)) => vec![],
+            };
+            assert!(
+                !ledger_contract_addresses.is_empty(),
+                "{file} deploys a contract"
             );
 
-            postgres_container
-        };
+            assert_eq!(addresses, ledger_contract_addresses, "{file}");
+        }
 
-        #[cfg(feature = "standalone")]
+        Ok(())
+    }
+
+    /// Each ledger version's deploy, built here with a contract state holding balances and
+    /// deserialized into a storage of its own, gets the contract address the ledger's
+    /// `ContractDeploy::address` gives it in the default storage.
+    #[test]
+    fn built_deploy_addresses_match_the_ledgers() -> Result<(), BoxError> {
+        // Balances in each built contract state, enough for its nodes to exceed storage-core's
+        // small object limit, so that they are stored rather than inlined.
+        const BALANCES: u8 = 100;
+
+        let separate_storage = Storage::<InMemoryDB>::new(1_024, InMemoryDB::default());
+
+        // The deploy's tagged serialization.
+        fn serialized<T: Serializable + Tagged>(deploy: &T) -> Result<Vec<u8>, BoxError> {
+            let mut serialized = vec![];
+            tagged_serialize(deploy, &mut serialized)?;
+            Ok(serialized)
+        }
+
+        // The serialized deploy deserialized into the given storage.
+        fn sp<T: Storable<InMemoryDB> + Tagged>(
+            separate_storage: &Storage<InMemoryDB>,
+            serialized: &[u8],
+        ) -> Result<Sp<T, InMemoryDB>, BoxError> {
+            let tag = format!("{GLOBAL_TAG}{}:", T::tag());
+            let mut bytes = serialized
+                .strip_prefix(tag.as_bytes())
+                .ok_or("serialization starts with its tag")?;
+            Ok(separate_storage
+                .arena
+                .deserialize_sp::<T, _>(&mut bytes, 0)?)
+        }
+
+        for ledger_version in LedgerVersion::ALL {
+            let (ours, ledgers) = match ledger_version {
+                LedgerVersion::V8 => {
+                    // Built in the default storage, as `Sp::new` allocates there, and dropped from
+                    // it at the end of the block.
+                    let (serialized, ledgers) = {
+                        let mut state = ContractStateV8::<InMemoryDB>::default();
+                        state.balance = (0..BALANCES).fold(state.balance, |balance, n| {
+                            let key =
+                                TokenType::Unshielded(UnshieldedTokenType(HashOutput([n; 32])));
+                            balance.insert(key, 1_000)
+                        });
+                        let deploy = ContractDeployV8 {
+                            initial_state: state,
+                            nonce: HashOutput([2; 32]),
+                        };
+                        (serialized(&deploy)?, deploy.address().0)
+                    };
+                    let deploy = sp::<ContractDeployV8<_>>(&separate_storage, &serialized)?;
+                    assert_stored_outside_default_storage(&deploy, "v8");
+                    (address(&deploy)?, ledgers)
+                }
+                LedgerVersion::V9 => {
+                    // Built in the default storage, as `Sp::new` allocates there, and dropped from
+                    // it at the end of the block.
+                    let (serialized, ledgers) = {
+                        let mut state = ContractStateV9::<InMemoryDB>::default();
+                        state.balance = (0..BALANCES).fold(state.balance, |balance, n| {
+                            let key =
+                                TokenTypeV9::Unshielded(UnshieldedTokenTypeV9(HashOutput([n; 32])));
+                            balance.insert(key, 1_000)
+                        });
+                        let deploy = ContractDeployV9 {
+                            initial_state: state,
+                            nonce: HashOutput([2; 32]),
+                        };
+                        (serialized(&deploy)?, deploy.address().0)
+                    };
+                    let deploy = sp::<ContractDeployV9<_>>(&separate_storage, &serialized)?;
+                    assert_stored_outside_default_storage(&deploy, "v9");
+                    (address(&deploy)?, ledgers)
+                }
+                LedgerVersion::V10 => {
+                    // Built in the default storage, as `Sp::new` allocates there, and dropped from
+                    // it at the end of the block.
+                    let (serialized, ledgers) = {
+                        let mut state = ContractStateV10::<InMemoryDB>::default();
+                        state.balance = (0..BALANCES).fold(state.balance, |balance, n| {
+                            let key = TokenTypeV10::Unshielded(UnshieldedTokenTypeV10(HashOutput(
+                                [n; 32],
+                            )));
+                            balance.insert(key, 1_000)
+                        });
+                        let deploy = ContractDeployV10 {
+                            initial_state: state,
+                            nonce: HashOutput([2; 32]),
+                        };
+                        (serialized(&deploy)?, deploy.address().0)
+                    };
+                    let deploy = sp::<ContractDeployV10<_>>(&separate_storage, &serialized)?;
+                    assert_stored_outside_default_storage(&deploy, "v10");
+                    (address(&deploy)?, ledgers)
+                }
+            };
+
+            assert_eq!(ours, ledgers, "{ledger_version}");
+        }
+
+        Ok(())
+    }
+
+    /// Assert that the deploy has nodes stored in its storage rather than inlined, which `address`
+    /// must read from there, and that none of them is in the in-memory default storage, where the
+    /// ledger's `ContractDeploy::address` reads them.
+    fn assert_stored_outside_default_storage<T: ?Sized + 'static>(
+        deploy: &Sp<T, InMemoryDB>,
+        name: &str,
+    ) {
+        let key = deploy.as_child();
+        let children = key.refs();
+        assert!(!children.is_empty(), "{name}: the deploy is inlined");
+
+        let default_storage = default_storage::<InMemoryDB>();
+        assert!(
+            children.into_iter().all(|hash| default_storage
+                .arena
+                .with_backend(|backend| backend.get(hash).is_none())),
+            "{name}: the deploy's nodes are in the default storage"
+        );
+    }
+
+    /// Notice: The raw test data is created with `generate_txs.sh`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_deserialize_relevant() -> Result<(), BoxError> {
         {
             use crate::infra::{
                 ledger_db, migrations,
@@ -448,6 +904,7 @@ mod tests {
             ledger_db::init(ledger_db::Config {
                 cache_max_nodes: 1_024,
                 cnn_url: sqlite_ledger_db_file,
+                ..Default::default()
             })
             .await
             .expect("ledger DB can be initialized");
@@ -455,7 +912,7 @@ mod tests {
 
         let transaction = fs::read(format!("{}/tests/tx_1_2_2.raw", env!("CARGO_MANIFEST_DIR")))
             .expect("transaction file can be read");
-        let transaction = Transaction::deserialize(transaction, LedgerVersion::V9)
+        let transaction = Transaction::deserialize(transaction, LedgerVersion::V10)
             .expect("transaction can be deserialized");
 
         assert!(transaction.relevant(&viewing_key(1)));
@@ -464,7 +921,7 @@ mod tests {
 
         let transaction = fs::read(format!("{}/tests/tx_1_2_3.raw", env!("CARGO_MANIFEST_DIR")))
             .expect("transaction file can be read");
-        let transaction = Transaction::deserialize(transaction, LedgerVersion::V9)
+        let transaction = Transaction::deserialize(transaction, LedgerVersion::V10)
             .expect("transaction can be deserialized");
 
         assert!(transaction.relevant(&viewing_key(1)));

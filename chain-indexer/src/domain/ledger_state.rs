@@ -19,11 +19,12 @@ use crate::domain::{
 };
 use derive_more::derive::Deref;
 use fastrace::trace;
+use indexer_common::domain::ledger as domain;
 use indexer_common::domain::{
     ApplyRegularTransactionOutcome, ApplySystemTransactionOutcome, BlockHash, LedgerVersion,
     NetworkId, ProtocolVersion, SerializedContractAddress, SerializedLedgerStateKey,
     TransactionHash, TransactionResult,
-    ledger::{self, ContractZswapIndices, LedgerParameters, RootCountRepair},
+    ledger::{self, ArenaHash, ContractZswapIndices, LedgerParameters, Pinned, RootCountRepair},
 };
 use log::{debug, warn};
 use std::{
@@ -60,17 +61,19 @@ const FIRST_UNSKEWED_NODE_1_0_SPEC_VERSION: u32 = 1_000_300;
 ///   `tblock`, if the cache holds it for the parent block's ledger state. The block author may have
 ///   validated it against an older state, in which case the node verifies it against the block's
 ///   own time.
-/// - 1.0 from `FIRST_UNSKEWED_NODE_1_0_SPEC_VERSION` on (`Ledger8Bridge` version 2) and 2.1 (whose
-///   ledger-8 and ledger-9 host functions never skew) verify it against the block's own time.
+/// - 1.0 from `FIRST_UNSKEWED_NODE_1_0_SPEC_VERSION` on (`Ledger8Bridge` version 2), 2.1 and 3.0
+///   (whose ledger-8, ledger-9 and ledger-10 host functions never skew) verify it against the
+///   block's own time.
 ///
 /// The block does not record whether the cache held the transaction. A skewing runtime's first
 /// regular transaction is therefore accepted if it is well-formed at the block time or at the
 /// bumped `tblock`.
 fn node_skews_first_regular_tblock(protocol_version: ProtocolVersion) -> bool {
+    use ProtocolVersion::*;
     match protocol_version {
-        ProtocolVersion::V0_22(_) | ProtocolVersion::V2_0(_) => true,
-        ProtocolVersion::V1_0(spec_version) => spec_version < FIRST_UNSKEWED_NODE_1_0_SPEC_VERSION,
-        ProtocolVersion::V2_1(_) => false,
+        V0_22(_) | V2_0(_) => true,
+        V1_0(spec_version) => spec_version < FIRST_UNSKEWED_NODE_1_0_SPEC_VERSION,
+        V2_1(_) | V3_0(_) => false,
     }
 }
 
@@ -178,31 +181,35 @@ impl LedgerState {
             .map_err(Error::Unpersist)
     }
 
-    /// The raw arena hash bytes of a serialized ledger state key, e.g. to check membership in
-    /// [Self::persisted_root_hashes].
-    pub fn root_hash_bytes(
-        key: &SerializedLedgerStateKey,
-        ledger_version: LedgerVersion,
-    ) -> Result<Vec<u8>, indexer_common::domain::ledger::Error> {
-        indexer_common::domain::ledger::LedgerState::root_hash_bytes(key, ledger_version)
-    }
-
-    /// The raw arena hash bytes of all currently persisted gc roots, fetched from the ledger DB.
-    pub fn persisted_root_hashes() -> HashSet<Vec<u8>> {
-        indexer_common::domain::ledger::LedgerState::persisted_root_hashes()
-    }
-
     /// See [`indexer_common::domain::ledger::LedgerState::repair_root_counts`].
-    pub fn repair_root_counts<'a>(
-        window: impl IntoIterator<Item = (&'a SerializedLedgerStateKey, LedgerVersion)>,
-    ) -> Result<RootCountRepair, indexer_common::domain::ledger::Error> {
+    pub fn repair_root_counts(
+        window: Vec<(SerializedLedgerStateKey, LedgerVersion)>,
+    ) -> Result<
+        (
+            RootCountRepair,
+            Vec<(SerializedLedgerStateKey, LedgerVersion)>,
+        ),
+        indexer_common::domain::ledger::Error,
+    > {
         indexer_common::domain::ledger::LedgerState::repair_root_counts(window)
     }
 
-    /// Run a time-bounded mark-and-sweep gc on the ledger DB and return the
-    /// number of arena nodes culled.
-    pub fn gc(bound: std::time::Duration) -> usize {
-        indexer_common::domain::ledger::LedgerState::gc(bound)
+    /// See [`domain::LedgerState::gc`].
+    pub fn gc(bound: std::time::Duration, leased: impl IntoIterator<Item = ArenaHash>) -> usize {
+        domain::LedgerState::gc(bound, leased)
+    }
+
+    /// See [`indexer_common::domain::ledger::LedgerState::pin_roots`].
+    pub(crate) fn pin_roots() -> Pinned {
+        indexer_common::domain::ledger::LedgerState::pin_roots()
+    }
+
+    /// See [`indexer_common::domain::ledger::LedgerState::pin`].
+    pub(crate) fn pin(
+        roots: impl IntoIterator<Item = ArenaHash>,
+        cancelled: impl Fn() -> bool,
+    ) -> Pinned {
+        indexer_common::domain::ledger::LedgerState::pin(roots, cancelled)
     }
 
     /// Apply the given node transactions to this ledger state and return domain transactions.
@@ -433,6 +440,20 @@ impl LedgerState {
         &self,
         transaction: node::RegularTransaction,
     ) -> Result<RegularTransaction, Error> {
+        // The indexer's transaction hash is SHA-256 of the transaction's bytes, whereas the
+        // ledger's hashes its re-serialization. They are equal because deserialization accepts
+        // only the normal form. Applying a regular transaction checks this, and this transaction
+        // is never applied, so it is deserialized here, in debug builds only.
+        debug_assert_eq!(
+            ledger::Transaction::deserialize(
+                &transaction.raw,
+                transaction.protocol_version.ledger_version()
+            )
+            .map(|ledger_transaction| ledger_transaction.hash())
+            .ok(),
+            Some(transaction.hash)
+        );
+
         let mut transaction = RegularTransaction::from(transaction);
 
         self.set_state_range(
@@ -862,34 +883,22 @@ mod tblock_skew_tests {
         assert!(!skews(1_000_999));
         assert!(skews(2_000_000));
         assert!(!skews(2_001_000));
+        assert!(!skews(3_000_000));
     }
 
     #[test]
     fn bumps_only_non_genesis_blocks_built_by_skewing_runtimes() {
-        assert!(!should_bump_first_regular_tblock(
-            0,
-            ProtocolVersion::V0_22(22_000),
-        ));
-        assert!(should_bump_first_regular_tblock(
-            1,
-            ProtocolVersion::V1_0(1_000_299),
-        ));
-        assert!(!should_bump_first_regular_tblock(
-            1,
-            ProtocolVersion::V1_0(1_000_300),
-        ));
-        assert!(should_bump_first_regular_tblock(
-            1,
-            ProtocolVersion::V2_0(2_000_000),
-        ));
-        assert!(!should_bump_first_regular_tblock(
-            1,
-            ProtocolVersion::V2_1(2_001_000),
-        ));
+        use ProtocolVersion::*;
+        assert!(!should_bump_first_regular_tblock(0, V0_22(22_000)));
+        assert!(should_bump_first_regular_tblock(1, V1_0(1_000_299)));
+        assert!(!should_bump_first_regular_tblock(1, V1_0(1_000_300)));
+        assert!(should_bump_first_regular_tblock(1, V2_0(2_000_000)));
+        assert!(!should_bump_first_regular_tblock(1, V2_1(2_001_000)));
+        assert!(!should_bump_first_regular_tblock(1, V3_0(3_000_000)));
     }
 }
 
-#[cfg(all(test, any(feature = "cloud", feature = "standalone")))]
+#[cfg(test)]
 mod apply_transactions_tblock_tests {
     use super::should_bump_first_regular_tblock;
     use crate::domain::{
@@ -899,12 +908,13 @@ mod apply_transactions_tblock_tests {
     };
     use indexer_common::{
         domain::{
-            BlockHash, LedgerVersion, ProtocolVersion, SerializedTransaction, TransactionHash,
-            TransactionResult, ledger,
+            BlockHash, ByteArray, LedgerVersion, ProtocolVersion, SerializedTransaction,
+            TransactionHash, TransactionResult, ledger,
         },
         error::BoxError,
         testing::{Malformed, NETWORK_ID, dust_registration, init_ledger_db, malformed},
     };
+    use sha2::{Digest, Sha256};
     use std::fs;
 
     // Block time of every test block, in seconds. Each test sets its parent block time relative to
@@ -1440,6 +1450,7 @@ mod apply_transactions_tblock_tests {
         match ledger_version {
             LedgerVersion::V8 => ProtocolVersion::V1_0(1_000_000),
             LedgerVersion::V9 => ProtocolVersion::V2_0(2_000_000),
+            LedgerVersion::V10 => unreachable!("no ledger 10 runtime skews"),
         }
     }
 
@@ -1478,7 +1489,8 @@ mod apply_transactions_tblock_tests {
             .enumerate()
             .map(|(i, (raw, outcome))| {
                 let transaction = ledger::Transaction::deserialize(raw, ledger_version)?;
-                let tx_hash = transaction.hash();
+                // Decode's hash: SHA-256 of the transaction's bytes.
+                let tx_hash = ByteArray(Sha256::digest(raw.as_ref()).into());
                 let transaction = node::Transaction::Regular(node::RegularTransaction {
                     hash: tx_hash,
                     protocol_version,
@@ -1547,7 +1559,9 @@ mod contract_state_translation_tests {
                         .insert(*address, ContractStateV3::default());
                 }
             }
-            CommonLedgerState::V9 { .. } => unreachable!("constructed as V8"),
+            CommonLedgerState::V9 { .. } | CommonLedgerState::V10 { .. } => {
+                unreachable!("constructed as V8")
+            }
         }
         LedgerState::from(state)
     }

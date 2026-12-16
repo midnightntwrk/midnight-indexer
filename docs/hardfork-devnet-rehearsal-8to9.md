@@ -11,8 +11,8 @@ The indexer must continue indexing across the boundary.
 locally built binaries instead of a candidate image:
 
 ```bash
-cargo build --release -p indexer-standalone --features standalone
-cargo nextest run -p indexer-tests --features standalone --run-ignored all hardfork
+cargo build --release -p midnight-indexer
+cargo nextest run -p indexer-tests --run-ignored all hardfork
 ```
 
 It is `#[ignore]`d (it boots containers and takes ~5 minutes) and needs Docker
@@ -60,8 +60,8 @@ pre-fork traffic, runtime upgrade, and post-fork traffic.
   only cNIGHT's slice, so the genesis dev wallets cross the boundary holding
   NIGHT but generating no DUST and cannot pay a fee until they re-register.
 - Ledger-9 transactions are accepted and indexed after the upgrade.
-- `chain-indexer` logs contain none of: `translate ledger state`, `ledger state
-  root mismatch`, or `zswap state root mismatch`.
+- `chain-indexer` logs contain neither `translate ledger state` nor `ledger state
+  root mismatch`.
 - The script completes with its success message and records a post-fork indexed
   height.
 

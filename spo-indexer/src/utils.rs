@@ -15,7 +15,24 @@ pub fn remove_hex_prefix(s: &str) -> &str {
     s.strip_prefix("0x").unwrap_or(s)
 }
 
-pub fn hex_to_bytes(s: &str) -> Vec<u8> {
+pub fn hex_to_bytes(s: &str) -> Result<Vec<u8>, const_hex::FromHexError> {
     let hex = remove_hex_prefix(s);
-    const_hex::decode(hex).expect("input should be valid hex string")
+    const_hex::decode(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::utils::hex_to_bytes;
+
+    #[test]
+    fn hex_to_bytes_decodes_with_or_without_prefix() {
+        assert_eq!(hex_to_bytes("0x0aff").unwrap(), vec![0x0a, 0xff]);
+        assert_eq!(hex_to_bytes("0aff").unwrap(), vec![0x0a, 0xff]);
+    }
+
+    #[test]
+    fn hex_to_bytes_rejects_invalid_hex() {
+        assert!(hex_to_bytes("0xzz").is_err());
+        assert!(hex_to_bytes("abc").is_err());
+    }
 }

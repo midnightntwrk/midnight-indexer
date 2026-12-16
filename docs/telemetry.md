@@ -2,13 +2,13 @@
 
 How the indexer's observability is wired, how to use it while developing, and how to turn
 tracing on in a deployment. The implementation lives in `indexer-common/src/telemetry.rs`;
-every executable calls `init_logging`, `init_tracing` and `init_metrics` at startup.
+`midnight-indexer` calls `init_logging`, `init_tracing` and `init_metrics` at startup.
 
 ## The stack
 
 | Concern | Crates | Output |
 |---|---|---|
-| Logging | `log` (kv feature) + `logforth` | JSON lines on stdout, filtered by `RUST_LOG` |
+| Logging | `log` (kv feature) + `logforth` | JSON lines on stdout (text with `LOG_FORMAT=text`), filtered by `RUST_LOG` |
 | Tracing | `fastrace` + `fastrace-opentelemetry` | OTLP gRPC to `telemetry.tracing.otlp_exporter_endpoint` |
 | Metrics | `metrics` + `metrics-exporter-prometheus` | Prometheus scrape endpoint on `telemetry.metrics.address:port` |
 
@@ -22,11 +22,11 @@ current span as span events.
   whatever span is current. Add context via properties:
   `#[trace(properties = { "block_id": "{block_id}" })]`.
 - Spans need a root to attach to. Roots exist today at:
-  - chain-indexer: one root span per indexed block, `get-and-index-block`
+  - chain-indexer, one root span per indexed block: `get-and-index-block`
     (`chain-indexer/src/application.rs`);
-  - indexer-api: one root span per subscription connection (see the
+  - indexer-api, one root span per subscription connection (see the
     `infra/api/v4/subscription/*.rs` modules);
-  - indexer-api: one span tree per GraphQL operation, produced by
+  - indexer-api, one span tree per GraphQL operation, produced by
     `async_graphql::extensions::Tracing` (`infra/api/v4.rs`) and converted from `tracing`
     spans into fastrace spans by `fastrace-tracing`'s `FastraceCompatLayer`.
 - To start a new root: `.in_span(Span::root("name", SpanContext::random()))`.
@@ -35,20 +35,20 @@ current span as span events.
 
 ## Allocator metrics and heap profiling
 
-On Linux the executables run on jemalloc, and `init_metrics` also publishes the allocator's own
+On Linux the indexer runs on jemalloc, and `init_metrics` also publishes the allocator's own
 statistics as `indexer_memory_allocator_bytes{stat=...}`. Reading those series, and taking heap
 profiles from a build with the `jemalloc-profiling` feature, is covered in
 [Memory: allocator metrics and heap profiling](./heap-profiling.md).
 
 ## Turning tracing on
 
-Tracing is off by default. Config (all components share the shape):
+Tracing is off by default. Config:
 
 ```yaml
 telemetry:
   tracing:
     enabled: true
-    service_name: "chain-indexer"
+    service_name: "midnight-indexer"
     otlp_exporter_endpoint: "http://localhost:4317"
 ```
 
@@ -57,7 +57,7 @@ Env form: `APP__TELEMETRY__TRACING__ENABLED=true`,
 
 Local quickstart: run Jaeger with OTLP ingest
 (`docker run --rm -e COLLECTOR_OTLP_ENABLED=true -p 16686:16686 -p 4317:4317 jaegertracing/all-in-one`),
-set `enabled: true`, run a component, open <http://localhost:16686>. For tests there is also
+set `enabled: true`, run the indexer, open <http://localhost:16686>. For tests there is also
 `console_reporter_enabled: true`, which additionally prints finished spans to stdout.
 
 ## Deployments and Datadog
@@ -74,6 +74,9 @@ OTLP.
 
 ## Gotchas
 
+- `LOG_FORMAT=text` writes readable lines instead of JSON, with colored levels on a terminal;
+  `just run-midnight-indexer` sets it. Leave it unset (`json`) wherever logs are collected. Any
+  other value fails at startup.
 - Keep `fastrace_opentelemetry=off` in `RUST_LOG` (the justfile and deployments already do),
   otherwise the exporter logs its own export activity.
 - `tungstenite` and `tokio_tungstenite` never log below INFO, whatever `RUST_LOG` says: their

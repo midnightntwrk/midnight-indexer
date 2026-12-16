@@ -29,9 +29,6 @@ use indexer_common::stream::flatten_chunks;
 use indoc::indoc;
 use std::num::NonZeroU32;
 
-#[cfg(feature = "cloud")]
-type Db = sqlx::Postgres;
-#[cfg(feature = "standalone")]
 type Db = sqlx::Sqlite;
 
 impl ContractEventStorage for Storage {
@@ -89,34 +86,6 @@ impl ContractEventStorage for Storage {
             return Ok(vec![]);
         }
 
-        #[cfg(feature = "cloud")]
-        let rows = {
-            let query = indoc! {"
-                SELECT
-                    ledger_events.id,
-                    ledger_events.contract_address,
-                    ledger_events.transaction_id,
-                    ledger_events.contract_action_id,
-                    ledger_events.raw,
-                    ledger_events.attributes,
-                    (SELECT MAX(id) FROM ledger_events WHERE grouping = 'Contract') AS max_id,
-                    transactions.protocol_version
-                FROM ledger_events
-                INNER JOIN transactions ON transactions.id = ledger_events.transaction_id
-                WHERE ledger_events.grouping = 'Contract'
-                AND ledger_events.contract_action_id = ANY($1)
-                ORDER BY ledger_events.id
-            "};
-
-            let ids = ids.iter().map(|id| *id as i64).collect::<Vec<_>>();
-
-            sqlx::query_as::<_, ContractEventRow>(query)
-                .bind(ids)
-                .fetch_all(&*self.pool)
-                .await?
-        };
-
-        #[cfg(feature = "standalone")]
         let rows = {
             let mut query_builder = sqlx::QueryBuilder::<Db>::new(indoc! {"
                 SELECT
@@ -202,14 +171,6 @@ fn base_query_builder<'a>(filter: &'a ContractEventFilter) -> sqlx::QueryBuilder
         .push_bind(filter.contract_address.as_ref());
 
     if !filter.variants.is_empty() {
-        // The variant column is a Postgres enum (cast to text to compare) and a SQLite TEXT.
-        #[cfg(feature = "cloud")]
-        query_builder
-            .push(" AND ledger_events.variant::text = ANY(")
-            .push_bind(&filter.variants)
-            .push(") ");
-
-        #[cfg(feature = "standalone")]
         {
             query_builder.push(" AND ledger_events.variant IN (");
             let mut separated = query_builder.separated(", ");
@@ -248,10 +209,6 @@ fn base_query_builder<'a>(filter: &'a ContractEventFilter) -> sqlx::QueryBuilder
             .push_bind(&field_prefix.field_name)
             .push(format!(" AND substr({alias}.field_value, 1, "));
 
-        // Postgres substr takes an int4 length; SQLite an integer.
-        #[cfg(feature = "cloud")]
-        query_builder.push_bind(field_prefix.prefix.len() as i32);
-        #[cfg(feature = "standalone")]
         query_builder.push_bind(field_prefix.prefix.len() as i64);
 
         query_builder

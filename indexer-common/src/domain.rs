@@ -33,6 +33,9 @@ use sqlx::Type;
 use std::str::FromStr;
 use thiserror::Error;
 
+/// A block's number, its height: the runtime's `BlockNumber`.
+pub type BlockNumber = u32;
+
 // Plain bytes: very simple hashes/identifiers used without serialization.
 pub type BlockAuthor = ByteArray<32>;
 pub type BlockHash = ByteArray<32>;
@@ -260,7 +263,6 @@ impl TransactionResult {
 
 /// The variant of a transaction: regular or system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Type)]
-#[cfg_attr(feature = "cloud", sqlx(type_name = "TRANSACTION_VARIANT"))]
 pub enum TransactionVariant {
     Regular,
     System,
@@ -756,7 +758,6 @@ pub struct DustOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[cfg_attr(feature = "cloud", sqlx(type_name = "LEDGER_EVENT_GROUPING"))]
 pub enum LedgerEventGrouping {
     Zswap,
     Dust,

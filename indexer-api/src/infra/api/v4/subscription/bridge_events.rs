@@ -21,6 +21,7 @@ use crate::{
         v4::{
             HexEncoded,
             bridge::{BridgeBalance, BridgeEvent, BridgeEventVariant, BridgePoolSummary},
+            claimable_bridge_balance,
             directives::beta,
         },
     },
@@ -244,6 +245,7 @@ where
         let storage = cx.get_storage::<S>();
         let subscriber = cx.get_subscriber::<B>();
         let ledger_query_limiter = cx.get_ledger_query_limiter();
+        let ledger_state_cache = cx.get_ledger_state_cache();
         let address = address
             .hex_decode::<UnshieldedAddress>()
             .map_err_into_client_error(|| "invalid recipient address")?;
@@ -281,21 +283,7 @@ where
                 // `yield`. Read the highest ledger state under it: a key read before the unbounded
                 // wait could be garbage collected before loading.
                 let _ledger_permit = ledger_query_limiter.acquire().await;
-                match storage
-                    .get_highest_ledger_state()
-                    .await
-                    .map_err_into_server_error(|| "get highest ledger state")?
-                {
-                    Some((_, protocol_version, ledger_state_key)) => {
-                        indexer_common::domain::ledger::LedgerState::load(
-                            &ledger_state_key,
-                            protocol_version.ledger_version(),
-                        )
-                        .map_err_into_server_error(|| "load ledger state")?
-                        .bridge_receiving(address)
-                    }
-                    None => 0,
-                }
+                claimable_bridge_balance(storage, ledger_state_cache, address).await?
             };
             let mut last_balance = initial;
             yield BridgeBalance::from(initial);
@@ -315,21 +303,7 @@ where
                     // a key read before the unbounded wait could be garbage collected before
                     // loading.
                     let _ledger_permit = ledger_query_limiter.acquire().await;
-                    match storage
-                        .get_highest_ledger_state()
-                        .await
-                        .map_err_into_server_error(|| "get highest ledger state (live)")?
-                    {
-                        Some((_, protocol_version, ledger_state_key)) => {
-                            indexer_common::domain::ledger::LedgerState::load(
-                                &ledger_state_key,
-                                protocol_version.ledger_version(),
-                            )
-                            .map_err_into_server_error(|| "load ledger state (live)")?
-                            .bridge_receiving(address)
-                        }
-                        None => 0,
-                    }
+                    claimable_bridge_balance(storage, ledger_state_cache, address).await?
                 };
                 // A wake-up need not change the balance, e.g. for an event already in the initial
                 // balance or several events in one block.

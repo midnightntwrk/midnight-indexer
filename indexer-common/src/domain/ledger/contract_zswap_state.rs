@@ -21,29 +21,26 @@ use crate::{
 use fastrace::trace;
 use midnight_serialize_v1::tagged_deserialize;
 use midnight_storage_core_v1::{
-    arena::{Sp, TypedArenaKey},
+    arena::{ArenaHash, Sp, TypedArenaKey},
     db::DB,
     storage::default_storage,
 };
 use midnight_zswap_v9::ledger::State as ZswapStateV9;
 
-/// Hasher of the ledger DB.
-type Hasher = <v1_1::LedgerDb as DB>::Hasher;
-
 /// A contract's filtered zswap state, resident in the ledger arena.
 ///
 /// Unlike [super::ContractState] this is not version-dispatched, because there is nothing to
-/// dispatch on and nothing to gain: zswap's `State` tags itself `zswap-ledger-state[v5]` in both
-/// ledger v8 and v9, so a key written under either version deserializes as either type and the
+/// dispatch on and nothing to gain: zswap's `State` tags itself `zswap-ledger-state[v5]` in
+/// ledger v8, v9 and v10, so a key written under any of them deserializes as any of the types and the
 /// bytes handed back to clients are the same in both cases — exactly as today, where the stored
 /// blob carries that one tag regardless of the block's protocol version.
 ///
 /// This is sound because the value is never forced: `get_lazy` hands back a lazy pointer without
 /// reading the node, and re-serializing walks the stored node payloads at the byte level. The type
 /// parameter therefore only supplies the tag and the `Storable` bound.
-pub struct ContractZswapState(Sp<ZswapStateV9<v1_1::LedgerDb>, v1_1::LedgerDb>);
+pub struct ContractZswapState<D: DB = v1_1::LedgerDb>(Sp<ZswapStateV9<D>, D>);
 
-impl ContractZswapState {
+impl<D: DB> ContractZswapState<D> {
     /// Load the zswap state at the given arena key, breadth-first prefetching its whole DAG:
     /// re-serializing touches every node, and `pre_fetch` turns that from one round trip per node
     /// into one batched query per DAG level.
@@ -54,7 +51,7 @@ impl ContractZswapState {
     #[trace]
     pub fn load_prefetched(key: &SerializedZswapStateKey) -> Result<Self, Error> {
         let arena_key = Self::arena_key(key)?;
-        let storage = default_storage::<v1_1::LedgerDb>();
+        let storage = default_storage::<D>();
 
         storage.with_backend(|b| b.pre_fetch(arena_key.key.hash(), None, true));
         let zswap_state = storage
@@ -74,8 +71,20 @@ impl ContractZswapState {
 
     pub(super) fn arena_key(
         key: &SerializedZswapStateKey,
-    ) -> Result<TypedArenaKey<ZswapStateV9<v1_1::LedgerDb>, Hasher>, Error> {
+    ) -> Result<TypedArenaKey<ZswapStateV9<D>, D::Hasher>, Error> {
         tagged_deserialize(&mut key.as_ref())
             .map_err(|error| Error::Deserialize("ZswapStateKey", error))
+    }
+}
+
+/// The root of a stored contract zswap state: the hash its key refers to.
+impl TryFrom<&SerializedZswapStateKey> for ArenaHash<<v1_1::LedgerDb as DB>::Hasher> {
+    type Error = Error;
+
+    fn try_from(key: &SerializedZswapStateKey) -> Result<Self, Error> {
+        Ok(ContractZswapState::<v1_1::LedgerDb>::arena_key(key)?
+            .key
+            .hash()
+            .to_owned())
     }
 }

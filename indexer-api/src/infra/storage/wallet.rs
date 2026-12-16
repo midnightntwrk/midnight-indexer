@@ -11,15 +11,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{domain::storage::wallet::WalletStorage, infra::storage::Storage};
+use crate::{domain, infra::storage::WalletStorage};
 use chacha20poly1305::aead::{OsRng, rand_core::RngCore};
 use fastrace::trace;
 use futures::TryFutureExt;
-use indexer_common::domain::{SessionId, ViewingKey};
+use indexer_common::{
+    domain::{SessionId, ViewingKey},
+    infra::pool::sqlite::is_busy_error,
+};
 use indoc::indoc;
 use sqlx::types::{Uuid, time::OffsetDateTime};
+use std::time::Duration;
+use tokio::time::sleep;
 
-impl WalletStorage for Storage {
+impl domain::storage::wallet::WalletStorage for WalletStorage {
     #[trace]
     async fn connect_wallet(
         &self,
@@ -66,7 +71,7 @@ impl WalletStorage for Storage {
             .bind(start_index)
             .bind(OffsetDateTime::now_utc())
             .bind(session_id.expose_secret().as_slice())
-            .execute(&*self.pool)
+            .execute(&*self.write)
             .await?;
 
         Ok(session_id)
@@ -82,7 +87,7 @@ impl WalletStorage for Storage {
 
         sqlx::query(query)
             .bind(session_id.expose_secret().as_slice())
-            .execute(&*self.pool)
+            .execute(&*self.write)
             .await?;
 
         Ok(())
@@ -101,12 +106,14 @@ impl WalletStorage for Storage {
 
         sqlx::query_scalar::<_, Uuid>(query)
             .bind(session_id.expose_secret().as_slice())
-            .fetch_optional(&*self.pool)
+            .fetch_optional(&*self.read)
             .await
     }
 
     #[trace(properties = { "wallet_id": "{wallet_id}" })]
     async fn keep_wallet_active(&self, wallet_id: Uuid) -> Result<(), sqlx::Error> {
+        const RETRY_DELAY: Duration = Duration::from_secs(60);
+
         let query = indoc! {"
             UPDATE wallets
             SET last_active = $1
@@ -114,17 +121,26 @@ impl WalletStorage for Storage {
             AND session_id IS NOT NULL
         "};
 
-        let result = sqlx::query(query)
-            .bind(OffsetDateTime::now_utc())
-            .bind(wallet_id)
-            .execute(&*self.pool)
-            .map_ok(|_| ())
-            .await;
+        let update = || {
+            sqlx::query(query)
+                .bind(OffsetDateTime::now_utc())
+                .bind(wallet_id)
+                .execute(&*self.write)
+                .map_ok(|_| ())
+        };
 
-        #[cfg(feature = "cloud")]
-        let result = result.or_else(|error| {
-            indexer_common::infra::sqlx::postgres::ignore_deadlock_detected(error, || ())
-        });
+        // A writer busy past busy_timeout does not fail the request. But the keep-alive is retried
+        // a minute apart until it lands rather than skipped: the next one is a whole
+        // keep_wallet_alive_interval away, and skipping two would let the session run into
+        // active_wallets_ttl while its subscription is still open.
+        let mut result = update().await;
+        let mut attempt = 1;
+        while matches!(&result, Err(error) if is_busy_error(error)) {
+            log::warn!(wallet_id:%, attempt; "sqlite writer is busy, retrying keep_wallet_active");
+            sleep(RETRY_DELAY).await;
+            result = update().await;
+            attempt += 1;
+        }
 
         result
     }

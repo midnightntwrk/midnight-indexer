@@ -20,3 +20,11 @@ paths = [
   # Token-type hashes and owner addresses from a block-scanner run.
   '''^qa/tests/data/static/qanet/unshielded-token-types\.jsonc$''',
 ]
+
+[[allowlists]]
+description = "Decode fixtures: blocks recorded from public nodes"
+targetRules = ["generic-api-key"]
+paths = [
+  # Hex-encoded headers, extrinsics, storage values and runtime metadata.
+  '''^chain-indexer/tests/fixtures/decode/[^/]+\.json$''',
+]

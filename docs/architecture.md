@@ -7,15 +7,19 @@ and the parts that aren't obvious from the component list.
 ## Data flow
 
 ```
-node ──subxt──▶ chain-indexer ──writes──▶ DB ◀─reads/writes─▶ indexer-api ──GraphQL──▶ clients / wallets
-                     │                    ▲
-                     └──event (IDs)──▶ NATS ──▶ wallet-indexer ──writes relevant txs──┘
+node ──archive JSON-RPC──▶ chain-indexer ──writes──▶ DB ◀─reads/writes─▶ indexer-api ──GraphQL──▶ clients / wallets
+                              │                    ▲
+                              └──event (IDs)──▶ channels ──▶ wallet-indexer ──writes relevant txs──┘
 ```
 
-- **chain-indexer** is the **single writer**. It subscribes to the node over subxt (a
-  finalized-block subscription), applies each block to its **own** `LedgerState` - recomputing and
+All four components run in the one `midnight-indexer` process; "DB" is its two SQLite files, the
+indexer DB and the ledger DB, and "channels" are in-process broadcast channels.
+
+- **chain-indexer** is the **single writer**. It sources finalized blocks from the node through
+  the new JSON-RPC spec (see [Block sourcing](#block-sourcing)), applies each block to its **own**
+  `LedgerState` - recomputing and
   [guarding the merkle roots](./testing.md) - and writes blocks, transactions and ledger state to
-  the DB. Only one may run per environment (two would race the DB). It publishes small indexing
+  the DB. Only one process may use a given pair of database files. It publishes small indexing
   events (`BlockIndexed`, `UnshieldedUtxoIndexed`).
 - **wallet-indexer** does the per-wallet work **asynchronously in the background** - the
   least-obvious component. It subscribes to `BlockIndexed` (the new-data signal) and polls the
@@ -31,25 +35,79 @@ node ──subxt──▶ chain-indexer ──writes──▶ DB ◀─reads/wri
   relevant transactions.
 - **spo-indexer** indexes stake-pool data via Blockfrost.
 
-## NATS is a signal bus, not a data bus
+## Block sourcing
 
-NATS carries **small event messages - IDs only** (block ID, transaction ID, wallet); the data
-itself stays in the DB. So the queue stays light regardless of chain size. Ledger state used to
-live in NATS and was **moved to the DB** (more reliable across abrupt restarts) - NATS remains for
-messaging only.
+chain-indexer gets its blocks from a pipeline that runs ahead of indexing:
 
-Deployed clusters run a **NATS quorum of 3** and typically **2 wallet-indexer** replicas for
-redundancy, alongside the single chain-indexer and the HPA'd indexer-api.
+```
+Finalized ─▶ Chunk ─▶ Resolve ─▶ Source ─▶ Verify ─▶ Emit ─▶ Decode (CPU pool) ─▶ indexing
+```
 
-## Run modes
+- **Finalized** follows the node's finalized blocks with one `chainHead_v1_follow` subscription.
+- **Chunk** splits the heights still to index into chunks of up to `source_chunk_size` blocks;
+  **Resolve** maps their heights to hashes with `archive_v1_hashByHeight`. Each request also asks
+  for the node's finalized height, and a height the node has not finalized, or with no block or
+  several, is retried.
+- **Source** fetches each block's header, body and storage (events, `StateKey`, the D-Parameter,
+  authority-set and terms-and-conditions hashes) with batched `archive_v1_*` calls, up to
+  `source_chunks_ahead` chunks at once, and checks that each header hashes to its block's hash.
+  Values that rarely change (authority sets, terms and conditions, runtime metadata) are fetched
+  only where their storage hash or the runtime changes.
+- **Verify** checks that every block links to its parent, and that a chunk ending at the finalized
+  height ends with the finalized block. A chunk's last block is held back until the next chunk
+  links to it, unless it is the finalized block. A chunk that does not link is retried.
+- **Emit** hands verified chunks on in height order; **Decode** turns them into blocks on a
+  dedicated pool of `decode_cpu_threads` threads, chunks in parallel, blocks in order. It hashes
+  each transaction from its bytes, and deserializes each regular transaction in the decoding
+  thread's own in-memory storage for its identifiers and contract actions, so indexing only applies
+  transactions to the ledger state.
+- Indexing then applies blocks one at a time.
 
-- **cloud** - the four services (chain-indexer, indexer-api, wallet-indexer, spo-indexer) +
-  PostgreSQL + NATS, as separate images. This is what runs in Kubernetes.
-- **standalone** - one `indexer-standalone` binary with SQLite and an **in-memory** pub/sub in
-  place of NATS. For local dev / single-operator use.
+A node outage does not end the indexer: lost connections are replaced, retrying until the node is
+reachable again, and sourcing resumes after the last block emitted. After every
+`reconnect_max_attempts` failed tries the node counts as unreachable and an error is logged;
+`indexer_node_connected` and `indexer_node_unreachable_seconds` show the outage.
 
-The messaging seam is `indexer-common`'s `pub_sub` (NATS for cloud, in-memory channels for
-standalone); the SQL migrations also live in `indexer-common/migrations`.
+The node must run with **`--state-pruning archive`**: the `archive_v1_*` methods exist only on
+archive nodes, and chain-indexer refuses to start without them, naming the missing methods. All
+calls go over one WebSocket connection, batched up to `rpc_batch_size` calls with up to
+`rpc_batches_in_flight` batches in flight.
+
+**Memory** is bounded in blocks: at most `source_chunks_ahead` chunks being sourced, as many
+waiting for decode, the one the sourcing holds while waiting to hand it on, the chunks decoding
+at once (two when `source_chunk_size` is at least the number of decode threads) and the one chunk
+being indexed, each of at most `source_chunk_size` blocks, plus one block held back until the
+next chunk confirms it: (8 + 8 + 1 + 2 + 1) × 64 + 1 ≈ 1,300 blocks with the defaults.
+
+How fast blocks can be sourced depends mostly on the node. `just source-throughput <url>` measures
+the pipeline alone against a node, with per-interval rates and per-block sizes.
+
+## The channels carry signals, not data
+
+The channels carry **small event messages - IDs only** (block ID, transaction ID, wallet); the
+data itself stays in the DB, so they stay light regardless of chain size. The ledger state lives
+in the ledger DB.
+
+The messaging seam is `indexer-common`'s `pub_sub` (in-memory broadcast channels); the SQL
+migrations also live in `indexer-common/migrations`.
+
+## One process, supervised
+
+`midnight-indexer` runs the four components in one Tokio runtime under a supervisor
+(`midnight-indexer/src/supervisor.rs`):
+
+- **chain-indexer** is fatal: an error ends the process with exit code 1.
+- **indexer-api**, **wallet-indexer** and **spo-indexer** are restarted on error, with backoff
+  from 1 s doubling to 60 s, each restart logged and counted in `component_restarts_total`. They
+  share no in-memory state with indexing beyond pools and caches, so a restart is safe.
+- A **panic** in any component exits 1: an unwind does not reset storage-core's in-memory state,
+  so continuing could run on a bad state.
+- **SIGTERM** shuts every component down gracefully and exits 0; what still runs 60 s later is
+  aborted.
+
+The API reads through `query_only` pools of its own and a read-only ledger storage, so its queries
+cannot write, nor hold the connections the indexers write through. See
+[Operating the indexer](./operations.md) for what this means for deployment.
 
 ## What the chain-indexer follows: the outcome on chain
 

@@ -16,6 +16,7 @@
 - [ ] Key commits have useful messages
 - [ ] All check jobs of the CI have succeeded
 - [ ] Self-reviewed the diff
+- [ ] Run agentic review against these changes: <!-- skill used, e.g. /code-review -->
 - [ ] Reviewer requested
 - [ ] Update README.md file (if relevant)
 - [ ] Update documentation (if relevant)

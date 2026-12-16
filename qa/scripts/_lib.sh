@@ -72,10 +72,10 @@ resolve_indexer_image() {
 
         # `docker manifest inspect` asks the registry without downloading the image.
         for registry in $registries; do
-            if docker manifest inspect "${registry}/indexer-api:${candidate}" >/dev/null 2>&1; then
+            if docker manifest inspect "${registry}/midnight-indexer:${candidate}" >/dev/null 2>&1; then
                 export INDEXER_TAG="$candidate"
                 export IMAGE_REGISTRY="$registry"
-                echo "Using indexer images ${registry}/*:${candidate}"
+                echo "Using indexer image ${registry}/midnight-indexer:${candidate}"
                 return 0
             fi
         done
@@ -89,43 +89,44 @@ resolve_indexer_image() {
     return 1
 }
 
-# Derive Docker Compose project name the same way Docker Compose does
-# (basename of cwd, lowercased, dots stripped, hyphens kept).
+# Derive the Docker Compose project name the way Docker Compose does: COMPOSE_PROJECT_NAME if
+# set, else the basename of the cwd; lowercased, keeping only [a-z0-9_-].
 derive_docker_project_name() {
-    local project_dir
-    project_dir=$(basename "$(pwd)")
-    echo "$project_dir" | tr '[:upper:]' '[:lower:]' | sed 's/\.//g'
+    local name="${COMPOSE_PROJECT_NAME:-$(basename "$(pwd)")}"
+    echo "$name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g'
 }
 
-# Tear down any prior compose stack and the associated node_data volume.
+# Tear down any prior compose stack and its node_data and indexer_data volumes. The indexer's
+# databases describe the chain in node_data, so a new chain needs them removed with it.
 # Args: $1 = docker-compose project name (used to scope volume cleanup).
 teardown_prior_stack() {
     local project_name="$1"
 
     echo "Tearing down any prior compose stack..."
-    docker compose --profile cloud down --remove-orphans 2>&1 \
+    docker compose down --remove-orphans 2>&1 \
         || echo "[startup] No prior stack to remove (normal on first run; if docker daemon is down, subsequent steps will fail)."
 
-    # Belt-and-suspenders: stop any container still holding the node_data volume.
-    # `docker volume rm` has no force flag — the volume can only be removed once no
-    # container references it.
-    local volume_users
-    volume_users=$(docker ps -a -q --filter volume="${project_name}_node_data" 2>/dev/null)
-    if [ -n "$volume_users" ]; then
-        echo "Removing containers still holding node_data volume..."
-        docker rm -f $volume_users
-    fi
+    local name
+    for name in node_data indexer_data; do
+        # Belt-and-suspenders: stop any container still holding the volume.
+        # `docker volume rm` has no force flag — the volume can only be removed once no
+        # container references it.
+        local volume_users
+        volume_users=$(docker ps -a -q --filter volume="${project_name}_${name}" 2>/dev/null)
+        if [ -n "$volume_users" ]; then
+            echo "Removing containers still holding the ${name} volume..."
+            docker rm -f $volume_users
+        fi
 
-    if docker volume ls | grep -q "${project_name}_node_data"; then
-        local volumes
-        volumes=$(docker volume ls | grep "${project_name}_node_data" | awk -F " " '{print $2}')
-        for volume in $volumes; do
-            docker volume rm $volume
-        done
-        echo "Named volumes removed."
-    else
-        echo "No named volumes to remove."
-    fi
+        # By its exact name: a substring match would also remove another project's volume
+        # whose name merely contains this one.
+        if docker volume inspect "${project_name}_${name}" >/dev/null 2>&1; then
+            docker volume rm "${project_name}_${name}"
+            echo "Named ${name} volume removed."
+        else
+            echo "No named ${name} volume to remove."
+        fi
+    done
 }
 
 # Poll the indexer /ready endpoint until it responds or the budget is spent.
@@ -133,7 +134,7 @@ teardown_prior_stack() {
 # in a couple of seconds; the budget only bounds genuinely slow cold starts
 # (image pulls plus initial chain catch-up), which exceeded the old 20s cap.
 # Override the budget with INDEXER_READY_TIMEOUT_SECONDS. Exits non-zero on
-# timeout after dumping container state and indexer-api logs.
+# timeout after dumping container state and indexer logs.
 wait_for_indexer_ready() {
     local budget="${INDEXER_READY_TIMEOUT_SECONDS:-120}"
     local interval=2
@@ -154,9 +155,9 @@ wait_for_indexer_ready() {
     done
     if [ "$ready" -ne 1 ]; then
         echo "ERROR: Indexer API did not become ready within ${budget}s. Dumping container state:"
-        docker compose --profile cloud ps
-        echo "Last 50 lines of indexer-api logs:"
-        docker compose --profile cloud logs --tail=50 indexer-api 2>&1 || true
+        docker compose ps
+        echo "Last 50 lines of indexer logs:"
+        docker compose logs --tail=50 indexer 2>&1 || true
         exit 1
     fi
 }

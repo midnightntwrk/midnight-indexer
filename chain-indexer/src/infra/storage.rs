@@ -22,43 +22,29 @@ use indexer_common::{
     domain::{
         BlockHash, ByteVec, ContractAttributes, ContractBalance, LedgerEvent,
         LedgerEventAttributes, LedgerEventGrouping, ProtocolVersion, SerializedContractAddress,
-        SerializedContractStateKey, SerializedLedgerStateKey, TermsAndConditionsHash,
-        UnshieldedUtxo, bridge::BridgeEvent,
+        SerializedContractStateKey, SerializedLedgerStateKey, SerializedZswapStateKey,
+        TermsAndConditionsHash, UnshieldedUtxo, bridge::BridgeEvent,
     },
+    error::BoxError,
     infra::sqlx::U128BeBytes,
+    startup::{Entry, Journal, Value},
 };
 use indoc::indoc;
 use log::debug;
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Type, types::Json};
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, time::SystemTime};
 
-#[cfg(feature = "cloud")]
-/// Sqlx transaction for Postgres.
-type SqlxTransaction = sqlx::Transaction<'static, sqlx::Postgres>;
-
-#[cfg(feature = "standalone")]
 /// Sqlx transaction for Sqlite.
 type SqlxTransaction = sqlx::Transaction<'static, sqlx::Sqlite>;
 
-/// Unified storage implementation for PostgreSQL (cloud) and SQLite (standalone). Uses Cargo
-/// features to select the appropriate database backend at build time.
+/// Storage implementation on SQLite.
 #[derive(Debug, Clone)]
 pub struct Storage {
-    #[cfg(feature = "cloud")]
-    pool: indexer_common::infra::pool::postgres::PostgresPool,
-
-    #[cfg(feature = "standalone")]
     pool: indexer_common::infra::pool::sqlite::SqlitePool,
 }
 
 impl Storage {
-    #[cfg(feature = "cloud")]
-    pub fn new(pool: indexer_common::infra::pool::postgres::PostgresPool) -> Self {
-        Self { pool }
-    }
-
-    #[cfg(feature = "standalone")]
     pub fn new(pool: indexer_common::infra::pool::sqlite::SqlitePool) -> Self {
         Self { pool }
     }
@@ -214,14 +200,6 @@ impl domain::storage::Storage for Storage {
     async fn get_latest_contract_actions(
         &self,
     ) -> Result<Vec<(u64, LatestContractAction)>, sqlx::Error> {
-        #[cfg(feature = "cloud")]
-        let query = indoc! {"
-            SELECT DISTINCT ON (address) id, address, state_key
-            FROM contract_actions
-            ORDER BY address, id DESC
-        "};
-
-        #[cfg(feature = "standalone")]
         let query = indoc! {"
             SELECT id, address, state_key
             FROM contract_actions
@@ -300,10 +278,62 @@ impl domain::storage::Storage for Storage {
             })
             .transpose()
     }
+
+    async fn get_contract_state_keys(
+        &self,
+    ) -> Result<
+        (
+            Vec<SerializedContractStateKey>,
+            Vec<SerializedZswapStateKey>,
+        ),
+        sqlx::Error,
+    > {
+        let state_keys = indoc! {"
+            SELECT state_key FROM contract_actions WHERE state_key IS NOT NULL
+            UNION
+            SELECT state_key FROM contract_action_translations
+        "};
+        let zswap_state_keys = indoc! {"
+            SELECT DISTINCT zswap_state_key
+            FROM contract_actions
+            WHERE zswap_state_key IS NOT NULL
+        "};
+        let (state_keys, zswap_state_keys) = tokio::try_join!(
+            sqlx::query_as::<_, (Vec<u8>,)>(state_keys).fetch_all(&*self.pool),
+            sqlx::query_as::<_, (Vec<u8>,)>(zswap_state_keys).fetch_all(&*self.pool),
+        )?;
+
+        Ok((
+            state_keys.into_iter().map(|(key,)| key.into()).collect(),
+            zswap_state_keys
+                .into_iter()
+                .map(|(key,)| key.into())
+                .collect(),
+        ))
+    }
+}
+
+/// The journal of startup tasks, in the indexer database.
+impl Journal for Storage {
+    async fn latest(&self, id: &str) -> Result<Option<Entry<Value>>, BoxError> {
+        self.pool.latest(id).await
+    }
+
+    async fn append(
+        &self,
+        id: &str,
+        version: u32,
+        state: Value,
+        started_at: SystemTime,
+        ended_at: SystemTime,
+    ) -> Result<(), BoxError> {
+        self.pool
+            .append(id, version, state, started_at, ended_at)
+            .await
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[cfg_attr(feature = "cloud", sqlx(type_name = "CONTRACT_ACTION_VARIANT"))]
 enum ContractActionVariant {
     Deploy,
     Call,
@@ -321,7 +351,6 @@ impl From<&ContractAttributes> for ContractActionVariant {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[cfg_attr(feature = "cloud", sqlx(type_name = "LEDGER_EVENT_VARIANT"))]
 pub enum LedgerEventVariant {
     ZswapInput,
     ZswapOutput,
@@ -511,24 +540,6 @@ async fn save_regular_transaction(
     block_id: i64,
     tx: &mut SqlxTransaction,
 ) -> Result<u64, sqlx::Error> {
-    #[cfg(feature = "cloud")]
-    let query = indoc! {"
-        INSERT INTO regular_transactions (
-            id,
-            transaction_result,
-            zswap_merkle_tree_root,
-            zswap_start_index,
-            zswap_end_index,
-            dust_commitment_start_index,
-            dust_commitment_end_index,
-            dust_generation_start_index,
-            dust_generation_end_index,
-            paid_fees,
-            estimated_fees,
-            identifiers
-        )
-    "};
-    #[cfg(feature = "standalone")]
     let query = indoc! {"
         INSERT INTO regular_transactions (
             id,
@@ -558,8 +569,6 @@ async fn save_regular_transaction(
                 .push_bind(transaction.dust_generation_end_index as i64)
                 .push_bind(U128BeBytes::from(transaction.paid_fees))
                 .push_bind(U128BeBytes::from(transaction.estimated_fees));
-            #[cfg(feature = "cloud")]
-            q.push_bind(&transaction.identifiers);
         })
         .push(" RETURNING id")
         .build_query_as::<(i64,)>()
@@ -567,7 +576,6 @@ async fn save_regular_transaction(
         .map_ok(|(id,)| id)
         .await?;
 
-    #[cfg(feature = "standalone")]
     save_identifiers(&transaction.identifiers, transaction_id, tx).await?;
 
     let contract_action_ids =
@@ -627,8 +635,8 @@ async fn save_system_transaction(
     .await
 }
 
-/// Rows per contract state translation insert: three binds each, within the bind limits of SQLite
-/// (32,766) and Postgres (65,535).
+/// Rows per contract state translation insert: three binds each, within SQLite's bind limit
+/// (32,766).
 const CONTRACT_STATE_TRANSLATION_CHUNK: usize = 1_000;
 
 /// Save the given contract state translations against the block `block_id`, `chunk_size` rows per
@@ -802,71 +810,31 @@ async fn save_spent_unshielded_utxos(
 
     let rows_affected;
 
-    #[cfg(feature = "cloud")]
     {
+        // One indexed update per UTXO. With the pairs in a CTE and a correlated EXISTS (or a
+        // row-value IN), SQLite drives the update from `unshielded_spending_idx` and visits
+        // every unspent row, probing the pairs for each: over 1s per spending transaction on a
+        // large table. Equality on (intent_hash, output_index) hits `unshielded_utxos_live_key`
+        // instead.
         let query = indoc! {"
             UPDATE unshielded_utxos
             SET spending_transaction_id = $1
-            WHERE (intent_hash, output_index) IN (
-                SELECT * FROM UNNEST($2::BYTEA[], $3::BIGINT[])
-            )
+            WHERE intent_hash = $2
+            AND output_index = $3
             AND spending_transaction_id IS NULL
         "};
 
-        let (intent_hashes, output_indices) = utxos
-            .iter()
-            .map(|utxo| (utxo.intent_hash.as_ref(), utxo.output_index as i64))
-            .unzip::<_, _, Vec<_>, Vec<_>>();
-
-        rows_affected = sqlx::query(query)
-            .bind(transaction_id)
-            .bind(&intent_hashes)
-            .bind(&output_indices)
-            .execute(&mut **tx)
-            .await?
-            .rows_affected();
-    }
-
-    #[cfg(feature = "standalone")]
-    {
-        let mut query = QueryBuilder::new(indoc! {"
-            WITH pairs(intent_hash, output_index) AS (
-        "});
-
-        let (first, rest) = utxos.split_first().unwrap(); // utxos is non-empty!
-        query
-            .push("SELECT ")
-            .push_bind(first.intent_hash.as_ref())
-            .push(", ")
-            .push_bind(first.output_index as i64);
-        for utxo in rest {
-            query
-                .push(" UNION ALL SELECT ")
-                .push_bind(utxo.intent_hash.as_ref())
-                .push(", ")
-                .push_bind(utxo.output_index as i64);
+        let mut affected = 0;
+        for utxo in utxos {
+            affected += sqlx::query(query)
+                .bind(transaction_id)
+                .bind(utxo.intent_hash.as_ref())
+                .bind(utxo.output_index as i64)
+                .execute(&mut **tx)
+                .await?
+                .rows_affected();
         }
-
-        rows_affected = query
-            .push(indoc! {"
-                )
-                UPDATE unshielded_utxos
-                SET spending_transaction_id =
-            "})
-            .push_bind(transaction_id)
-            .push(indoc! {"
-                WHERE EXISTS (
-                    SELECT 1
-                    FROM pairs
-                    WHERE intent_hash = unshielded_utxos.intent_hash
-                    AND output_index = unshielded_utxos.output_index
-                )
-                AND spending_transaction_id IS NULL
-            "})
-            .build()
-            .execute(&mut **tx)
-            .await?
-            .rows_affected();
+        rows_affected = affected;
     }
 
     if rows_affected != utxos.len() as u64 {
@@ -934,7 +902,7 @@ async fn save_ledger_events(
     );
     qb.push(" RETURNING id");
 
-    // SQLite + Postgres both return RETURNING rows in the order the rows
+    // SQLite returns RETURNING rows in the order the rows
     // were inserted (the multi-row INSERT is one statement so row order is
     // deterministic), so we can zip ids back onto ledger_events by index.
     let inserted_ids = qb.build_query_as::<(i64,)>().fetch_all(&mut **tx).await?;
@@ -1244,7 +1212,6 @@ async fn save_contract_balances(
     Ok(())
 }
 
-#[cfg(feature = "standalone")]
 async fn save_identifiers(
     identifiers: &[indexer_common::domain::SerializedTransactionIdentifier],
     transaction_id: i64,
@@ -1845,28 +1812,11 @@ mod contract_event_correlation_tests {
     }
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod contract_state_translation_tests {
-    use super::*;
+    use super::{testing::storage, *};
     use crate::domain::storage::Storage as _;
-    use indexer_common::infra::{
-        migrations,
-        pool::sqlite::{self, SqlitePool},
-    };
-
-    /// A migrated SQLite database and a `Storage` over it.
-    async fn storage() -> (tempfile::TempDir, SqlitePool, Storage) {
-        let dir = tempfile::tempdir().expect("create tempdir");
-        let url = dir.path().join("indexer.sqlite").display().to_string();
-        let pool = SqlitePool::new(sqlite::Config::with_url(url))
-            .await
-            .expect("create pool");
-        migrations::sqlite::run(&pool)
-            .await
-            .expect("run migrations");
-        let storage = Storage::new(pool.clone());
-        (dir, pool, storage)
-    }
+    use indexer_common::infra::pool::sqlite::SqlitePool;
 
     fn hash(seed: u32) -> Vec<u8> {
         let mut hash = [0; 32];
@@ -1988,6 +1938,56 @@ mod contract_state_translation_tests {
         );
     }
 
+    /// The roots the pinning backfill pins: every contract state key once, from the actions and
+    /// their translations, and every contract zswap state key once.
+    #[tokio::test]
+    async fn contract_state_keys_are_every_stored_key_once() {
+        let (_dir, pool, storage) = storage().await;
+        let block = insert_block(&pool, 1).await;
+        let tx_id = insert_transaction(&pool, block, 1).await;
+        let a = insert_contract_action(&pool, tx_id, &[1; 32], Some(&[0xa1])).await;
+        let b = insert_contract_action(&pool, tx_id, &[1; 32], Some(&[0xa1])).await;
+        let c = insert_contract_action(&pool, tx_id, &[2; 32], None).await;
+        for (action, zswap_state_key) in [(a, [0xc1]), (b, [0xc1]), (c, [0xc2])] {
+            sqlx::query("UPDATE contract_actions SET zswap_state_key = $1 WHERE id = $2")
+                .bind(zswap_state_key.as_slice())
+                .bind(action)
+                .execute(&*pool)
+                .await
+                .expect("set zswap state key");
+        }
+        let fork_block = insert_block(&pool, 2).await;
+        let translations = [
+            (a as u64, ContractStateTranslation(vec![0xa9].into())),
+            (b as u64, ContractStateTranslation(vec![0xa1].into())),
+        ];
+        let mut tx = storage.pool.begin().await.expect("begin");
+        save_contract_state_translations(&translations, fork_block, 2, &mut tx)
+            .await
+            .expect("save translations");
+        tx.commit().await.expect("commit");
+
+        let (state_keys, zswap_state_keys) = storage
+            .get_contract_state_keys()
+            .await
+            .expect("get contract state keys");
+        let sorted = |keys: Vec<Vec<u8>>| {
+            let mut keys = keys;
+            keys.sort();
+            keys
+        };
+        assert_eq!(
+            sorted(state_keys.into_iter().map(|key| key.0.0).collect()),
+            [vec![0xa1], vec![0xa9]],
+            "action and translation keys, each once"
+        );
+        assert_eq!(
+            sorted(zswap_state_keys.into_iter().map(|key| key.0.0).collect()),
+            [vec![0xc1], vec![0xc2]],
+            "zswap state keys, each once"
+        );
+    }
+
     /// Translations are inserted in chunks; a failed insert leaves no rows.
     #[tokio::test]
     async fn translations_are_inserted_in_chunks_and_a_shortfall_rolls_back() {
@@ -2035,3 +2035,51 @@ mod contract_state_translation_tests {
             .expect("no translations");
     }
 }
+
+#[cfg(test)]
+mod system_parameters_tests {
+    use super::testing::storage;
+    use crate::domain::storage::Storage as _;
+
+    /// An empty database has no system parameters.
+    #[tokio::test]
+    async fn latest_system_parameters_are_none_when_empty() {
+        let (_dir, _pool, storage) = storage().await;
+
+        let (d_parameter, terms_and_conditions) = tokio::join!(
+            storage.get_latest_d_parameter(),
+            storage.get_latest_terms_and_conditions(),
+        );
+        assert_eq!(d_parameter.expect("get latest D-parameter"), None);
+        assert_eq!(
+            terms_and_conditions.expect("get latest terms and conditions"),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::Storage;
+    use indexer_common::infra::{
+        migrations,
+        pool::sqlite::{self, SqlitePool},
+    };
+
+    /// A migrated SQLite database and a `Storage` over it.
+    pub(crate) async fn storage() -> (tempfile::TempDir, SqlitePool, Storage) {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let url = dir.path().join("indexer.sqlite").display().to_string();
+        let pool = SqlitePool::new(sqlite::Config::with_url(url))
+            .await
+            .expect("create pool");
+        migrations::sqlite::run(&pool)
+            .await
+            .expect("run migrations");
+        let storage = Storage::new(pool.clone());
+        (dir, pool, storage)
+    }
+}
+
+#[cfg(test)]
+mod unshielded_utxo;

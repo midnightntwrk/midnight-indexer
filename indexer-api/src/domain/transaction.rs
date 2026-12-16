@@ -56,7 +56,7 @@ pub struct RegularTransaction {
     pub transaction_result: TransactionResult,
 
     #[debug(skip)]
-    #[cfg_attr(feature = "standalone", sqlx(skip))]
+    #[sqlx(skip)]
     pub identifiers: Vec<SerializedTransactionIdentifier>,
 
     #[debug(skip)]
