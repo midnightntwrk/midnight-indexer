@@ -16,7 +16,7 @@ use crate::{
     infra::api::{ApiResult, ContextExt, ResultExt},
 };
 use async_graphql::{ComplexObject, Context, SimpleObject};
-use indexer_common::domain::BlockNumber;
+use indexer_common::domain::{BlockNumber, id};
 use std::marker::PhantomData;
 
 /// The network the indexer serves.
@@ -25,6 +25,10 @@ use std::marker::PhantomData;
 pub struct Network<S: Storage> {
     /// The network id, such as `preview`, `preprod` or `mainnet`.
     id: String,
+    /// The version of the numbering of contract action, ledger event and bridge event ids. Ids
+    /// and cursors stored under another version name other items: discard them and resync.
+    /// Indexers without this field number them as version 1.
+    identifier_version: u32,
     #[graphql(skip)]
     _s: PhantomData<S>,
 }
@@ -33,6 +37,7 @@ impl<S: Storage> Network<S> {
     pub fn new(id: String) -> Self {
         Self {
             id,
+            identifier_version: id::VERSION,
             _s: PhantomData,
         }
     }

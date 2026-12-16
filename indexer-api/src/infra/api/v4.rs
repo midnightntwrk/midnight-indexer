@@ -731,8 +731,8 @@ mod tests {
         });
     }
 
-    /// `network` serves the configured id and the stored protocol version history in height
-    /// order, across ledger versions and with a return to an earlier version.
+    /// `network` serves the configured id, the identifier version and the stored protocol version
+    /// history in height order, across ledger versions and with a return to an earlier version.
     #[tokio::test]
     async fn network_serves_id_and_protocol_versions() {
         use crate::infra::storage::Storage;
@@ -778,7 +778,7 @@ mod tests {
             .finish();
         let response = schema
             .execute(
-                "{ network { id protocolVersions { protocolVersion ledgerVersion blockHeight } } }",
+                "{ network { id identifierVersion protocolVersions { protocolVersion ledgerVersion blockHeight } } }",
             )
             .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
@@ -787,6 +787,7 @@ mod tests {
             json!({
                 "network": {
                     "id": "preview",
+                    "identifierVersion": 2,
                     "protocolVersions": [
                         { "protocolVersion": 1000000, "ledgerVersion": 8, "blockHeight": 0 },
                         { "protocolVersion": 2000000, "ledgerVersion": 9, "blockHeight": 1 },

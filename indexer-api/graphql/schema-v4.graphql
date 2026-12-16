@@ -1237,6 +1237,12 @@ type Network {
 	"""
 	id: String!
 	"""
+	The version of the numbering of contract action, ledger event and bridge event ids. Ids
+	and cursors stored under another version name other items: discard them and resync.
+	Indexers without this field number them as version 1.
+	"""
+	identifierVersion: Int!
+	"""
 	The history of protocol versions, in height order: one entry for the first block of each
 	run of a version, genesis included. A version appears again if the chain returns to it, so
 	neither protocol nor ledger versions are certain to rise.
@@ -1340,7 +1346,8 @@ type ProtocolVersion {
 
 type Query {
 	"""
-	The network the indexer serves: its id and the history of its protocol versions.
+	The network the indexer serves: its id, its identifier version and the history of its
+	protocol versions.
 	"""
 	network: Network!
 	"""
