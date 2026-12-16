@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - *(spo-indexer)* Accept a missing candidateRegistrations field (#1850)
 - Align standalone mode with cloud (#1851)
 - *(qa)* Make CI test reports visible and stop runs overwriting them (#1870)
+- Upgrade runtime image packages on every build (#1892)
 
 ### 🚜 Refactor
 
