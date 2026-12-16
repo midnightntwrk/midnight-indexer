@@ -245,7 +245,7 @@ impl Chain {
         let start = Instant::now();
         let (block, transactions) = id::assign(self.next, block, transactions, ledger_state_key);
         self.storage
-            .save_block(block, transactions, None, &[])
+            .save_block(block, transactions, false, None, &[])
             .await
             .expect("save block");
         let elapsed = start.elapsed();

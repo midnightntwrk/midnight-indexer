@@ -17,11 +17,11 @@ use crate::domain::{LedgerState, storage::Storage};
 pub use indexer_common::startup::run;
 use indexer_common::{
     domain::{
-        BlockNumber, SerializedContractStateKey, SerializedZswapStateKey,
+        BlockNumber, NetworkId, SerializedContractStateKey, SerializedZswapStateKey,
         ledger::{ArenaHash, Error},
     },
     error::BoxError,
-    startup::{BoxFuture, CancellationToken, Entry, Task, Value},
+    startup::{BoxFuture, CancellationToken, Entry, Journal, Task, Value},
     version::git_sha,
 };
 use itertools::Itertools;
@@ -216,6 +216,86 @@ impl<S: Sync> Task<S> for Build {
     }
 }
 
+/// Journals the network the indexer database is indexed for on its first start, and refuses to
+/// start for another network: the database holds the journaled network's data. Refuses a database
+/// holding blocks but no journaled network too: indexed by a version that recorded neither the
+/// network nor the history of protocol versions, it must be reindexed.
+pub(super) struct Network {
+    pub(super) network_id: NetworkId,
+    /// The highest stored block's height, `None` if there is none.
+    pub(super) highest_block_height: Option<BlockNumber>,
+}
+
+impl Network {
+    /// Refuse the database as the task would, without journaling anything: for a check before the
+    /// startup plan that journals the network runs.
+    pub(super) async fn check(&self, journal: &impl Journal) -> Result<(), BoxError> {
+        let journaled = journal
+            .latest(<Self as Task<()>>::ID)
+            .await?
+            .map(|entry| <Self as Task<()>>::read_state(entry.version, entry.state))
+            .transpose()?;
+        self.pending(journaled.as_deref()).map(|_| ())
+    }
+
+    /// Whether the network is still to be journaled, given the journaled one, `None` if there is
+    /// none. Fails if the configured network differs from the journaled one, or if none is
+    /// journaled but blocks are stored.
+    fn pending(&self, journaled: Option<&str>) -> Result<bool, BoxError> {
+        match (journaled, self.highest_block_height) {
+            (None, None) => Ok(true),
+            (None, Some(highest_block_height)) => Err(format!(
+                concat!(
+                    "the indexer database holds blocks up to height {highest_block_height} but no ",
+                    "network: indexed by a version that recorded neither its network nor the ",
+                    "history of protocol versions. Wipe both the indexer database and the ledger ",
+                    "DB and reindex"
+                ),
+                highest_block_height = highest_block_height,
+            )
+            .into()),
+            (Some(journaled), _) if journaled == &*self.network_id => Ok(false),
+            (Some(journaled), _) => Err(format!(
+                concat!(
+                    "the indexer database was indexed for network {journaled}, but network ",
+                    "{configured} is configured: either use the data directory of network ",
+                    "{configured}, or wipe both the indexer database and the ledger DB and ",
+                    "reindex"
+                ),
+                journaled = journaled,
+                configured = self.network_id,
+            )
+            .into()),
+        }
+    }
+}
+
+impl<S: Sync> Task<S> for Network {
+    const ID: &'static str = "indexer/network";
+    /// The network id.
+    type State = String;
+
+    /// Pending on the first start only. Fails if the configured network differs from the journaled
+    /// one, or if none is journaled but blocks are stored.
+    fn is_pending<'a>(
+        &'a self,
+        _context: &'a S,
+        previous: Option<&'a Entry<Self::State>>,
+    ) -> BoxFuture<'a, bool> {
+        let pending = self.pending(previous.map(|previous| previous.state.as_str()));
+        Box::pin(async move { pending })
+    }
+
+    fn run<'a>(
+        &'a self,
+        _context: &'a S,
+        _previous: Option<&'a Entry<Self::State>>,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Self::State> {
+        Box::pin(async move { Ok(self.network_id.to_string()) })
+    }
+}
+
 /// Fails if contract actions without contract state keys exist. Checking scans every contract
 /// action, so once passed it is journaled and not run again: such actions can only predate it.
 pub(super) struct EnsureContractStateKeys;
@@ -350,15 +430,16 @@ mod tests {
 // same build adds nothing, and another build adds its own entry. SQLite only, needing no container.
 #[cfg(test)]
 mod storage_tests {
-    use super::{Build, EnsureContractStateKeys};
-    use crate::infra::storage::Storage;
+    use super::{Build, EnsureContractStateKeys, Network};
+    use crate::{application::check_network, infra::storage::Storage};
     use indexer_common::{
+        domain::{BlockNumber, NetworkId},
         error::BoxError,
         infra::{
             migrations,
             pool::sqlite::{self, SqlitePool},
         },
-        startup::{CancellationToken, Journal, Task, run, sequential, task},
+        startup::{CancellationToken, Journal, Plan, Task, run, sequential, task},
     };
     use indoc::indoc;
 
@@ -490,6 +571,155 @@ mod storage_tests {
         insert_action(Some(&[0x03])).await?;
         run(&storage, &storage, &plan, &CancellationToken::new()).await?;
         assert_eq!(storage.latest(ID).await?, latest, "not run again");
+
+        Ok(())
+    }
+
+    /// The network's part of the chain-indexer's startup plan: the build, then the network.
+    fn startup_plan(
+        network_id: NetworkId,
+        highest_block_height: Option<BlockNumber>,
+    ) -> Plan<Storage> {
+        sequential([
+            task(Build::current(highest_block_height)),
+            task(Network {
+                network_id,
+                highest_block_height,
+            }),
+        ])
+    }
+
+    /// Start the indexer for `network` as `main` and the chain-indexer do: the check before any
+    /// component, then the chain-indexer's startup plan.
+    async fn start(
+        storage: &Storage,
+        network: &str,
+        highest_block_height: Option<BlockNumber>,
+    ) -> anyhow::Result<()> {
+        let network_id = NetworkId::try_from(network.to_owned()).expect("network id");
+        check_network(storage, network_id.clone()).await?;
+        let plan = startup_plan(network_id, highest_block_height);
+        run(storage, storage, &plan, &CancellationToken::new())
+            .await
+            .map_err(anyhow::Error::from_boxed)
+    }
+
+    /// Store a block at height 0, as indexing does.
+    async fn store_block(pool: &SqlitePool) -> Result<(), BoxError> {
+        sqlx::query(indoc! {"
+            INSERT INTO blocks (
+                id, hash, height, protocol_version, parent_hash, timestamp,
+                zswap_merkle_tree_root, ledger_parameters, ledger_state_key,
+                transaction_total, contract_action_total, block_event_total, ledger_event_total
+            )
+            VALUES (0, zeroblob(32), 0, 2000000, zeroblob(32), 0, X'00', X'00', X'00', 0, 0, 0, 0)
+        "})
+        .execute(&**pool)
+        .await?;
+        Ok(())
+    }
+
+    // The check `main` runs before any component journals nothing. The first start's startup plan
+    // journals the configured network, after the build, and a restart for it journals nothing
+    // more. A start for another network is refused by both, naming both networks, and journals
+    // nothing, before and after blocks are stored.
+    #[tokio::test]
+    async fn network_is_journaled_once_after_the_build_and_another_refused() -> Result<(), BoxError>
+    {
+        const ID: &str = <Network as Task<Storage>>::ID;
+        const BUILD_ID: &str = <Build as Task<Storage>>::ID;
+
+        let dir = tempfile::tempdir()?;
+        let url = dir.path().join("indexer.sqlite").display().to_string();
+        let pool = SqlitePool::new(sqlite::Config::with_url(url)).await?;
+        migrations::sqlite::run(&pool).await?;
+        let storage = Storage::new(pool.clone());
+
+        check_network(&storage, NetworkId::try_from("preview".to_owned())?).await?;
+        assert!(
+            storage.latest(ID).await?.is_none(),
+            "the check journals nothing"
+        );
+
+        start(&storage, "preview", None).await?;
+        let journaled = storage.latest(ID).await?.expect("journaled");
+        assert_eq!(journaled.state, "preview");
+        let build = storage.latest(BUILD_ID).await?.expect("build journaled");
+        assert!(build.seq < journaled.seq, "the build first");
+
+        let another_is_refused = async |stage, highest_block_height| -> Result<(), BoxError> {
+            let check = check_network(&storage, NetworkId::try_from("mainnet".to_owned())?)
+                .await
+                .expect_err("another network checked");
+            let plan = run(
+                &storage,
+                &storage,
+                &startup_plan(
+                    NetworkId::try_from("mainnet".to_owned())?,
+                    highest_block_height,
+                ),
+                &CancellationToken::new(),
+            )
+            .await
+            .map_err(anyhow::Error::from_boxed)
+            .expect_err("another network started");
+            for error in [check, plan] {
+                let reason = format!("{error:#}");
+                assert!(
+                    reason.contains("network preview") && reason.contains("network mainnet"),
+                    "{stage}: {reason}"
+                );
+            }
+            assert_eq!(
+                storage.latest(ID).await?.as_ref(),
+                Some(&journaled),
+                "{stage}: nothing journaled"
+            );
+            Ok(())
+        };
+        another_is_refused("no block", None).await?;
+
+        store_block(&pool).await?;
+        start(&storage, "preview", Some(0)).await?;
+        assert_eq!(
+            storage.latest(ID).await?.as_ref(),
+            Some(&journaled),
+            "restart"
+        );
+        another_is_refused("blocks", Some(0)).await?;
+
+        Ok(())
+    }
+
+    // A database holding blocks but no journaled network, as one indexed before the network was
+    // recorded, is refused by the check and the startup plan, and no network is journaled.
+    #[tokio::test]
+    async fn blocks_without_a_network_are_refused() -> Result<(), BoxError> {
+        const ID: &str = <Network as Task<Storage>>::ID;
+
+        let dir = tempfile::tempdir()?;
+        let url = dir.path().join("indexer.sqlite").display().to_string();
+        let pool = SqlitePool::new(sqlite::Config::with_url(url)).await?;
+        migrations::sqlite::run(&pool).await?;
+        store_block(&pool).await?;
+        let storage = Storage::new(pool.clone());
+
+        let check = check_network(&storage, NetworkId::try_from("preview".to_owned())?)
+            .await
+            .expect_err("blocks without a network checked");
+        let plan = run(
+            &storage,
+            &storage,
+            &startup_plan(NetworkId::try_from("preview".to_owned())?, Some(0)),
+            &CancellationToken::new(),
+        )
+        .await
+        .map_err(anyhow::Error::from_boxed)
+        .expect_err("blocks without a network started");
+        for error in [check, plan] {
+            assert!(format!("{error:#}").contains("reindex"), "{error:#}");
+        }
+        assert!(storage.latest(ID).await?.is_none(), "nothing journaled");
 
         Ok(())
     }

@@ -86,6 +86,30 @@ keep the other. Don't.
   has since changed (migrations [1, 2, 7, 8, 10]), so it must be rebuilt.
   ```
 
+- **The network and the history of protocol versions** (the release that adds
+  `014_protocol_versions.sql`). The history `network.protocolVersions` serves is
+  filled as blocks are indexed, and the network is recorded on the first start of
+  an empty database. A database holding blocks but no recorded network was indexed
+  without either, so the indexer refuses to start against it, before any component
+  runs:
+
+  ```text
+  the indexer database holds blocks up to height 1234 but no network: indexed by
+  a version that recorded neither its network nor the history of protocol versions.
+  ```
+
+- **Another network.** The indexer database records the network it was indexed
+  for on its first start, and the indexer refuses to start, before any component
+  runs, when another network is configured:
+
+  ```text
+  the indexer database was indexed for network preview, but network mainnet is
+  configured
+  ```
+
+  Either the data directory is the wrong one, or the network changed: then wipe
+  both stores and reindex from genesis.
+
 ## SPO identity fixes and historical data
 
 The SPO identity fix prevents unverified registrations from being attributed to a
