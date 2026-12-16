@@ -219,6 +219,7 @@ jobs:
             ${{ env.FETCH == 'true' && format('git_token={0}', secrets.FETCH_TOKEN || secrets.NODE_GIT_TOKEN) || '' }}
           # Anchored here and reused by the push step below, so both builds match and share a cache.
           build-args: &build-args |
+            APT_UPGRADE_RUN_ID=${{ github.run_id }}
             FETCH=${{ env.FETCH }}
             PROFILE=${{ env.PROFILE }}
             RUST_VERSION=${{ env.TOOLCHAIN }}
