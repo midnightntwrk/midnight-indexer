@@ -4,6 +4,54 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.5.0-rc.0] - 2026-12-16
+
+### 🚨 Reindex required
+
+- Authors of blocks where a stream began on a session rotation
+
+### 🚀 Features
+
+- [**reindex**] Support node 3.0.0 (#1657)
+- Support node 3.0.0-alpha.1 and ledger 10 (#1861)
+- Read through query-only SQLite pools and a read-only ledger DB (#1853)
+- *(indexer-standalone)* Supervise components, restarting on failure (#1854)
+- Support node 3.0.0-beta.1 (#1879)
+
+### 🐛 Bug Fixes
+
+- *(indexer-api)* Index transaction identifier lookups (#1779)
+- *(spo-indexer)* Accept a missing candidateRegistrations field (#1850)
+- Align standalone mode with cloud (#1851)
+- *(qa)* Make CI test reports visible and stop runs overwriting them (#1870)
+
+### 🚜 Refactor
+
+- [**breaking**] Remove cloud mode (#1852)
+- [**breaking**] Rename indexer-standalone to midnight-indexer (#1855)
+
+### 📚 Documentation
+
+- Fix registry targets and latest-tag claims (#1478)
+- Adopt DCO sign-off in CONTRIBUTING.md (#1609)
+- Describe running the single midnight-indexer process (#1856)
+
+### ⚡ Performance
+
+- [**breaking**] Batched block sourcing (#1640)
+
+### ⚙️ Miscellaneous Tasks
+
+- *(.node)* Remove node 2.1.0-2e92c4ae642c chain data (#1492)
+- Node tooling improvements (#1510)
+- *(benches)* Replace deprecated criterion::black_box with std::hint::black_box (#1662)
+- Capture REINDEX requirements (#1660)
+- *(qa)* Drop internal env hosts and CI jobs (#1770)
+- *(qa)* Bump to latest release components (#1807)
+- *(.github)* Sync issue target releases from milestones (#1826)
+- *(.github)* Add agentic review checkbox to PR template (#1847)
+- Bump rust toolchain to 1.100.1 (#1868)
+
 ## [4.4.200] - 2026-12-15
 
 ### 🚀 Features
