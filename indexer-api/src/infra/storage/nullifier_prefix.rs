@@ -13,7 +13,8 @@
 
 use crate::{
     domain::storage::{
-        dust_generations::DustGenerationsStorage, shielded_nullifiers::ShieldedNullifiersStorage,
+        block::BlockStorage, dust_generations::DustGenerationsStorage,
+        shielded_nullifiers::ShieldedNullifiersStorage,
     },
     infra::storage::Storage,
 };
@@ -194,6 +195,81 @@ async fn check_prefixes(dust: bool) {
 #[tokio::test]
 async fn dust_prefix_lookup_handles_trailing_ff_with_pagination_and_block_bounds() {
     check_prefixes(true).await;
+}
+
+#[tokio::test]
+async fn dust_prefix_lookup_pages_within_one_block() {
+    let (_database, storage) = storage().await;
+    let ids = storage
+        .get_dust_nullifier_transactions(&[vec![0xff]], 4, 4, NonZeroU32::MIN)
+        .await
+        .map_ok(|row| row.transaction_id)
+        .try_collect::<Vec<_>>()
+        .await
+        .expect("query DUST nullifiers");
+    assert_eq!(ids, [8, 10]);
+}
+
+#[cfg(feature = "standalone")]
+#[tokio::test]
+async fn dust_prefix_lookup_skips_unrelated_history() -> anyhow::Result<()> {
+    use indexer_common::infra::pool::sqlite::{Config, SqlitePool};
+
+    let pool = SqlitePool::new(Config {
+        max_connections: 1,
+        ..Config::default()
+    })
+    .await?;
+    migrations::sqlite::run(&pool).await?;
+    insert_spends(&pool).await;
+    sqlx::query(indoc! {"
+        WITH RECURSIVE copies(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM copies WHERE i < 4096)
+        INSERT INTO dust_nullifiers (nullifier, commitment, transaction_id, block_id)
+        SELECT CAST(X'ff' || zeroblob(31) AS BLOB), zeroblob(32), 1, 1 FROM copies
+    "})
+    .execute(&*pool)
+    .await?;
+    // An indexed seek fits comfortably within this many SQLite VM instructions.
+    // Walking the 4,096 unrelated rows does not. The limit is independent of machine speed.
+    let mut conn = pool.acquire().await?;
+    conn.lock_handle()
+        .await?
+        .set_progress_handler(2_000, || false);
+    drop(conn);
+
+    let storage = Storage::new(ChaCha20Poly1305::new(&[0; 32].into()), pool);
+    let batch = NonZeroU32::new(20).unwrap();
+    for (prefix, from, to, expected) in [(0xff, 2, 4, vec![3, 5, 8, 10]), (0xee, 0, 30_000, vec![])]
+    {
+        let ids = storage
+            .get_dust_nullifier_transactions(&[vec![prefix]], from, to, batch)
+            .await
+            .map_ok(|row| row.transaction_id)
+            .try_collect::<Vec<_>>()
+            .await?;
+        assert_eq!(ids, expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn dust_prefix_lookup_finishes_from_a_short_page() {
+    let (_database, storage) = storage().await;
+    let prefixes = [vec![0xff]];
+    let batch = NonZeroU32::new(20).unwrap();
+    let tip = storage
+        .get_latest_block_height()
+        .await
+        .unwrap()
+        .expect("fixture tip");
+    let entries = storage
+        .get_dust_nullifier_transactions(&prefixes, 2, u64::from(tip), batch)
+        .await;
+    let mut ids = std::pin::pin!(entries.map_ok(|row| row.transaction_id));
+    assert_eq!(ids.try_next().await.unwrap(), Some(3));
+    storage.pool.close().await;
+    // The remaining matches and the end of this range are already known.
+    assert_eq!(ids.try_collect::<Vec<_>>().await.unwrap(), [5, 8, 9, 10]);
 }
 
 #[tokio::test]

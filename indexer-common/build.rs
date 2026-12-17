@@ -21,6 +21,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MIDNIGHT_INDEXER_GIT_SHA");
     println!("cargo:rerun-if-env-changed=MIDNIGHT_INDEXER_BUILD_DATE");
     println!("cargo:rerun-if-changed=build.rs");
+    // sqlx::migrate! embeds the files it finds. A new file must invalidate a cached build too.
+    println!("cargo:rerun-if-changed=migrations");
     rerun_if_head_moves();
 
     if let Some(sha) = pick("MIDNIGHT_INDEXER_GIT_SHA", git_sha) {
