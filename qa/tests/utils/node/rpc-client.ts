@@ -43,6 +43,78 @@ export interface ContractStateResult {
 // error is a different failure and must not be read as absence — see findContractState.
 const CONTRACT_ABSENT_MESSAGE = /contract not present/i;
 
+// Storage keys of the node's SystemParameters pallet, `twox128(pallet) ++ twox128(entry)`.
+// Mirrors D_PARAMETER and TERMS_AND_CONDITIONS in
+// chain-indexer/src/pipeline/sourcing/storage.rs, which is where chain-indexer reads them.
+const D_PARAMETER_STORAGE_KEY =
+  '0x462867ad150c161b21cfc4daf2b50054ae1794b069666d904bd292df2e73d2c7';
+const TERMS_AND_CONDITIONS_STORAGE_KEY =
+  '0x462867ad150c161b21cfc4daf2b500547e8b6444f5b63d90c6c4456d11c0c7f5';
+
+/** The D-parameter as the node stores it. */
+export interface NodeDParameter {
+  numPermissionedCandidates: number;
+  numRegisteredCandidates: number;
+}
+
+/** The Terms and Conditions as the node stores them; `hash` is hex without `0x`. */
+export interface NodeTermsAndConditions {
+  hash: string;
+  url: string;
+}
+
+function with0x(hex: string): string {
+  return `0x${hex.replace(/^0x/, '')}`;
+}
+
+/**
+ * Decodes the SCALE value of SystemParameters.DParameterStorage: two little-endian u16,
+ * permissioned candidates first.
+ */
+export function decodeDParameter(hex: string): NodeDParameter {
+  const bytes = Buffer.from(hex.replace(/^0x/, ''), 'hex');
+  if (bytes.length !== 4) {
+    throw new Error(`D-parameter storage value should be 4 bytes, got ${bytes.length}: ${hex}`);
+  }
+  return {
+    numPermissionedCandidates: bytes.readUInt16LE(0),
+    numRegisteredCandidates: bytes.readUInt16LE(2),
+  };
+}
+
+/**
+ * Decodes the SCALE value of SystemParameters.TermsAndConditionsStorage: a 32-byte document
+ * hash followed by the URL as a compact-length-prefixed UTF-8 byte string.
+ */
+export function decodeTermsAndConditions(hex: string): NodeTermsAndConditions {
+  const bytes = Buffer.from(hex.replace(/^0x/, ''), 'hex');
+  const HASH_BYTES = 32;
+  if (bytes.length <= HASH_BYTES) {
+    throw new Error(`Terms and Conditions storage value is too short: ${hex}`);
+  }
+
+  // SCALE compact length: the two low bits of the first byte select a 1, 2 or 4 byte prefix.
+  const mode = bytes[HASH_BYTES] & 0b11;
+  if (mode === 3) {
+    throw new Error(`Terms and Conditions URL has an unsupported big-integer length: ${hex}`);
+  }
+  const prefixBytes = [1, 2, 4][mode];
+  if (bytes.length < HASH_BYTES + prefixBytes) {
+    throw new Error(`Terms and Conditions storage value has a truncated URL length: ${hex}`);
+  }
+  const urlLength = bytes.readUIntLE(HASH_BYTES, prefixBytes) >>> 2;
+  const urlStart = HASH_BYTES + prefixBytes;
+  if (bytes.length !== urlStart + urlLength) {
+    throw new Error(
+      `Terms and Conditions storage value should end after a ${urlLength}-byte URL, got ${bytes.length - urlStart} bytes: ${hex}`,
+    );
+  }
+  return {
+    hash: bytes.subarray(0, HASH_BYTES).toString('hex'),
+    url: bytes.subarray(urlStart).toString('utf8'),
+  };
+}
+
 /**
  * Minimal Substrate JSON-RPC client over HTTP.
  *
@@ -80,6 +152,44 @@ export class NodeRpcClient {
       throw new Error(`node has no state for contract ${address} at ${blockHash ?? 'best block'}`);
     }
     return state.replace(/^0x/, '');
+  }
+
+  /**
+   * The raw hex value (with `0x`) of a storage key as of the given block hash or the best
+   * block; null when the key holds no value there.
+   * @throws if the node cannot answer, for instance because it pruned that block's state.
+   */
+  async getStorage(key: string, blockHash?: string): Promise<string | null> {
+    const params = blockHash ? [key, with0x(blockHash)] : [key];
+    const body = await this.request<string | null>('state_getStorage', params);
+    if (body.error) {
+      throw new Error(
+        `node RPC state_getStorage failed at ${blockHash ?? 'best block'}: ${body.error.message} (${body.error.code})`,
+      );
+    }
+    return body.result ?? null;
+  }
+
+  /**
+   * The D-parameter in the node's state as of the given block hash or the best block.
+   * @throws if the node holds none there: every chain sets it at genesis, so an absent value
+   *   means the oracle is broken and must not be read as an answer.
+   */
+  async getDParameter(blockHash?: string): Promise<NodeDParameter> {
+    const value = await this.getStorage(D_PARAMETER_STORAGE_KEY, blockHash);
+    if (value === null) {
+      throw new Error(`node has no D-parameter at ${blockHash ?? 'best block'}`);
+    }
+    return decodeDParameter(value);
+  }
+
+  /**
+   * The Terms and Conditions in the node's state as of the given block hash or the best
+   * block; null when none are set there.
+   */
+  async getTermsAndConditions(blockHash?: string): Promise<NodeTermsAndConditions | null> {
+    const value = await this.getStorage(TERMS_AND_CONDITIONS_STORAGE_KEY, blockHash);
+    return value === null ? null : decodeTermsAndConditions(value);
   }
 
   /** The height of the highest finalized block. */
