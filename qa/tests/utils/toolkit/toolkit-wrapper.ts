@@ -179,11 +179,17 @@ const DEFAULT_MANAGED_DIR = 'managed';
  * directories have been named `v7`/`v8` (toolkit 1.x), `compact-0.30` (2.0.x)
  * and `compact-0.30.0` (2.1.x), so this globs one level down rather than
  * assuming a layout. The image has no `find`, hence the shell loop.
+ *
+ * From ledger 10 (toolkit 3.0.x, `compact-0.37.0`) a variant vendors its runtime
+ * unscoped, as `node_modules/compact-runtime-ledger<N>`, and maps
+ * `@midnight-ntwrk/compact-runtime` onto it through the `toolkit.aliases` of its
+ * package.json, so that directory is probed as well.
  */
 const TOOLKIT_JS_RUNTIME_PROBE = [
   'for f in',
   `${TOOLKIT_JS_PATH}/node_modules/@midnight-ntwrk/compact-runtime/package.json`,
-  `${TOOLKIT_JS_PATH}/*/node_modules/@midnight-ntwrk/compact-runtime/package.json;`,
+  `${TOOLKIT_JS_PATH}/*/node_modules/@midnight-ntwrk/compact-runtime/package.json`,
+  `${TOOLKIT_JS_PATH}/*/node_modules/compact-runtime-ledger*/package.json;`,
   'do [ -f "$f" ] && { printf \'%s \' "$f"; grep -m1 \'"version"\' "$f"; }; done; true',
 ].join(' ');
 
@@ -191,6 +197,13 @@ const TOOLKIT_JS_RUNTIME_PROBE = [
 const TOOLKIT_JS_VARIANT = /\/compact-([0-9][^/]*)\//;
 /** The tree a runtime was found in, for reporting: `compact-0.30.0`, `v8`, or `node_modules`. */
 const TOOLKIT_JS_TREE = new RegExp(`^${TOOLKIT_JS_PATH}/([^/]+)/`);
+/**
+ * A vendored runtime carries its ledger build in the version
+ * (`0.22.0-ledger10.0`), while compiled contracts declare the plain release
+ * (`0.22.0`). Only that suffix is dropped: a pre-release such as `0.18.0-rc.1`
+ * is a different runtime and stays as it is.
+ */
+const runtimeRelease = (version: string): string => version.replace(/-ledger\d+(\.\d+)*$/, '');
 const DEFAULT_COIN_PUBLIC_SEED = '0000000000000000000000000000000000000000000000000000000000000001';
 // Compiled sample contract shipped inside the toolkit image; `send-intent` resolves the
 // deploy's key files from it.
@@ -1893,7 +1906,7 @@ class ToolkitWrapper {
       : undefined;
 
     if (selected) {
-      if (selected.version === requiredRuntime) {
+      if (runtimeRelease(selected.version) === requiredRuntime) {
         log.debug(`Toolkit image resolves compact-runtime ${selected.version} (${selected.tree})`);
         return;
       }
@@ -1906,7 +1919,7 @@ class ToolkitWrapper {
       );
     }
 
-    if (found.some((entry) => entry.version === requiredRuntime)) {
+    if (found.some((entry) => runtimeRelease(entry.version) === requiredRuntime)) {
       log.debug(`Toolkit image carries compact-runtime ${requiredRuntime} (${inventory})`);
       return;
     }
