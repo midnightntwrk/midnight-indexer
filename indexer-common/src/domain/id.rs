@@ -24,6 +24,11 @@ use crate::domain::{BlockNumber, Index};
 use derive_more::Display;
 use serde::{Deserialize, Serialize};
 
+/// The version of the numbering of contract action, ledger event and bridge event identifiers,
+/// served to clients, which must discard identifiers stored under another version. Bump it with
+/// any change that renumbers them; version 1 is the database-assigned numbering before it.
+pub const VERSION: u32 = 2;
+
 /// A block's identifier: its height.
 #[derive(
     Debug,

@@ -78,7 +78,8 @@ impl<S> Query<S>
 where
     S: Storage,
 {
-    /// The network the indexer serves: its id and the history of its protocol versions.
+    /// The network the indexer serves: its id, its identifier version and the history of its
+    /// protocol versions.
     async fn network(&self, cx: &Context<'_>) -> Network<S> {
         Network::new(cx.get_network_id().to_string())
     }

@@ -209,7 +209,9 @@ or failed, or a `MidnightSystem::SystemTransactionApplied` event, and at genesis
 including the `Root`-only `Midnight` configuration calls (`set_tx_size_weight`,
 `set_max_transaction_nodes`), which emit no event; to index them, give them a table of their own.
 Storing anything else in `transactions`, or a new kind of ledger transaction that carries contract
-actions or ledger events, renumbers every later identifier of those kinds and needs a reindex.
+actions or ledger events, renumbers every later identifier of those kinds, needs a reindex, and
+needs `id::VERSION` in `indexer-common` bumped so clients served it by `network` discard
+identifiers they stored.
 
 **Gaps.** Identifiers and indices count what the chain emitted, not what is stored, so they have
 gaps:
@@ -230,10 +232,10 @@ The ids the API has always exposed, and those it accepts, are identifier + 1 (`L
 `indexer-api`), so they stay one-based and `0` still means "from the start". Block and transaction
 ids keep their values, as neither has gaps. Contract action, ledger event and bridge event ids
 change with the gaps above, so an id or cursor stored before the reindex names another item after
-it. Inside the indexer, identifiers are used as they are, with "none" as `NULL` (`None`), never
-`0`: the wallet-indexer's cursors are nullable identifiers. Code that pages with `>` from `0`, or
-takes `0` for "none", would skip the first item of a kind; page inclusively from an identifier
-instead.
+it; clients tell the numberings apart by `network { identifierVersion }`. Inside the indexer,
+identifiers are used as they are, with "none" as `NULL` (`None`), never `0`: the wallet-indexer's
+cursors are nullable identifiers. Code that pages with `>` from `0`, or takes `0` for "none", would
+skip the first item of a kind; page inclusively from an identifier instead.
 
 ## See also
 

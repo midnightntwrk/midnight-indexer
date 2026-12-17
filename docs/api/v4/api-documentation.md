@@ -480,6 +480,7 @@ query {
 The network the indexer serves:
 
 - `id` — the network id, such as `preview` or `mainnet`.
+- `identifierVersion` — the version of the numbering of contract action, ledger event and bridge event ids. Ids and cursors a client stored under another version name other items, so it must discard them and resync. An indexer without this field numbers them as version 1; version 2 counts from the chain (see [Identifiers](../../architecture.md#identifiers)).
 - `protocolVersions` — the protocol versions the chain has run, in height order. Each entry gives `protocolVersion`, its `ledgerVersion`, and `blockHeight`, the first block it ran. A version appears again if the chain returns to it.
 
 **Example:**
@@ -488,6 +489,7 @@ The network the indexer serves:
 query {
   network {
     id
+    identifierVersion
     protocolVersions {
       protocolVersion
       ledgerVersion
