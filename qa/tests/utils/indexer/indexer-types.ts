@@ -514,8 +514,8 @@ export interface BridgePoolSummary {
 
 export type BridgePoolSummaryResponse = GraphQLResponse<{ bridgePoolSummary: BridgePoolSummary }>;
 
-// Inflow event lists. Only BridgeReserveTransfer carries populated fields today;
-// treasury variants are discriminated by __typename until data exists.
+// Inflow event lists. The treasury variants (Invalid, Unapproved, SubminimalFlush)
+// share BridgeEventOther, discriminated by __typename.
 export interface BridgeReserveTransfer {
   __typename: 'BridgeReserveTransfer';
   id: number;
@@ -528,8 +528,10 @@ export interface BridgeReserveTransfer {
 export interface BridgeEventOther {
   __typename: string;
   id?: number;
+  blockHeight?: number;
   recipient?: string;
   amount?: string;
+  count?: number;
 }
 
 export type BridgeEvent = BridgeUserTransfer | BridgeReserveTransfer | BridgeEventOther;

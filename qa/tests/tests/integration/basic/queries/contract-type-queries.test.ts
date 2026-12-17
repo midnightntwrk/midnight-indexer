@@ -216,10 +216,31 @@ describe.skipIf(env.isUndeployedEnv())('contract type queries', () => {
       }
     });
 
-    // No contract with a ContractUpdate (maintenance) action exists on the
-    // current validation environments; the fixtures carry only Deploy and Call
-    // actions. Cover the UPDATE filter once such data is available.
-    test.todo('should filter actions by type UPDATE');
+    /**
+     * @given a contract known to exist that has a ContractUpdate (maintenance) action
+     * @when actions(type: UPDATE) is requested
+     * @then every returned action is a ContractUpdate for that contract
+     *
+     * Skips where the fixture contract was never updated. As of 2026-12 the qanet
+     * fixture has an update. tests/e2e/contract-actions-sequential.test.ts covers
+     * the same filter on a contract it updates itself.
+     */
+    test('should filter actions by type UPDATE', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'Contract', 'Actions'] };
+      if (!surfacePresent) return ctx.skip();
+      if (!knownContract) return ctx.skip(true, 'no known contract fixture on this env');
+
+      const response = await httpClient.getContract(knownContract, { actionsType: 'UPDATE' });
+      expect(response).toBeSuccess();
+      const actions = response.data!.contract!.actions;
+      if (actions.length === 0) {
+        return ctx.skip(true, 'the known contract has no ContractUpdate action on this env');
+      }
+      for (const action of actions) {
+        expect(action.__typename).toBe('ContractUpdate');
+        expect(action.address).toBe(knownContract);
+      }
+    });
   });
 
   describe('point-in-time state via offset', () => {

@@ -21,10 +21,12 @@
 // then streams new ones; there is no progress sentinel and no toBlock bound.
 // bridgeBalance(address) emits the current balance immediately on connect, then
 // re-emits on every relevant event. A claim is a BridgeClaimTransaction surfaced
-// via the unshieldedTransactions query — there is no bridgeClaims subscription.
+// via the unshieldedTransactions subscription — there is no bridgeClaims
+// subscription.
 //
-// Test-data reality (2026-07): bridge events are cross-chain and only
-// BridgeUserTransfer has data, only on devnet. The immediate zero-balance frame
+// Test-data reality (2026-12): bridge events are cross-chain. BridgeUserTransfer
+// has data on qanet (both recipients have claimed, so the claim case runs there);
+// devnet carries only BridgeUnapprovedTransfer. The immediate zero-balance frame
 // needs only the surface; the historical replay needs a real UserTransfer and
 // ctx.skips otherwise. Variant/recipient filters, reconnection continuity and
 // balance-update-on-event stay test.todo until a data source can produce them.
@@ -42,10 +44,18 @@ import {
   BridgeEventSubscriptionResponse,
   BridgeBalanceSubscriptionResponse,
 } from '@utils/indexer/websocket-client';
+import { IndexerHttpClient } from '@utils/indexer/http-client';
+import { sleep } from '@utils/retry-helper';
 import type { BridgeUserTransfer } from '@utils/indexer/indexer-types';
+import { bech32m } from 'bech32';
+
+const httpClient = new IndexerHttpClient();
 
 const EMPTY_RECIPIENT = '0'.repeat(64);
 const ZERO_U128 = '0'.repeat(32);
+// The indexer serves highestTransactionId from a progress cache (default
+// time_to_live 5s); a replay re-run after this wait sees a fresh watermark.
+const PROGRESS_CACHE_SETTLE_MS = 6_000;
 
 // The bridgeEvents subscription selects id/recipient only on the UserTransfer
 // fragment. Cross-variant filter/resume cases pass this override so id is present
@@ -180,6 +190,169 @@ async function probeBridgeSurface(): Promise<{
     log.warn(`Bridge surface probe failed: ${String(error)}`);
     return { present: false, sample: null };
   }
+}
+
+// The unshieldedTransactions document used for claims: the shared one does not
+// select the BridgeClaimTransaction fields.
+const UNSHIELDED_TX_WITH_BRIDGE_CLAIM = `
+subscription UnshieldedTxWithBridgeClaim($ADDRESS: UnshieldedAddress) {
+  unshieldedTransactions(address: $ADDRESS) {
+    __typename
+    ... on UnshieldedTransaction {
+      transaction {
+        __typename
+        id
+        hash
+        ... on BridgeClaimTransaction { recipient amount }
+      }
+      createdUtxos { owner value }
+      spentUtxos { owner value }
+    }
+    ... on UnshieldedTransactionsProgress { highestTransactionId }
+  }
+}`;
+
+interface UnshieldedTransactionWithClaim {
+  __typename: 'UnshieldedTransaction';
+  transaction: {
+    __typename: string;
+    id: number;
+    hash: string;
+    recipient?: string;
+    amount?: string;
+  };
+  createdUtxos: { owner: string; value: string }[];
+  spentUtxos: { owner: string; value: string }[];
+}
+
+type UnshieldedEventWithClaim =
+  | UnshieldedTransactionWithClaim
+  | { __typename: 'UnshieldedTransactionsProgress'; highestTransactionId: number };
+
+/** Encodes a 32-byte hex bridge recipient as the network's unshielded address. */
+function encodeUnshieldedAddress(recipientHex: string): string {
+  const networkId = env.getNetworkId();
+  const hrp = networkId === 'mainnet' ? 'mn_addr' : `mn_addr_${networkId}`;
+  return bech32m.encode(hrp, bech32m.toWords(Buffer.from(recipientHex, 'hex')));
+}
+
+/** Reads bridgeBalance.claimed for a recipient; a failed response fails the test. */
+async function readClaimed(recipient: string): Promise<bigint> {
+  const balance = await httpClient.getBridgeBalance(recipient);
+  expect(balance).toBeSuccess();
+  return BigInt(`0x${balance.data!.bridgeBalance.claimed}`);
+}
+
+/**
+ * Finds a bridge recipient that has claimed: scans the UserTransfer recipients
+ * and returns the first whose bridgeBalance.claimed is non-zero. Returns null
+ * only when the data holds no such recipient; a failed bridgeEvents or
+ * bridgeBalance response fails the test instead of looking like missing data.
+ */
+async function findClaimedRecipient(): Promise<string | null> {
+  const events = await httpClient.getBridgeEvents({ variant: 'USER_TRANSFER', limit: 100 });
+  expect(events).toBeSuccess();
+  const recipients = [
+    ...new Set(
+      events
+        .data!.bridgeEvents.filter(
+          (e): e is BridgeUserTransfer => e.__typename === 'BridgeUserTransfer',
+        )
+        .map((e) => e.recipient),
+    ),
+  ];
+  for (const recipient of recipients) {
+    if ((await readClaimed(recipient)) > 0n) return recipient;
+  }
+  return null;
+}
+
+/**
+ * Replays an address's unshielded transaction history. The stream opens with a
+ * progress frame carrying the highest transaction id for the address, replays
+ * the transactions in order, then live-tails; the replay is complete once the
+ * transaction with the highest id seen in any progress frame has arrived. That
+ * id comes from a short-lived cache, so the replay can end one transaction
+ * short of a balance read at the same moment (see replayClaims).
+ */
+function collectUnshieldedHistory(
+  client: IndexerWsClient,
+  address: string,
+  timeoutMs = 60_000,
+): Promise<UnshieldedTransactionWithClaim[]> {
+  return new Promise((resolve, reject) => {
+    const transactions: UnshieldedTransactionWithClaim[] = [];
+    let highestTransactionId: number | null = null;
+    let unsubscribe = () => {};
+    let settled = false;
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      safeUnsubscribe(unsubscribe);
+      fn();
+    };
+    const timeout = setTimeout(
+      () =>
+        settle(() =>
+          reject(
+            new Error(
+              `unshieldedTransactions replay for ${address} not complete within ${timeoutMs}ms ` +
+                `(${transactions.length} transactions, highestTransactionId=${highestTransactionId})`,
+            ),
+          ),
+        ),
+      timeoutMs,
+    );
+
+    unsubscribe = client.subscribeToUnshieldedTransactionEvents(
+      {
+        next: (payload) => {
+          if (payload.errors || !payload.data) {
+            return settle(() =>
+              reject(new Error(`Subscription error: ${JSON.stringify(payload.errors)}`)),
+            );
+          }
+          const event = payload.data.unshieldedTransactions as unknown as UnshieldedEventWithClaim;
+          if (event.__typename === 'UnshieldedTransactionsProgress') {
+            highestTransactionId = Math.max(highestTransactionId ?? 0, event.highestTransactionId);
+          } else {
+            transactions.push(event);
+          }
+          const last = transactions.at(-1);
+          if (
+            highestTransactionId !== null &&
+            (highestTransactionId === 0 || (last && last.transaction.id >= highestTransactionId))
+          ) {
+            settle(() => resolve(transactions));
+          }
+        },
+        error: (error) =>
+          settle(() => reject(new Error(`Subscription error: ${JSON.stringify(error)}`))),
+      },
+      { address },
+      UNSHIELDED_TX_WITH_BRIDGE_CLAIM,
+    );
+  });
+}
+
+/**
+ * Replays the address's history and then reads bridgeBalance.claimed, so the
+ * balance is never older than the replay it is compared with.
+ */
+async function replayClaims(
+  client: IndexerWsClient,
+  recipient: string,
+  address: string,
+): Promise<{ claims: UnshieldedTransactionWithClaim[]; claimedTotal: bigint; claimed: bigint }> {
+  const transactions = await collectUnshieldedHistory(client, address);
+  const claimed = await readClaimed(recipient);
+  const claims = transactions.filter((t) => t.transaction.__typename === 'BridgeClaimTransaction');
+  const claimedTotal = claims.reduce(
+    (acc, c) => acc + BigInt(`0x${c.transaction.amount ?? '0'}`),
+    0n,
+  );
+  return { claims, claimedTotal, claimed };
 }
 
 describe.skipIf(env.isUndeployedEnv())('bridge subscriptions', () => {
@@ -377,17 +550,54 @@ describe.skipIf(env.isUndeployedEnv())('bridge subscriptions', () => {
   });
 
   describe('claims via unshieldedTransactions', () => {
-    // There is no bridgeClaims subscription. A bridge claim is a
-    // BridgeClaimTransaction surfaced via the unshieldedTransactions query, so
-    // claim coverage belongs with the unshielded-transaction tests.
+    // There is no bridgeClaims subscription and no claim query. A bridge claim is
+    // a BridgeClaimTransaction surfaced by the unshieldedTransactions subscription
+    // for the claiming address, which is the bridge recipient's 32 bytes encoded
+    // as an unshielded address.
     /**
-     * @given a chain containing a CardanoBridge claim for a known recipient
-     * @when unshieldedTransactions is observed for that recipient
-     * @then the claim appears as a BridgeClaimTransaction
+     * @given a bridge recipient whose bridgeBalance reports a non-zero claimed amount
+     * @when unshieldedTransactions is replayed for that recipient's unshielded address
+     * @then each claim arrives typed BridgeClaimTransaction with that recipient, its
+     *       amount is paid out as one unshielded UTXO owned by the address, and the
+     *       claim amounts add up to bridgeBalance.claimed
      */
-    test.todo(
-      'should observe claims as BridgeClaimTransaction via the unshieldedTransactions query',
-    );
+    test('should observe claims as BridgeClaimTransaction via unshieldedTransactions', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Subscription', 'Bridge', 'Claim', 'Unshielded'] };
+      if (!surfacePresent) return ctx.skip();
+
+      const recipient = await findClaimedRecipient();
+      if (!recipient) return ctx.skip(true, 'no bridge recipient with a claim on this env');
+      const address = encodeUnshieldedAddress(recipient);
+
+      // A claim indexed around the replay can leave it one transaction short
+      // (stale cached watermark) or behind the balance read after it. Replay
+      // once more after the cache has expired; a real mismatch persists and
+      // fails below.
+      let replay = await replayClaims(wsClient, recipient, address);
+      if (replay.claimedTotal !== replay.claimed) {
+        log.warn(
+          `claims (${replay.claimedTotal}) != bridgeBalance.claimed (${replay.claimed}); ` +
+            `replaying once more after ${PROGRESS_CACHE_SETTLE_MS}ms`,
+        );
+        await sleep(PROGRESS_CACHE_SETTLE_MS);
+        replay = await replayClaims(wsClient, recipient, address);
+      }
+      const { claims, claimedTotal, claimed } = replay;
+
+      expect(claims.length).toBeGreaterThanOrEqual(1);
+      for (const claim of claims) {
+        expect(claim.transaction.recipient).toBe(recipient);
+        expect(claim.transaction.amount).toMatch(/^[0-9a-f]{32}$/);
+        const amount = BigInt(`0x${claim.transaction.amount}`);
+        expect(amount).toBeGreaterThan(0n);
+        expect(claim.spentUtxos).toEqual([]);
+        expect(claim.createdUtxos).toHaveLength(1);
+        expect(claim.createdUtxos[0].owner).toBe(address);
+        expect(BigInt(claim.createdUtxos[0].value)).toBe(amount);
+      }
+
+      expect(claimedTotal).toBe(claimed);
+    }, 150_000);
   });
 
   describe('bridgeBalance', () => {

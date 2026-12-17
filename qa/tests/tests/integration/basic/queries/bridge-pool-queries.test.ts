@@ -22,8 +22,9 @@
 // covered by #941.
 //
 // Zero-state cases query genesis: deployed chains can already contain bridge
-// events at block 1 and later. Current-state cases must use observed event data.
-// Non-zero aggregation cases remain tracked below until their fixtures exist.
+// events at block 1 and later. Current-state cases are data-driven: they read
+// the events an environment holds, bound every read by the last bridge event
+// block, and skip where the environment has no event of the kind they need.
 //
 // Tracking: https://github.com/midnightntwrk/midnight-indexer/issues/944
 
@@ -32,7 +33,12 @@ import { env } from 'environment/model';
 import type { TestContext } from 'vitest';
 import '@utils/logging/test-logging-hooks';
 import { IndexerHttpClient } from '@utils/indexer/http-client';
-import { BRIDGE_TREASURY_REASONS } from '@utils/indexer/indexer-types';
+import {
+  BRIDGE_TREASURY_REASONS,
+  type BridgeEventOther,
+  type BridgePoolSummary,
+  type BridgeTreasuryReason,
+} from '@utils/indexer/indexer-types';
 
 const httpClient = new IndexerHttpClient();
 
@@ -41,6 +47,68 @@ const ZERO_U128 = '0'.repeat(32);
 const GENESIS_BLOCK = 0;
 
 let surfacePresent = false;
+let pinnedBlock: number | null = null;
+
+const TREASURY_TYPENAME_BY_REASON: Record<BridgeTreasuryReason, string> = {
+  INVALID: 'BridgeInvalidTransfer',
+  UNAPPROVED: 'BridgeUnapprovedTransfer',
+  SUBMINIMAL_FLUSH: 'BridgeSubminimalFlushTransfer',
+};
+
+const PAGE_SIZE = 100;
+
+const hexToBigInt = (hex: string): bigint => BigInt(`0x${hex}`);
+const sumAmounts = (events: BridgeEventOther[]): bigint =>
+  events.reduce((acc, e) => acc + hexToBigInt(e.amount!), 0n);
+const sortedIds = (events: BridgeEventOther[]): number[] =>
+  events.map((e) => e.id!).sort((a, b) => a - b);
+const poolInflowTotal = (pool: BridgePoolSummary): bigint =>
+  pool.treasuryByReason.reduce(
+    (acc, t) => acc + hexToBigInt(t.total),
+    hexToBigInt(pool.reserveTotal),
+  );
+
+/** Pages through an inflow list until a short page, so sums cover every event. */
+async function fetchAllPages(
+  fetchPage: (offset: number) => Promise<BridgeEventOther[]>,
+): Promise<BridgeEventOther[]> {
+  const events: BridgeEventOther[] = [];
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const page = await fetchPage(offset);
+    events.push(...page);
+    if (page.length < PAGE_SIZE) return events;
+  }
+}
+
+async function fetchTreasuryInflows(filter: {
+  reason?: BridgeTreasuryReason;
+  blockHeightFrom?: number;
+  blockHeightTo?: number;
+}): Promise<BridgeEventOther[]> {
+  return fetchAllPages(async (offset) => {
+    const response = await httpClient.getBridgeTreasuryInflows({
+      ...filter,
+      offset,
+      limit: PAGE_SIZE,
+    });
+    expect(response).toBeSuccess();
+    return response.data!.bridgeTreasuryInflows as BridgeEventOther[];
+  });
+}
+
+/** Every pool-affecting event (Reserve and Treasury) up to the given block. */
+async function fetchPoolInflows(blockHeightTo: number): Promise<BridgeEventOther[]> {
+  const reserve = await fetchAllPages(async (offset) => {
+    const response = await httpClient.getBridgeReserveInflows({
+      blockHeightTo,
+      offset,
+      limit: PAGE_SIZE,
+    });
+    expect(response).toBeSuccess();
+    return response.data!.bridgeReserveInflows as BridgeEventOther[];
+  });
+  return [...reserve, ...(await fetchTreasuryInflows({ blockHeightTo }))];
+}
 
 // NIGHT not yet available on Midnight mainnet: skip there too until mainnet
 // has known NIGHT flows through the bridge pool to observe.
@@ -52,6 +120,7 @@ describe.skipIf(env.isUndeployedEnv() || env.isMainnetEnv())('bridge pool querie
       return;
     }
     surfacePresent = true;
+    pinnedBlock = probe.data.bridgePoolSummary.lastEventBlockHeight;
   }, 30_000);
 
   describe('bridgePoolSummary', () => {
@@ -130,28 +199,73 @@ describe.skipIf(env.isUndeployedEnv() || env.isMainnetEnv())('bridge pool querie
     test.todo('should set reserveTotal to the cumulative sum of ReserveTransfer amounts');
 
     /**
-     * @given a chain with InvalidTransfer and UnapprovedTransfer events
-     * @when bridgePoolSummary is queried
-     * @then treasuryByReason contains INVALID and UNAPPROVED entries with correct totals
+     * @given treasury-redirected events of one reason, up to the last bridge event block
+     * @when bridgePoolSummary(atBlock) and bridgeTreasuryInflows(reason) are read at that block
+     * @then the reason's treasuryByReason total equals the sum of that reason's
+     *       event amounts, so one reason's inflow never lands in another's total
      */
-    test.todo('should aggregate treasury inflows separately by INVALID and UNAPPROVED reason');
+    test.for(BRIDGE_TREASURY_REASONS)(
+      'should set the %s treasury total to the sum of its inflow amounts',
+      async (reason, ctx) => {
+        ctx.task.meta.custom = { labels: ['Query', 'Bridge', 'Pool', 'Treasury'] };
+        if (!surfacePresent) return ctx.skip();
+        if (pinnedBlock === null) return ctx.skip(true, 'no bridge events on this env');
+
+        const events = await fetchTreasuryInflows({ reason, blockHeightTo: pinnedBlock });
+        if (events.length === 0) return ctx.skip(true, `no ${reason} treasury inflows on this env`);
+
+        const summary = await httpClient.getBridgePoolSummary(pinnedBlock);
+        expect(summary).toBeSuccess();
+        const aggregate = summary.data!.bridgePoolSummary.treasuryByReason.find(
+          (t) => t.reason === reason,
+        );
+        expect(aggregate).toBeDefined();
+
+        const expectedTotal = sumAmounts(events);
+        expect(expectedTotal).toBeGreaterThan(0n);
+        expect(hexToBigInt(aggregate!.total)).toBe(expectedTotal);
+      },
+    );
 
     /**
-     * @given reserve/treasury events exist at blocks B1 and B2 (B1 < B2)
-     * @when bridgePoolSummary(atBlock: B1) and (atBlock: B2) are queried
-     * @then only events up to and including the given block contribute, and B2 totals exceed B1
+     * @given the first pool-affecting event is indexed at block H
+     * @when bridgePoolSummary(atBlock: H - 1) and (atBlock: H) are queried
+     * @then the snapshot before H carries no pool inflow, the snapshot at H carries
+     *       the amounts of the events at H, and the latest snapshot is at least as large
      */
-    test.todo('should accumulate more pool inflow at a later atBlock than an earlier one');
+    test('should accumulate more pool inflow at a later atBlock than an earlier one', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'Bridge', 'Pool', 'ByHeight'] };
+      if (!surfacePresent) return ctx.skip();
+      if (pinnedBlock === null) return ctx.skip(true, 'no bridge events on this env');
+
+      const poolEvents = await fetchPoolInflows(pinnedBlock);
+      if (poolEvents.length === 0)
+        return ctx.skip(true, 'no reserve or treasury inflows on this env');
+      const firstHeight = Math.min(...poolEvents.map((e) => e.blockHeight!));
+
+      const [before, at, latest] = await Promise.all([
+        httpClient.getBridgePoolSummary(firstHeight - 1),
+        httpClient.getBridgePoolSummary(firstHeight),
+        httpClient.getBridgePoolSummary(pinnedBlock),
+      ]);
+      expect(before).toBeSuccess();
+      expect(at).toBeSuccess();
+      expect(latest).toBeSuccess();
+
+      const inflowAtFirstHeight = sumAmounts(
+        poolEvents.filter((e) => e.blockHeight === firstHeight),
+      );
+      expect(inflowAtFirstHeight).toBeGreaterThan(0n);
+      expect(poolInflowTotal(before.data!.bridgePoolSummary)).toBe(0n);
+      expect(poolInflowTotal(at.data!.bridgePoolSummary)).toBe(inflowAtFirstHeight);
+      expect(poolInflowTotal(latest.data!.bridgePoolSummary)).toBe(sumAmounts(poolEvents));
+    });
 
     // Blocked: requires crossing the subminimum accumulation threshold to produce
     // a SubminimalFlushTransfer. Pending confirmation of whether the threshold is
     // a configurable genesis parameter (node team) so a flush can be triggered.
     // Tracking: https://github.com/midnightntwrk/midnight-indexer/issues/944
     test.skip('should count SubminimalFlushTransfer.count in subminimumTxCount', () => {});
-
-    // Blocked: approval governance not landed yet, so UnapprovedTransfer cannot
-    // be produced. Tracking: https://github.com/midnightntwrk/midnight-indexer/issues/940
-    test.skip('should aggregate UnapprovedTransfer amounts under UNAPPROVED treasury reason', () => {});
   });
 
   describe('bridgeReserveInflows', () => {
@@ -209,30 +323,91 @@ describe.skipIf(env.isUndeployedEnv() || env.isMainnetEnv())('bridge pool querie
     });
 
     /**
-     * @given a chain with InvalidTransfer events
+     * @given a chain with treasury-redirected events
      * @when bridgeTreasuryInflows is queried with no reason filter
-     * @then the results include BridgeInvalidTransfer events
+     * @then every event is a treasury variant (never a Reserve or User transfer) and
+     *       the result is exactly the union of the three reason-filtered results
      */
-    test.todo('should return all treasury event types when no reason filter is given');
+    test('should return all treasury event types when no reason filter is given', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'Bridge', 'Pool', 'Treasury'] };
+      if (!surfacePresent) return ctx.skip();
+      if (pinnedBlock === null) return ctx.skip(true, 'no bridge events on this env');
+
+      const all = await fetchTreasuryInflows({ blockHeightTo: pinnedBlock });
+      if (all.length === 0) return ctx.skip(true, 'no treasury inflows on this env');
+
+      const treasuryTypenames = new Set(Object.values(TREASURY_TYPENAME_BY_REASON));
+      for (const event of all) {
+        expect(treasuryTypenames).toContain(event.__typename);
+      }
+
+      const byReason = await Promise.all(
+        BRIDGE_TREASURY_REASONS.map((reason) =>
+          fetchTreasuryInflows({ reason, blockHeightTo: pinnedBlock! }),
+        ),
+      );
+      expect(sortedIds(all)).toEqual(sortedIds(byReason.flat()));
+    });
 
     /**
-     * @given a chain with both Invalid and Reserve events
-     * @when bridgeTreasuryInflows(reason: INVALID) is queried
-     * @then every returned event has __typename BridgeInvalidTransfer
+     * @given a chain with treasury-redirected events of one reason
+     * @when bridgeTreasuryInflows(reason) is queried
+     * @then every returned event is that reason's variant: BridgeInvalidTransfer for
+     *       INVALID, BridgeUnapprovedTransfer for UNAPPROVED,
+     *       BridgeSubminimalFlushTransfer for SUBMINIMAL_FLUSH
+     *
+     * Runs per reason and skips a reason the environment has no events for (see the
+     * data note on the treasury total cases above).
      */
-    test.todo('should return only BridgeInvalidTransfer when reason=INVALID');
+    test.for(BRIDGE_TREASURY_REASONS)(
+      'should return only the matching event variant when reason=%s',
+      async (reason, ctx) => {
+        ctx.task.meta.custom = { labels: ['Query', 'Bridge', 'Pool', 'Treasury'] };
+        if (!surfacePresent) return ctx.skip();
+        if (pinnedBlock === null) return ctx.skip(true, 'no bridge events on this env');
+
+        const events = await fetchTreasuryInflows({ reason, blockHeightTo: pinnedBlock });
+        if (events.length === 0) return ctx.skip(true, `no ${reason} treasury inflows on this env`);
+
+        for (const event of events) {
+          expect(event.__typename).toBe(TREASURY_TYPENAME_BY_REASON[reason]);
+        }
+      },
+    );
 
     /**
-     * @given treasury events exist at blocks B1 and B3
-     * @when bridgeTreasuryInflows(blockHeightFrom: B1, blockHeightTo: B2) where B2 < B3
-     * @then only events at B1 are returned (B3 is outside the range)
+     * @given treasury events between a first height H1 and a last height H2
+     * @when bridgeTreasuryInflows is queried with block ranges around them
+     * @then [H1, H1] returns exactly the events at H1, a range ending before H1 is
+     *       empty, and a range starting after H2 is empty
      */
-    test.todo('should respect blockHeightFrom and blockHeightTo filters for treasury inflows');
+    test('should respect blockHeightFrom and blockHeightTo filters for treasury inflows', async (ctx: TestContext) => {
+      ctx.task!.meta.custom = { labels: ['Query', 'Bridge', 'Pool', 'Treasury', 'ByHeight'] };
+      if (!surfacePresent) return ctx.skip();
+      if (pinnedBlock === null) return ctx.skip(true, 'no bridge events on this env');
 
-    // Blocked: approval governance not landed yet (#940).
-    test.skip('should return only BridgeUnapprovedTransfer when reason=UNAPPROVED', () => {});
+      const all = await fetchTreasuryInflows({ blockHeightTo: pinnedBlock });
+      if (all.length === 0) return ctx.skip(true, 'no treasury inflows on this env');
+      const heights = all.map((e) => e.blockHeight!);
+      const firstHeight = Math.min(...heights);
+      const lastHeight = Math.max(...heights);
 
-    // Blocked: SubminimalFlush threshold not yet confirmed (see header note, #944).
-    test.skip('should return only BridgeSubminimalFlushTransfer when reason=SUBMINIMAL_FLUSH', () => {});
+      const atFirst = await fetchTreasuryInflows({
+        blockHeightFrom: firstHeight,
+        blockHeightTo: firstHeight,
+      });
+      expect(sortedIds(atFirst)).toEqual(
+        sortedIds(all.filter((e) => e.blockHeight === firstHeight)),
+      );
+
+      const beforeFirst = await fetchTreasuryInflows({ blockHeightTo: firstHeight - 1 });
+      expect(beforeFirst).toEqual([]);
+
+      const afterLast = await fetchTreasuryInflows({
+        blockHeightFrom: lastHeight + 1,
+        blockHeightTo: pinnedBlock,
+      });
+      expect(afterLast).toEqual([]);
+    });
   });
 });

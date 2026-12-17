@@ -503,5 +503,51 @@ describe.sequential('contract actions', () => {
       },
       TEST_TIMEOUT,
     );
+
+    /**
+     * Once a contract update (maintenance) has been submitted and confirmed, the Contract type's
+     * actions sub-query filtered by type UPDATE should return that update and nothing else, and
+     * the DEPLOY and CALL filters should not return it.
+     *
+     * @given a contract with one deploy, one call and one confirmed update
+     * @when we query contract(address) with actions(type: UPDATE), then DEPLOY and CALL
+     * @then UPDATE returns exactly one ContractUpdate for that contract, and the other two
+     *       filters return only their own variant
+     */
+    test(
+      'should be the only action returned by the contract actions sub-query filtered by type UPDATE',
+      async (context: TestContext) => {
+        context.task!.meta.custom = {
+          labels: ['Query', 'Contract', 'Actions', 'ContractUpdate'],
+        };
+
+        await getTransactionByHashWithRetry(contractUpdateTransactionHash);
+        const contractAddress = contractDeployResult['contract-address-untagged'];
+
+        const updates = await indexerHttpClient.getContract(contractAddress, {
+          actionsType: 'UPDATE',
+        });
+        expect(updates).toBeSuccess();
+        expect(updates.data!.contract).not.toBeNull();
+        const updateActions = updates.data!.contract!.actions;
+        expect(updateActions).toHaveLength(1);
+        expect(updateActions[0].__typename).toBe('ContractUpdate');
+        expect(sameHash(updateActions[0].address, contractAddress)).toBe(true);
+
+        for (const [actionsType, typename] of [
+          ['DEPLOY', 'ContractDeploy'],
+          ['CALL', 'ContractCall'],
+        ] as const) {
+          const response = await indexerHttpClient.getContract(contractAddress, { actionsType });
+          expect(response).toBeSuccess();
+          const actions = response.data!.contract!.actions;
+          expect(actions.length).toBeGreaterThanOrEqual(1);
+          for (const action of actions) {
+            expect(action.__typename).toBe(typename);
+          }
+        }
+      },
+      TEST_TIMEOUT,
+    );
   });
 });
