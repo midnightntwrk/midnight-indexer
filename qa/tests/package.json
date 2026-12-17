@@ -89,7 +89,7 @@
     "@midnight-ntwrk/ledger-v8": "8.1.0",
     "@midnight-ntwrk/onchain-runtime-v3": "3.0.0",
     "@scure/base": "2.2.0",
-    "vite": "^8.3.5",
+    "vite": "^8.3.7",
     "@midnightntwrk/ledger-v9": "1.0.2",
     "@midnightntwrk/wallet-sdk": "2.0.1",
     "@midnightntwrk/onchain-runtime-v4": "4.0.2"
