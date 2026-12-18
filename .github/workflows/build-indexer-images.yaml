@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       node_tag:
-        description: "Node tag to use for testing (e.g., 0.13.2-rc.1)"
+        description: "Published node image tag to use for testing (e.g., 0.13.2-rc.1)"
         required: false
         type: string
       profile:
@@ -354,9 +354,52 @@ jobs:
             docker buildx imagetools inspect "${tag}"
           done
 
+  check-requested-node:
+    name: Check requested node image
+    if: github.event_name == 'workflow_dispatch' && inputs.node_tag != ''
+    needs: resolve-registry
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      USE_NODE_IMAGE_TOKEN: &use-node-image-token >-
+        ${{ github.event.repository.private && startsWith(vars.NODE_IMAGE, 'ghcr.io/') &&
+            vars.NODE_IMAGE_USERNAME != '' &&
+            ((vars.NODE_IMAGE_TOKEN == 'MIDNIGHTCI_PACKAGES_READ' && secrets.MIDNIGHTCI_PACKAGES_READ != '') ||
+             (vars.NODE_IMAGE_TOKEN != 'MIDNIGHTCI_PACKAGES_READ' && secrets.NODE_IMAGE_TOKEN != '')) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/resolve-images
+
+      - &login-for-node-image
+        name: Login to GHCR for test images
+        uses: *ghcr-login-action
+        with:
+          registry: ghcr.io
+          username: >-
+            ${{ env.USE_NODE_IMAGE_TOKEN == 'true' && vars.NODE_IMAGE_USERNAME ||
+                ((needs.resolve-registry.outputs.registry != '' || startsWith(vars.NODE_IMAGE, 'ghcr.io/')) && github.actor || 'MidnightCI') }}
+          password: >-
+            ${{ (env.USE_NODE_IMAGE_TOKEN == 'true' &&
+                ((vars.NODE_IMAGE_TOKEN == 'MIDNIGHTCI_PACKAGES_READ' && secrets.MIDNIGHTCI_PACKAGES_READ) ||
+                 secrets.NODE_IMAGE_TOKEN)) ||
+                ((needs.resolve-registry.outputs.registry != '' || startsWith(vars.NODE_IMAGE, 'ghcr.io/')) && github.token || secrets.MIDNIGHTCI_PACKAGES_READ) }}
+
+      - uses: ./.github/actions/resolve-images
+        with:
+          node_image: ${{ env.NODE_IMAGE }}
+          node_tag: ${{ inputs.node_tag }}
+          manifest_only: "true"
+
   docker-compose-validation:
     name: Docker Compose Validation
-    needs: [merge-manifests, resolve-registry]
+    needs: [merge-manifests, resolve-registry, check-requested-node]
+    if: >-
+      ${{ !cancelled() && needs.merge-manifests.result == 'success' &&
+          (needs.check-requested-node.result == 'success' || needs.check-requested-node.result == 'skipped') }}
     runs-on: ubuntu-latest
     continue-on-error: true
     permissions:
@@ -364,11 +407,7 @@ jobs:
       packages: read
     env:
       IMAGE_REGISTRY: ${{ needs.resolve-registry.outputs.registry || (github.ref_type == 'tag' && 'docker.io/midnightntwrk' || 'ghcr.io/midnightntwrk') }}
-      USE_NODE_IMAGE_TOKEN: &use-node-image-token >-
-        ${{ github.event.repository.private && startsWith(vars.NODE_IMAGE, 'ghcr.io/') &&
-            vars.NODE_IMAGE_USERNAME != '' &&
-            ((vars.NODE_IMAGE_TOKEN == 'MIDNIGHTCI_PACKAGES_READ' && secrets.MIDNIGHTCI_PACKAGES_READ != '') ||
-             (vars.NODE_IMAGE_TOKEN != 'MIDNIGHTCI_PACKAGES_READ' && secrets.NODE_IMAGE_TOKEN != '')) }}
+      USE_NODE_IMAGE_TOKEN: *use-node-image-token
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -407,18 +446,7 @@ jobs:
             echo "NODE_TAG=$NODE_TAG"
           } >> "$GITHUB_ENV"
 
-      - name: Login to GHCR for test images
-        uses: *ghcr-login-action
-        with:
-          registry: ghcr.io
-          username: >-
-            ${{ env.USE_NODE_IMAGE_TOKEN == 'true' && vars.NODE_IMAGE_USERNAME ||
-                ((needs.resolve-registry.outputs.registry != '' || startsWith(vars.NODE_IMAGE, 'ghcr.io/')) && github.actor || 'MidnightCI') }}
-          password: >-
-            ${{ (env.USE_NODE_IMAGE_TOKEN == 'true' &&
-                ((vars.NODE_IMAGE_TOKEN == 'MIDNIGHTCI_PACKAGES_READ' && secrets.MIDNIGHTCI_PACKAGES_READ) ||
-                 secrets.NODE_IMAGE_TOKEN)) ||
-                ((needs.resolve-registry.outputs.registry != '' || startsWith(vars.NODE_IMAGE, 'ghcr.io/')) && github.token || secrets.MIDNIGHTCI_PACKAGES_READ) }}
+      - *login-for-node-image
 
       - name: Resolve images
         id: images
@@ -500,9 +528,10 @@ jobs:
     #
     # `needs` cannot name one leg of a matrix, so this job also waits for the
     # arm64 builds.
-    needs: [build-and-push, resolve-registry]
-    # Tag builds have their own release verification flow.
-    if: github.ref_type != 'tag'
+    needs: [build-and-push, resolve-registry, check-requested-node]
+    if: >-
+      ${{ !cancelled() && github.ref_type != 'tag' && needs.build-and-push.result == 'success' &&
+          (needs.check-requested-node.result == 'success' || needs.check-requested-node.result == 'skipped') }}
     runs-on: ubuntu-latest
     # A QA failure fails this run. No job needs this one and the images are
     # already pushed, so a failure does not block publishing.
