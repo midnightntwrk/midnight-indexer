@@ -9,3 +9,7 @@ paths:
     ignore:
       - 'default value.*but.*also required'
       - 'property.*is not defined in object type'
+  .github/workflows/build-indexer-images.yaml:
+    ignore:
+      # Remove when actionlint supports self-repository references (rhysd/actionlint#711).
+      - 'specifying action "\$/\.github/actions/resolve-images" in invalid format because ref is missing'
