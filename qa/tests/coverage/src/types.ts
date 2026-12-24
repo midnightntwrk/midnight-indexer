@@ -1,8 +1,22 @@
-export type RootType = 'Query' | 'Mutation' | 'Subscription';
+import type { RootFieldOutcome, RootType } from '../../utils/indexer/recorded-operation.ts';
+
+export type { RootFieldOutcome, RootType };
 export type CoverageStatus = 'covered' | 'partial' | 'missing';
-export type Confidence = 'high' | 'medium-high' | 'medium' | 'low';
-export type Facet = 'positive' | 'negative' | 'schemaValidation' | 'edgeCase' | 'streaming';
-export type EvidenceSource = 'static' | 'log' | 'both' | 'heuristic' | 'override';
+
+/** What tests showed about a root field, in the column order of the reports. */
+export const FACETS = [
+  'positive',
+  'negative',
+  'empty',
+  'streaming',
+  'schemaValidation',
+  'edgeCase',
+] as const;
+export type Facet = (typeof FACETS)[number];
+
+/** `unknown` is defined in CONTRACTS.md, under `testsByStatus`. */
+export const TEST_STATUSES = ['passed', 'failed', 'skipped', 'todo', 'unknown'] as const;
+export type TestStatus = (typeof TEST_STATUSES)[number];
 
 export interface RootField {
   rootType: RootType;
@@ -10,8 +24,6 @@ export interface RootField {
 }
 
 export interface OperationFieldUsage extends RootField {
-  operationName: string;
-  operationType: 'query' | 'mutation' | 'subscription';
   sourceFile: string;
   exportName: string;
 }
@@ -20,11 +32,15 @@ export interface TestEvidence {
   testId: string;
   testFile: string;
   fullName: string;
-  status: 'passed' | 'failed' | 'skipped' | 'todo' | 'unknown';
+  status: TestStatus;
   project: string;
-  facets: Facet[];
-  evidenceSource?: EvidenceSource;
   externalId?: string;
+}
+
+/** What one test showed about one root field. */
+export interface FieldSupport extends TestEvidence {
+  outcomes: RootFieldOutcome[];
+  facets: Facet[];
 }
 
 export interface FieldCoverage {
@@ -33,13 +49,7 @@ export interface FieldCoverage {
   status: CoverageStatus;
   projects: string[];
   facets: Facet[];
-  supportingTests: Array<
-    TestEvidence & {
-      confidence: Confidence;
-      evidenceReason: string;
-      evidenceSource: EvidenceSource;
-    }
-  >;
+  supportingTests: FieldSupport[];
 }
 
 export interface CoverageMetadata {
@@ -56,6 +66,7 @@ export interface CoverageMetadata {
     indexerApiVersion?: string;
     totalSuites: number;
     totalTests: number;
+    testsByStatus: Record<TestStatus, number>;
     detectedProjects: string[];
     runSuccess: boolean;
   };
@@ -65,6 +76,35 @@ export interface CoverageMetadata {
   };
 }
 
+/** How many fields of a group have each status. */
+export interface FieldStats {
+  total: number;
+  covered: number;
+  partial: number;
+  missing: number;
+  /** Fields that a passed test queried: covered and partial together. */
+  exercised: number;
+  percentCovered: number;
+  percentExercised: number;
+}
+
+/** How many arguments or nested fields of a group are covered. */
+export interface DetailStats {
+  total: number;
+  covered: number;
+  uncovered: number;
+  percentCovered: number;
+}
+
+/** The arguments of one root field, or the fields of one output type. */
+export interface DetailGroup extends DetailStats {
+  /** `Query.block` for arguments, `Block` for nested fields. */
+  name: string;
+  /** Argument paths such as `offset.hash`, or field names. */
+  coveredItems: string[];
+  uncoveredItems: string[];
+}
+
 export interface CoverageReport {
   metadata: CoverageMetadata;
   summary: {
@@ -72,52 +112,47 @@ export interface CoverageReport {
     coveredFields: number;
     partialFields: number;
     missingFields: number;
+    exercisedFields: number;
     percentCovered: number;
-    byRootType: Record<
-      RootType,
-      {
-        total: number;
-        covered: number;
-        partial: number;
-        missing: number;
-        percentCovered: number;
-      }
-    >;
-    byArea: Record<
-      string,
-      {
-        total: number;
-        covered: number;
-        partial: number;
-        missing: number;
-        percentCovered: number;
-      }
-    >;
+    percentExercised: number;
+    byRootType: Record<RootType, FieldStats>;
+    byArea: Record<string, FieldStats>;
+    arguments: DetailStats;
+    nestedFields: DetailStats;
   };
   fields: FieldCoverage[];
   gaps: Array<RootField & { reason: string }>;
+  partials: Array<RootField & { reason: string }>;
   gapsByArea: Record<string, Array<RootField & { reason: string }>>;
+  arguments: DetailGroup[];
+  nestedFields: DetailGroup[];
   diagnostics: {
     orphanOperationFields: RootField[];
-    testedUnknownSchemaFields: RootField[];
+    fieldsWithTestsNotPassed: Array<
+      RootField & {
+        fieldStatus: CoverageStatus;
+        tests: Array<{ testId: string; status: TestStatus }>;
+      }
+    >;
+    testsNotRun: Array<{ testFile: string; skipped: number; todo: number }>;
+    testedUnknownSchemaFields: Array<RootField & { testIds: string[] }>;
+    testedUnknownArgumentsAndFields: Array<{ name: string; testIds: string[] }>;
+    unparsableOperations: Array<{ testId: string; count: number }>;
     schemaFieldsWithoutHelper: RootField[];
   };
-}
-
-export interface MappingOverride {
-  testId: string;
-  fields: RootField[];
-  confidence?: Confidence;
-  reason?: string;
-}
-
-export interface MappingOverridesFile {
-  overrides: MappingOverride[];
 }
 
 export interface CriticalFieldRule extends RootField {
   requiredFacets: Facet[];
   minimumProjects: number;
+  /** Target envs that cannot provide the evidence. The check reports each one with its reason. */
+  exceptions?: Array<{ targetEnv: string; reason: string }>;
+}
+
+/** What a check found: a failure fails it, a notice does not. */
+export interface CheckFindings {
+  failures: string[];
+  notices: string[];
 }
 
 export interface VitestAssertionResult {

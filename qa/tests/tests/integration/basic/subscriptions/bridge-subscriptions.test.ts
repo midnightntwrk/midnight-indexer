@@ -37,6 +37,7 @@ import log from '@utils/logging/logger';
 import { env } from 'environment/model';
 import type { TestContext } from 'vitest';
 import '@utils/logging/test-logging-hooks';
+import { recordOperation } from '@utils/indexer/operation-recorder';
 import {
   IndexerWsClient,
   BridgeEventSubscriptionResponse,
@@ -159,6 +160,7 @@ async function probeBridgeSurface(): Promise<{
       ... on BridgeUserTransfer { id blockHeight midnightTxHash cardanoTxHash amount recipient }
     }
   }`;
+  const operation = recordOperation({ transport: 'http', query });
   try {
     const response = await fetch(url, {
       method: 'POST',
@@ -170,6 +172,7 @@ async function probeBridgeSurface(): Promise<{
       data?: { bridgeEvents: BridgeUserTransfer[] };
       errors?: unknown[];
     };
+    operation.receive(body);
     if (!response.ok || body.errors || !body.data) {
       return { present: false, sample: null };
     }

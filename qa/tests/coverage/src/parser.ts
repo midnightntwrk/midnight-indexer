@@ -1,29 +1,42 @@
 import path from 'path';
 import { parse, Kind } from 'graphql';
-import type { MappingOverridesFile, OperationFieldUsage, RootField, RootType } from './types.ts';
-import { listFiles, pathExists, readJson, readText } from './io.ts';
+import type { TypeNode } from 'graphql';
+import type { OperationFieldUsage, RootField, RootType } from './types.ts';
+import { collectRootFields } from '../../utils/indexer/recorded-operation.ts';
+import { listFiles, readText } from './io.ts';
 import { toRelativeFromRepo } from './utils.ts';
 
 const OP_RE = /export const\s+([A-Za-z0-9_]+)\s*=\s*`([\s\S]*?)`;/gm;
 const INTERPOLATION_RE = /\$\{[^}]+\}/g;
 
-export const readSchemaRootFields = async (schemaPath: string): Promise<RootField[]> => {
+/** A root field of the schema, with whether it returns the `Unit` scalar. */
+export interface SchemaRootField extends RootField {
+  returnsUnit: boolean;
+}
+
+const isUnit = (type: TypeNode): boolean =>
+  type.kind === Kind.NON_NULL_TYPE
+    ? isUnit(type.type)
+    : type.kind === Kind.NAMED_TYPE && type.name.value === 'Unit';
+
+export const readSchemaRootFields = async (schemaPath: string): Promise<SchemaRootField[]> => {
   const schemaText = await readText(schemaPath);
   const document = parse(schemaText);
-  const fields: RootField[] = [];
+  const fields: SchemaRootField[] = [];
   for (const definition of document.definitions) {
     if (definition.kind !== Kind.OBJECT_TYPE_DEFINITION) continue;
     const typeName = definition.name.value as RootType | string;
     if (!['Query', 'Mutation', 'Subscription'].includes(typeName)) continue;
     for (const field of definition.fields ?? []) {
-      fields.push({ rootType: typeName as RootType, field: field.name.value });
+      fields.push({
+        rootType: typeName as RootType,
+        field: field.name.value,
+        returnsUnit: isUnit(field.type),
+      });
     }
   }
   return fields;
 };
-
-const rootTypeFromOperationType = (operationType: 'query' | 'mutation' | 'subscription'): RootType =>
-  operationType === 'query' ? 'Query' : operationType === 'mutation' ? 'Mutation' : 'Subscription';
 
 export const readOperationFieldUsage = async (
   repoRoot: string,
@@ -45,32 +58,13 @@ export const readOperationFieldUsage = async (
       } catch {
         continue;
       }
-      for (const def of doc.definitions) {
-        if (def.kind !== Kind.OPERATION_DEFINITION) continue;
-        const opType = def.operation;
-        const rootType = rootTypeFromOperationType(opType);
-        const operationName = def.name?.value ?? exportName;
-        for (const selection of def.selectionSet.selections) {
-          if (selection.kind !== Kind.FIELD) continue;
-          usages.push({
-            rootType,
-            field: selection.name.value,
-            operationType: opType,
-            operationName,
-            sourceFile: rel,
-            exportName,
-          });
-        }
+      for (const { rootType, field } of collectRootFields(doc)) {
+        usages.push({ rootType, field, sourceFile: rel, exportName });
       }
     }
   }
 
   return usages;
-};
-
-export const readMappingOverrides = async (configPath: string): Promise<MappingOverridesFile> => {
-  if (!(await pathExists(configPath))) return { overrides: [] };
-  return readJson<MappingOverridesFile>(configPath);
 };
 
 export const inferProjectFromTestFile = (testFile: string): string => {

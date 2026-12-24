@@ -15,8 +15,9 @@
 
 import log from '@utils/logging/logger';
 import { env } from 'environment/model';
-import { GraphQLClient } from 'graphql-request';
+import { ClientError, GraphQLClient } from 'graphql-request';
 import { retry } from '@utils/retry-helper';
+import { recordOperation, type GraphQLReply } from './operation-recorder';
 import type {
   Block,
   BlockOffset,
@@ -205,31 +206,43 @@ export class IndexerHttpClient {
    *
    * Retry budget is intentionally small: it shields against brief upstream
    * blips without masking sustained outages or hiding indexer regressions.
+   *
+   * For API coverage, the request and its retries are one operation with the
+   * outcome of the last attempt.
    */
-  private rawRequestWithRetry<T>(
+  private async rawRequestWithRetry<T>(
     query: string,
     variables?: Record<string, unknown>,
     retryLabel?: string,
   ): Promise<GraphQLResponse<T>> {
-    return retry(
-      async () => {
-        const response = (await this.client.rawRequest<T>(
-          query,
-          variables,
-        )) as unknown as GraphQLResponse<T>;
-        if (response.errors && response.errors.some(isTransientServerError)) {
-          throw new Error(
-            `Transient server-side GraphQL error (will retry): ${JSON.stringify(response.errors)}`,
-          );
-        }
-        return response;
-      },
-      {
-        maxRetries: 2,
-        delayMs: 1000,
-        retryLabel: retryLabel ?? 'GraphQL HTTP request',
-      },
-    );
+    const operation = recordOperation({ transport: 'http', query, variables });
+    let lastReply: GraphQLReply = {};
+    try {
+      return await retry(
+        async () => {
+          lastReply = {};
+          const response = (await this.client.rawRequest<T>(query, variables).catch((error) => {
+            // A non-2xx reply is thrown, but can still carry GraphQL errors.
+            if (error instanceof ClientError) lastReply = error.response;
+            throw error;
+          })) as unknown as GraphQLResponse<T>;
+          lastReply = response;
+          if (response.errors && response.errors.some(isTransientServerError)) {
+            throw new Error(
+              `Transient server-side GraphQL error (will retry): ${JSON.stringify(response.errors)}`,
+            );
+          }
+          return response;
+        },
+        {
+          maxRetries: 2,
+          delayMs: 1000,
+          retryLabel: retryLabel ?? 'GraphQL HTTP request',
+        },
+      );
+    } finally {
+      operation.receive(lastReply);
+    }
   }
 
   /**

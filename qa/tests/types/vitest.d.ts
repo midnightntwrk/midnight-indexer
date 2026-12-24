@@ -13,6 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type { RecordedOperation } from '../utils/indexer/recorded-operation';
+
 declare module 'vitest' {
   interface Assertion {
     toBeError(message?: string): void;
@@ -25,6 +27,8 @@ declare module 'vitest' {
   interface TaskMeta {
     done?: boolean;
     custom?: Record<string, unknown>;
+    /** Written by `utils/indexer/operation-recorder.ts`, read by the coverage report. */
+    graphqlOperations?: RecordedOperation[];
   }
 }
 
