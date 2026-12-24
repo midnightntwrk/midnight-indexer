@@ -6,6 +6,12 @@ export const fieldKey = ({ rootType, field }: RootField): string => `${rootType}
 
 export const unique = <T>(values: T[]): T[] => Array.from(new Set(values));
 
+export const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+export const toPercent = (part: number, total: number): number =>
+  total === 0 ? 0 : (part / total) * 100;
+
 export const toRelativeFromRepo = (repoRoot: string, filePath: string): string =>
   path.relative(repoRoot, filePath).replaceAll(path.sep, '/');
 

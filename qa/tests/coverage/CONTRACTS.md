@@ -11,6 +11,8 @@ Top-level fields:
 - `gaps`
 - `partials`
 - `gapsByArea`
+- `arguments`
+- `nestedFields`
 - `diagnostics`
 
 ### `metadata`
@@ -46,6 +48,8 @@ Top-level fields:
 - `percentExercised`
 - `byRootType`: per `Query`, `Mutation`, `Subscription`
 - `byArea`: partitioned stats (e.g. `indexer-core`, `spo-api`)
+- `arguments` and `nestedFields`: `total`, `covered`, `uncovered` and `percentCovered`. They are separate from
+  the root-field numbers above
 
 Each entry of `byRootType` and `byArea` has `total`, `covered`, `partial`, `missing`, `exercised`,
 `percentCovered` and `percentExercised`.
@@ -83,15 +87,30 @@ The `partial` fields:
   - `field`
   - `reason`
 
+### `arguments[]`
+One entry per root field that has arguments:
+- `name`: the root field, e.g. `Query.block`
+- `total`, `covered`, `uncovered`, `percentCovered`
+- `coveredItems[]` and `uncoveredItems[]`: argument paths, e.g. `offset` and `offset.hash`
+
+### `nestedFields[]`
+One entry per output type or interface reachable from a root field:
+- `name`: the type, e.g. `Block`. An inherited field is only under its interface
+- `total`, `covered`, `uncovered`, `percentCovered`
+- `coveredItems[]` and `uncoveredItems[]`: field names. Covered means requested, not proven to have come back
+
+The rules for both are in [README.md](README.md#arguments-and-nested-fields).
+
 ### `diagnostics`
 - `orphanOperationFields[]`: helper-backed root fields that no test queried, whatever its status
 - `fieldsWithTestsNotPassed[]`: root fields held back by tests that did not pass (`rootType`, `field`, `fieldStatus`, `tests[]` with `testId` and `status`). For a `missing` field, `tests[]` holds every test that queried it. For a `partial` field, it holds only the tests that did not pass and received data
 - `testsNotRun[]`: per test file, the number of `skipped` and `todo` tests that recorded no operation (`testFile`, `skipped`, `todo`); files with none are left out
 - `testedUnknownSchemaFields[]`: queried root fields that are not in the schema (`rootType`, `field`, `testIds[]`)
+- `testedUnknownArgumentsAndFields[]`: names below a root field that are not in the schema (`name`, `testIds[]`), e.g. `Block.nope`, `Query.block(offset.nope)` or `... on Nope`
 - `unparsableOperations[]`: tests that sent a text that is not valid GraphQL (`testId`, `count` of distinct recorded operations)
 - `schemaFieldsWithoutHelper[]`: schema root fields without any helper operation
 
-`testedUnknownSchemaFields` and `unparsableOperations` list tests of any status.
+`testedUnknownSchemaFields`, `testedUnknownArgumentsAndFields` and `unparsableOperations` list tests of any status.
 
 Generation fails, and writes no report, when the results hold no recorded operation at all. When
 operations were recorded but no test passed, the report is written and shows 0 covered fields.
@@ -105,8 +124,9 @@ Must include:
 - missing field list
 - partial field list, with the reasons
 - the `testsNotRun` diagnostic, next to the missing fields
+- argument and nested field totals, and the uncovered items grouped by root field and by type
 - per-field status rows
-- the tests behind each non-empty `fieldsWithTestsNotPassed`, `testedUnknownSchemaFields` and `unparsableOperations` diagnostic
+- the tests behind each non-empty `fieldsWithTestsNotPassed`, `testedUnknownSchemaFields`, `testedUnknownArgumentsAndFields` and `unparsableOperations` diagnostic
 
 The markdown report is human-readable and intentionally denormalized from `coverage.json`.
 
@@ -116,6 +136,7 @@ Must include:
 - number of tests per status, and whether the run succeeded
 - summary totals, by-root-type and by-area stats, each with the exercised and the covered percentage
 - the `testsNotRun` diagnostic, next to the missing fields
+- argument and nested field totals, and the uncovered items grouped by root field and by type
 - partial field list, with the reasons
 - the `fieldsWithTestsNotPassed` diagnostic with its tests
 

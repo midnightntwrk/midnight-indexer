@@ -59,11 +59,23 @@ export interface RootFieldSelection {
   responseKey: string;
 }
 
-const ROOT_TYPES = {
+/** The schema type that each kind of operation selects from. */
+export const ROOT_TYPES = {
   query: 'Query',
   mutation: 'Mutation',
   subscription: 'Subscription',
 } as const;
+
+/** The named fragments a document defines, by name. */
+export function collectFragments(document: DocumentNode): Map<string, FragmentDefinitionNode> {
+  const fragments = new Map<string, FragmentDefinitionNode>();
+  for (const definition of document.definitions) {
+    if (definition.kind === Kind.FRAGMENT_DEFINITION) {
+      fragments.set(definition.name.value, definition);
+    }
+  }
+  return fragments;
+}
 
 /**
  * The root fields a document selects, looking through fragments. Introspection
@@ -71,13 +83,7 @@ const ROOT_TYPES = {
  * the API surface.
  */
 export function collectRootFields(document: DocumentNode): RootFieldSelection[] {
-  const fragments = new Map<string, FragmentDefinitionNode>();
-  for (const definition of document.definitions) {
-    if (definition.kind === Kind.FRAGMENT_DEFINITION) {
-      fragments.set(definition.name.value, definition);
-    }
-  }
-
+  const fragments = collectFragments(document);
   const found: RootFieldSelection[] = [];
   const collect = (rootType: RootType, set: SelectionSetNode, seen: Set<string>): void => {
     for (const selection of set.selections) {

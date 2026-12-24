@@ -4,6 +4,7 @@ This folder contains an API feature coverage toolchain for `qa/tests`.
 
 The goal is to measure GraphQL API feature coverage against the live schema surface:
 - root fields in `Query`, `Mutation`, and `Subscription`
+- the arguments of those root fields, and the output fields below them
 - scenario facets (positive/negative/empty/streaming/schema validation/edge case)
 - project coverage (`smoke`, `integration`, `e2e`, and future additions)
 
@@ -73,8 +74,8 @@ vitest run is the authority.
   - `covered`: a test received data. For a subscription, that is at least one event
   - `partial`: tests queried the field, but got only errors, empty results, or no data or event. The reports say which
   - `missing`: no passed test queried the field
-- Any delivered event counts for a subscription, progress events included. The status of a root field does
-  not show which event types were received: only the coverage of nested fields can.
+- Any delivered event counts for a subscription, progress events included. Nothing in the
+  report shows which event types were received. The coverage of nested fields shows only which ones were requested.
 - Totals show two percentages: `exercised` (covered and partial, so a passed test queried the field) and
   `covered` (a passed test received data)
 - Facets, computed for each test and each field it queried. The words of a test title play no part:
@@ -100,6 +101,38 @@ Labels come from `ctx.task.meta.custom.labels` and must match exactly:
   `Idempotency`, name a topic or an intent and add none. The list is `LABEL_FACETS` in `src/facets.ts`.
 - A label applies to every field the test itself queried, but not to those queried only in a `beforeAll`.
 - A label never changes the status of a field.
+
+## Arguments And Nested Fields
+
+These are reported next to the root fields and never change their status or percentages. Only passed tests
+count, and the operations of a `beforeAll` count for the tests it is credited to. An item is covered or
+uncovered: there is no `partial`.
+
+**Root-field arguments**: every argument of every root field, and every member of the input objects below it,
+such as `Query.block(offset)`, `Query.block(offset.hash)` and `Query.block(offset.height)`.
+- Covered when a test supplied it, inline or through a variable, whatever came back. A `null` counts as supplied.
+- An argument whose variable got no value is not covered, unless the document gives the variable a default.
+- An input type inside itself is listed once and not expanded again.
+- Arguments of nested fields, such as `Contract.actions(limit)`, are not reported.
+
+**Nested output fields**: every field, as `Type.field`, of every type reachable from a root field.
+- Covered when a test selected it below a root field that got `data`. Each root field of an operation has its
+  own outcome, but two aliases of the same root field share theirs.
+- A field inherited from an interface is counted once, on the interface. Selecting it on a concrete type
+  credits the interface, so it does not show which concrete types were queried.
+- `__typename` is ignored.
+
+A covered nested field was **requested**, which does not prove that it came back. Response bodies are not
+recorded, so a field can count although its list was empty or its parent object null. A selection inside
+`... on SomeType` counts although no object of that type came back.
+
+The directives `@skip` and `@include` are not evaluated: a field and its arguments count even when the
+directive left the field out.
+
+A skipped test records nothing, so an uncovered item may still have a test: check `testsNotRun`.
+
+An argument, input member, nested field or fragment type that the schema does not know is listed in
+`testedUnknownArgumentsAndFields`. Tests that expect such an error put it there.
 
 ## Required Metadata In Both Reports
 
@@ -155,6 +188,7 @@ For QA/API PR reviews:
 - Does `coverage.json` include current branch/SHA/timestamp metadata?
 - Are new schema root fields represented in operation helpers or explicitly documented as out-of-scope?
 - Did critical operations retain required facets and project coverage?
+- Do new arguments and nested fields appear among the uncovered ones?
 - Are fields `partial` because the environment has no data for them, or because no test asks for any?
 - Does `fieldsWithTestsNotPassed` list fields whose tests should have passed?
 - Do the diagnostics list recorded fields that are not in the schema, or unparsable operations no negative test explains?

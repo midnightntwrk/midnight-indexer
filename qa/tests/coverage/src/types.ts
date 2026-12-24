@@ -88,6 +88,23 @@ export interface FieldStats {
   percentExercised: number;
 }
 
+/** How many arguments or nested fields of a group are covered. */
+export interface DetailStats {
+  total: number;
+  covered: number;
+  uncovered: number;
+  percentCovered: number;
+}
+
+/** The arguments of one root field, or the fields of one output type. */
+export interface DetailGroup extends DetailStats {
+  /** `Query.block` for arguments, `Block` for nested fields. */
+  name: string;
+  /** Argument paths such as `offset.hash`, or field names. */
+  coveredItems: string[];
+  uncoveredItems: string[];
+}
+
 export interface CoverageReport {
   metadata: CoverageMetadata;
   summary: {
@@ -100,11 +117,15 @@ export interface CoverageReport {
     percentExercised: number;
     byRootType: Record<RootType, FieldStats>;
     byArea: Record<string, FieldStats>;
+    arguments: DetailStats;
+    nestedFields: DetailStats;
   };
   fields: FieldCoverage[];
   gaps: Array<RootField & { reason: string }>;
   partials: Array<RootField & { reason: string }>;
   gapsByArea: Record<string, Array<RootField & { reason: string }>>;
+  arguments: DetailGroup[];
+  nestedFields: DetailGroup[];
   diagnostics: {
     orphanOperationFields: RootField[];
     fieldsWithTestsNotPassed: Array<
@@ -115,6 +136,7 @@ export interface CoverageReport {
     >;
     testsNotRun: Array<{ testFile: string; skipped: number; todo: number }>;
     testedUnknownSchemaFields: Array<RootField & { testIds: string[] }>;
+    testedUnknownArgumentsAndFields: Array<{ name: string; testIds: string[] }>;
     unparsableOperations: Array<{ testId: string; count: number }>;
     schemaFieldsWithoutHelper: RootField[];
   };

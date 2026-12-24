@@ -22,7 +22,8 @@ import { generateCoverageReport } from '../../../coverage/src/generate';
 const SCHEMA = `
   type Query { block: String  spoCount: Int  spoList: [String!]! }
   type Mutation { connect: String  disconnect: Unit! }
-  type Subscription { blocks: String! }
+  type Subscription { blocks(from: Int, limit: Int): Block! }
+  type Block { hash: String  height: Int }
   scalar Unit
 `;
 const HELPERS = `
@@ -334,6 +335,80 @@ describe('API coverage generator', () => {
       expect(html).toContain('<strong>Exercised %</strong><div>33.33</div>');
       expect(html).toContain(`<tr><td>Query</td>${cells}`);
       expect(html).toContain(`<tr><td>unclassified</td>${cells}`);
+    });
+  });
+
+  describe('the arguments and nested fields of a report', () => {
+    /**
+     * @given a passed test that supplied one of two arguments and selected one of two fields, and
+     *   a failed test that used the others and an unknown field
+     * @when the report is generated
+     * @then every report shows the totals and the uncovered names, apart from the root fields
+     */
+    test('should show what is covered and list what is not', async () => {
+      const data: RecordedOperation['outcomes'] = { blocks: ['data'] };
+      const { report, outputDir } = await generate(
+        {
+          passed: [operation('subscription { blocks(from: 0) { hash } }', data)],
+          failed: [operation('subscription { blocks(limit: 0) { height nope } }', data)],
+        },
+        { statuses: { failed: 'failed' } },
+      );
+
+      const stats = { total: 2, covered: 1, uncovered: 1, percentCovered: 50 };
+      expect(report.summary).toMatchObject({
+        totalFields: 6,
+        coveredFields: 1,
+        arguments: stats,
+        nestedFields: stats,
+      });
+      expect(report.arguments).toEqual([
+        { name: 'Subscription.blocks', ...stats, coveredItems: ['from'], uncoveredItems: ['limit'] },
+      ]);
+      expect(report.nestedFields).toEqual([
+        { name: 'Block', ...stats, coveredItems: ['hash'], uncoveredItems: ['height'] },
+      ]);
+      const testIds = ['qa/tests/tests/smoke/block.test.ts#failed'];
+      expect(report.diagnostics.testedUnknownArgumentsAndFields).toEqual([
+        { name: 'Block.nope', testIds },
+      ]);
+
+      const read = (name: string) => readFile(path.join(outputDir, name), 'utf8');
+      const markdown = await read('coverage.md');
+      const totals = 'total=2, covered=1, uncovered=1, covered_percent=50.00';
+      expect(markdown).toContain(`- Root-field arguments: ${totals}`);
+      expect(markdown).toContain(`- Nested output fields: ${totals}`);
+      expect(markdown.split('\n').filter((line) => line === 'Fully covered: none')).toHaveLength(2);
+      expect(markdown).toContain('| Subscription.blocks | 1/2 | limit |');
+      expect(markdown).toContain('| Block | 1/2 | height |');
+      expect(markdown).toContain(`- Block.nope\n  - ${testIds[0]}`);
+      const html = await read('report.html');
+      const cells = '<td>2</td><td>1</td><td>1</td><td>50.00</td></tr>';
+      expect(html).toContain(`<tr><td>Root-field arguments</td>${cells}`);
+      expect(html).toContain(`<tr><td>Nested output fields</td>${cells}`);
+      expect(html).toContain('<tr><td>Subscription.blocks</td><td>1/2</td><td>limit</td></tr>');
+      expect(html).toContain('<tr><td>Block</td><td>1/2</td><td>height</td></tr>');
+    });
+
+    /**
+     * @given a passed test that used every argument and nested field
+     * @when the report is generated
+     * @then the Markdown and HTML reports name the fully covered root field and type
+     */
+    test('should name the groups that are fully covered', async () => {
+      const { outputDir } = await generate({
+        passed: [
+          operation('subscription { blocks(from: 0, limit: 0) { hash height } }', {
+            blocks: ['data'],
+          }),
+        ],
+      });
+
+      for (const name of ['coverage.md', 'report.html']) {
+        const text = await readFile(path.join(outputDir, name), 'utf8');
+        expect(text).toContain('Fully covered: Subscription.blocks');
+        expect(text).toContain('Fully covered: Block');
+      }
     });
   });
 

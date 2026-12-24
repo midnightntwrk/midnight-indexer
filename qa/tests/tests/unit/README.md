@@ -18,8 +18,8 @@ in isolation belongs here.
   no value leaks into it, and how the HTTP client, WebSocket client and protocol probe feed it.
   `fixtures/operation-recorder/` is run by a real, separate vitest process, to prove that the setup
   file credits hooks, retries and skipped tests correctly in the JSON report
-- **API coverage generator** (`coverage/src/generate.ts`, `coverage/src/facets.ts`): the report built from a
-  small result file, and the facet and status rules
+- **API coverage generator** (`coverage/src/generate.ts`, `coverage/src/facets.ts`, `coverage/src/detail-coverage.ts`):
+  the report built from a small result file, the facet and status rules, and the coverage of arguments and nested fields
 - **API coverage check** (`coverage/src/check.ts`): the critical field rules, and the comparison with a baseline
 
 The slow counterpart of the liveness tests, which proves against a real deployed indexer that an idle socket is

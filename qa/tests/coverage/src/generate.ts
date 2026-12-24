@@ -1,5 +1,5 @@
 import path from 'path';
-import { parse, Kind } from 'graphql';
+import { buildSchema, parse, Kind } from 'graphql';
 import type { TypeNode } from 'graphql';
 import type {
   CoverageReport,
@@ -13,6 +13,12 @@ import type {
   VitestJsonResult,
 } from './types.ts';
 import { FACETS, TEST_STATUSES } from './types.ts';
+import { DetailCoverageCollector } from './detail-coverage.ts';
+import {
+  detailSectionsHtml,
+  detailSectionsMarkdown,
+  detailSummaryMarkdown,
+} from './detail-coverage-report.ts';
 import { toCoverageStatus, toFacets, toPartialReason } from './facets.ts';
 import { getBranchName, getCommitSha } from './git.ts';
 import { readJson, readText, writeJson, writeText } from './io.ts';
@@ -22,7 +28,7 @@ import {
   readSchemaRootFields,
 } from './parser.ts';
 import { readRecordedEvidence } from './recorded-evidence.ts';
-import { fieldKey, sha256, toRelativeFromRepo, toUtcCompact, unique } from './utils.ts';
+import { fieldKey, sha256, toPercent, toRelativeFromRepo, toUtcCompact, unique } from './utils.ts';
 
 interface SchemaFieldVariant {
   rootType: RootField['rootType'];
@@ -72,7 +78,6 @@ const toTestStatus = (status: string): TestStatus =>
 const toFieldStats = (fields: FieldCoverage[]): FieldStats => {
   const count = (status: CoverageStatus): number =>
     fields.filter((field) => field.status === status).length;
-  const percent = (part: number): number => (fields.length === 0 ? 0 : (part / fields.length) * 100);
   const covered = count('covered');
   const partial = count('partial');
   return {
@@ -81,8 +86,8 @@ const toFieldStats = (fields: FieldCoverage[]): FieldStats => {
     partial,
     missing: count('missing'),
     exercised: covered + partial,
-    percentCovered: percent(covered),
-    percentExercised: percent(covered + partial),
+    percentCovered: toPercent(covered, fields.length),
+    percentExercised: toPercent(covered + partial, fields.length),
   };
 };
 
@@ -141,6 +146,7 @@ const toMarkdown = (report: CoverageReport): string => {
   for (const [area, stats] of Object.entries(report.summary.byArea)) {
     lines.push(`  - ${area}: ${statsText(stats)}`);
   }
+  lines.push(...detailSummaryMarkdown(report));
   lines.push('');
   lines.push('## Missing Fields');
   for (const gap of report.gaps) {
@@ -171,12 +177,15 @@ const toMarkdown = (report: CoverageReport): string => {
     }
     lines.push('');
   }
-  lines.push('');
+  lines.push(...detailSectionsMarkdown(report));
   lines.push('## Diagnostics');
   lines.push(`- orphan_operation_fields: ${report.diagnostics.orphanOperationFields.length}`);
   lines.push(`- fields_with_tests_not_passed: ${report.diagnostics.fieldsWithTestsNotPassed.length}`);
   lines.push(`- test_files_with_tests_not_run: ${report.diagnostics.testsNotRun.length}`);
   lines.push(`- tested_unknown_schema_fields: ${report.diagnostics.testedUnknownSchemaFields.length}`);
+  lines.push(
+    `- tested_unknown_arguments_and_fields: ${report.diagnostics.testedUnknownArgumentsAndFields.length}`,
+  );
   lines.push(`- unparsable_operations: ${report.diagnostics.unparsableOperations.length}`);
   lines.push(`- schema_fields_without_helper: ${report.diagnostics.schemaFieldsWithoutHelper.length}`);
   if (report.diagnostics.fieldsWithTestsNotPassed.length > 0) {
@@ -193,6 +202,14 @@ const toMarkdown = (report: CoverageReport): string => {
     lines.push('### Recorded Fields Not in the Schema');
     for (const { rootType, field, testIds } of report.diagnostics.testedUnknownSchemaFields) {
       lines.push(`- ${rootType}.${field}`);
+      for (const testId of testIds) lines.push(`  - ${testId}`);
+    }
+  }
+  if (report.diagnostics.testedUnknownArgumentsAndFields.length > 0) {
+    lines.push('');
+    lines.push('### Recorded Arguments and Nested Fields Not in the Schema');
+    for (const { name, testIds } of report.diagnostics.testedUnknownArgumentsAndFields) {
+      lines.push(`- ${name}`);
       for (const testId of testIds) lines.push(`  - ${testId}`);
     }
   }
@@ -507,6 +524,7 @@ const toHtml = (report: CoverageReport): string => {
       ${rows}
     </tbody>
   </table>
+  ${detailSectionsHtml(report)}
   <h2>Missing by Area</h2>
   ${missingAreaSections}
   <h2>Partially Covered Fields</h2>
@@ -546,6 +564,7 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
   const vitest = await readJson<VitestJsonResult>(options.testResultsPath);
   const fieldAreas = await readJson<Record<string, string[]>>(options.fieldAreasPath);
   const schemaText = await readText(options.schemaPath);
+  const details = new DetailCoverageCollector(buildSchema(schemaText), schemaFields);
   const branch = getBranchName(options.repoRoot);
   const commitSha = getCommitSha(options.repoRoot);
   const schemaHash = sha256(schemaText);
@@ -597,6 +616,9 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
       }
       if (evidence.unparsableCount > 0) {
         unparsableOperations.push({ testId, count: evidence.unparsableCount });
+      }
+      for (const operation of evidence.operations) {
+        details.add(operation, { testId, passed: test.status === 'passed' });
       }
       for (const recorded of evidence.rootFields) {
         const { rootType, field, outcomes } = recorded;
@@ -667,6 +689,7 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
     allAreas.map((area) => [area, toFieldStats(fields.filter((f) => resolveArea(f) === area))]),
   );
   const totals = toFieldStats(fields);
+  const detailCoverage = details.result();
   const summary: CoverageReport['summary'] = {
     totalFields: totals.total,
     coveredFields: totals.covered,
@@ -677,6 +700,7 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
     percentExercised: totals.percentExercised,
     byRootType,
     byArea,
+    ...detailCoverage.totals,
   };
   const expandedSchema = buildExpandedSchema(schemaText);
   const gaps = fields
@@ -744,6 +768,8 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
     gaps,
     partials,
     gapsByArea,
+    arguments: detailCoverage.arguments,
+    nestedFields: detailCoverage.nestedFields,
     diagnostics: {
       orphanOperationFields: operationCandidateFields
         .filter((f) => !fieldTests.has(fieldKey(f)))
@@ -753,6 +779,7 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
         a.testFile.localeCompare(b.testFile),
       ),
       testedUnknownSchemaFields: Array.from(unknownFields.values()).sort(compareFields),
+      testedUnknownArgumentsAndFields: detailCoverage.unknownItems,
       unparsableOperations,
       schemaFieldsWithoutHelper: schemaFields
         .filter((f) => !operationFieldKeys.has(fieldKey(f)))
