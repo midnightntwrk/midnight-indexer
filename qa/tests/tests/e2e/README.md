@@ -72,6 +72,10 @@ TARGET_ENV=undeployed bun run test:e2e tests/e2e/night-transactions.test.ts
 TARGET_ENV=qanet NODE_TOOLKIT_TAG=1.0.0 bun run test:e2e tests/e2e/custom-unshielded-token-transactions.test.ts
 ```
 
+In CI, the image builds run only `subscription-polling.test.ts`. To run the whole suite in its place, start the workflow
+`qa-integration-tests-undeployed.yml` by hand with `run_e2e` on. Set `indexer_tag` to a versioned tag, such as `4.5.0`:
+`contract-deploy-failed-segment.test.ts` reads the indexer version from it, so the run stops at once with the default `latest`.
+
 Running against a long-lived environment — which the custom token suite has to, since `undeployed` has no custom token — costs two things a local run does not:
 
 - **Pin the toolkit to that environment's node.** With `NODE_TOOLKIT_TAG` unset, `ToolkitWrapper` falls back to `latest-main`, which resolves to whatever that tag last pulled locally and then fails global setup against a node it does not match (`SubxtError(Metadata(IncompatibleCodegen))`). qanet's node is 1.0.x, so `NODE_TOOLKIT_TAG=1.0.0` — the stable entry in `NODE_VERSIONS`.

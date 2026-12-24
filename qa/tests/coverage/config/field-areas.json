@@ -2,7 +2,9 @@
   "indexer-core": [
     "Query.block",
     "Query.transactions",
+    "Query.contract",
     "Query.contractAction",
+    "Query.contractEvents",
     "Query.zswapMerkleTreeCollapsedUpdate",
     "Query.dustGenerationStatus",
     "Query.dustGenerations",
@@ -12,6 +14,7 @@
     "Mutation.disconnect",
     "Subscription.blocks",
     "Subscription.contractActions",
+    "Subscription.contractEvents",
     "Subscription.shieldedTransactions",
     "Subscription.unshieldedTransactions",
     "Subscription.dustLedgerEvents",
@@ -19,6 +22,17 @@
     "Subscription.dustGenerations",
     "Subscription.dustNullifierTransactions",
     "Subscription.shieldedNullifierTransactions"
+  ],
+  "bridge": [
+    "Query.bridgeBalance",
+    "Query.bridgeDeposits",
+    "Query.bridgeEvents",
+    "Query.bridgePoolSummary",
+    "Query.bridgeReserveInflows",
+    "Query.bridgeTreasuryInflows",
+    "Subscription.bridgeBalance",
+    "Subscription.bridgeEvents",
+    "Subscription.bridgePoolUpdates"
   ],
   "spo-api": [
     "Query.spoIdentities",

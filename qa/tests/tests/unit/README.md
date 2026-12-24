@@ -20,7 +20,9 @@ in isolation belongs here.
   file credits hooks, retries and skipped tests correctly in the JSON report
 - **API coverage generator** (`coverage/src/generate.ts`, `coverage/src/facets.ts`, `coverage/src/detail-coverage.ts`):
   the report built from a small result file, the facet and status rules, and the coverage of arguments and nested fields
-- **API coverage check** (`coverage/src/check.ts`): the critical field rules, and the comparison with a baseline
+- **API coverage check** (`coverage/src/check.ts`, `coverage/src/critical-fields.ts`): the critical field rules and their exceptions
+- **API coverage baseline** (`coverage/src/baseline.ts`, `coverage/src/create-baseline.ts`): what several runs have in common,
+  and the comparison of a report with it
 
 The slow counterpart of the liveness tests, which proves against a real deployed indexer that an idle socket is
 dropped without the keepalive and survives with it, lives in the integration project:
@@ -40,4 +42,4 @@ dropped without the keepalive and survives with it, lives in the integration pro
 bun run test:unit
 ```
 
-The whole project runs in a few seconds.
+The whole project runs in a few seconds. It writes no report file, so the results of the other projects in `reports/` are kept.

@@ -47,7 +47,7 @@ Top-level fields:
 - `percentCovered`
 - `percentExercised`
 - `byRootType`: per `Query`, `Mutation`, `Subscription`
-- `byArea`: partitioned stats (e.g. `indexer-core`, `spo-api`)
+- `byArea`: partitioned stats (e.g. `indexer-core`, `bridge`, `spo-api`)
 - `arguments` and `nestedFields`: `total`, `covered`, `uncovered` and `percentCovered`. They are separate from
   the root-field numbers above
 
@@ -81,7 +81,7 @@ The `partial` fields:
 - `reason`: what the passed tests got instead of data
 
 ### `gapsByArea`
-- area-keyed missing coverage details (e.g. `indexer-core`, `spo-api`, `unclassified`)
+- area-keyed missing coverage details (e.g. `indexer-core`, `bridge`, `spo-api`, `unclassified`)
 - each entry contains:
   - `rootType`
   - `field`
@@ -147,6 +147,16 @@ Must include:
   - required arguments are always present in listed variants
   - optional arguments include empty-call variants when allowed
   - oneOf input objects expand into mutually exclusive variants
+
+## `baseline/coverage-baseline.json`
+
+Written by `coverage:baseline` and read by `coverage:check`. It has no path, branch, commit or time. Every list is
+sorted and has one item per line.
+- `context`: `targetEnv`, `indexerApiVersion` and `projects[]` of the runs it was made from
+- `rootFields`: the status of each root field, e.g. `"Query.block": "covered"`, the lowest of all runs.
+  `missing` marks a known gap, so that the check can tell it from a field that is new in the schema
+- `arguments[]`: the arguments that every run covered, e.g. `Query.block(offset.hash)`
+- `nestedFields[]`: the nested fields that every run covered, e.g. `Block.author`
 
 ## Run Pointer Artifact
 

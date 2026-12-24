@@ -1,7 +1,8 @@
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { generateCoverageReport } from './generate.ts';
-import { runCoverageChecks } from './check.ts';
+import { resolveBaselinePath, runCoverageChecks } from './check.ts';
+import { createBaseline } from './create-baseline.ts';
 
 const parseArgs = (argv: string[]): Record<string, string> => {
   const out: Record<string, string> = {};
@@ -36,33 +37,58 @@ const main = async (): Promise<void> => {
   const checkThresholdsPath = path.resolve(qaTestsRoot, 'coverage/config/check-thresholds.json');
   const criticalOperationsPath = path.resolve(qaTestsRoot, 'coverage/config/critical-operations.json');
 
+  const baselinePath = args['baseline-file']
+    ? path.resolve(qaTestsRoot, args['baseline-file'])
+    : undefined;
+  const reportOptions = {
+    repoRoot,
+    schemaPath,
+    operationDirPath,
+    fieldAreasPath,
+    targetEnv: args['target-env'] ?? process.env.TARGET_ENV,
+    indexerApiVersion:
+      args['indexer-api-version'] ?? /schema-(v\d+)\.graphql$/.exec(schemaPath)?.[1],
+  };
+
   if (command === 'generate') {
-    const result = await generateCoverageReport({
-      repoRoot,
-      schemaPath,
-      operationDirPath,
-      testResultsPath,
-      outputDir,
-      fieldAreasPath,
-      targetEnv: args['target-env'],
-      indexerApiVersion: args['indexer-api-version'],
-    });
+    const result = await generateCoverageReport({ ...reportOptions, testResultsPath, outputDir });
     console.log(`Coverage reports written to ${result.outputDir}`);
     return;
   }
 
+  if (command === 'baseline') {
+    const resultFiles = rawArgs.filter((arg) => !arg.startsWith('--'));
+    const outputPath = await resolveBaselinePath({ repoRoot, checkThresholdsPath, baselinePath });
+    await createBaseline({
+      ...reportOptions,
+      testResultsPaths: resultFiles.length
+        ? resultFiles.map((file) => path.resolve(qaTestsRoot, file))
+        : [testResultsPath],
+      baselinePath: outputPath,
+    });
+    console.log(`Baseline of ${resultFiles.length || 1} run(s) written to ${outputPath}`);
+    return;
+  }
+
   if (command === 'check') {
-    await runCoverageChecks({
+    const { headline, notices, failures, notChecked } = await runCoverageChecks({
       repoRoot,
       outputDir,
       checkThresholdsPath,
       criticalOperationsPath,
+      baselinePath,
     });
-    console.log('Coverage checks passed');
+    for (const line of headline) console.log(line);
+    if (notices.length > 0) console.log(`Notices:\n- ${notices.join('\n- ')}`);
+    if (failures.length > 0) {
+      if (notChecked) console.log(`Note: ${notChecked}`);
+      throw new Error(`Coverage checks failed:\n- ${failures.join('\n- ')}`);
+    }
+    console.log(`Coverage checks passed${notChecked ? `, but ${notChecked}` : ''}`);
     return;
   }
 
-  throw new Error(`Unknown command "${command}". Use: generate | check`);
+  throw new Error(`Unknown command "${command}". Use: generate | baseline | check`);
 };
 
 main().catch((error: unknown) => {

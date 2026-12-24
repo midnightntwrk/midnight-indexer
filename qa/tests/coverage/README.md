@@ -151,7 +151,7 @@ Unique id format:
 - `<schemaShortHash>-<commitShortSha>-<utcCompact>`
 - `utcCompact` uses `YYYYMMDDHHMMSS`
 
-- `coverage.json`: machine-readable baseline and CI gating source
+- `coverage.json`: machine-readable report, read by `coverage:check`
 - `coverage.md`: human-readable report for PRs and manual review
 - `indexer-schema.md`: snapshot of current schema items used by the run
 - `indexer-schema-expanded.md`: expanded baseline call-shape view grouped by operation type (`Query`, `Mutation`, `Subscription`), including argument variants that respect required args and oneOf constraints
@@ -166,14 +166,44 @@ Run from `qa/tests`:
   - `bun run coverage:generate`
 - Generate report with explicit context:
   - `bun run coverage:generate --target-env=preview --indexer-api-version=v4`
-- Run soft gate check (regression + optional critical checks):
+  - The defaults are `TARGET_ENV` and the version in the schema file name
+- Check the latest report against the baseline and the critical field rules:
   - `bun run coverage:check`
+- Write the baseline from one or more result files (see [baseline/README.md](baseline/README.md)):
+  - `bun run coverage:baseline --target-env=undeployed --indexer-api-version=v4 <results.json>...`
+
+`--baseline-file=<path>` makes `coverage:check` and `coverage:baseline` use another baseline file.
+
+## Baseline And Check
+
+The baseline is the reviewed list of what must stay covered. `coverage:check` prints the headline numbers,
+then compares the latest report with the baseline item by item. It lists all problems together and exits 1 when:
+- a root field has a worse status than in the baseline
+- an argument or nested field of the baseline is no longer covered
+- the report cannot be compared: another target env or API version, or a project of the baseline did not run.
+  More projects than in the baseline are fine
+- a critical field rule is not met
+
+These are notices, and do not fail the check:
+- baseline items that are no longer in the schema, to remove from the baseline
+- root fields that are new in the schema and that no passed test queried
+- coverage beyond the baseline, with a hint to refresh it
+- critical field rules with an exception for the target env, with the reason
+
+Without a baseline file, only the critical field rules are checked, and the last line of the output says so.
+A file that is not a valid baseline fails the check.
+
+The CI job runs the check after the report and never fails because of it. A failure is a warning on the
+run, and the full output is in the job summary. The baseline comes from the default CI suites, so a CI run with
+`run_e2e` reports extra coverage.
 
 ## Configuration
 
 - `config/critical-operations.json`: critical API fields and required evidence
-- `config/check-thresholds.json`: soft-gate thresholds and baseline behavior
-- `config/field-areas.json`: schema field partitioning (e.g. `indexer-core` vs `spo-api`)
+  - A rule can have `exceptions`, each with a `targetEnv` that cannot provide the evidence and a `reason`, which is
+    mandatory. The check then prints the reason instead of checking the rule, and says when the exception can go.
+- `config/check-thresholds.json`: turns the check or its critical field rules off, and sets the baseline file
+- `config/field-areas.json`: schema field partitioning (`indexer-core`, `bridge` and `spo-api`)
   - Query fields that are not explicitly assigned are reported under `unclassified` (to avoid accidental inflation of core coverage).
 
 ## Notes On Evolution
@@ -192,4 +222,4 @@ For QA/API PR reviews:
 - Are fields `partial` because the environment has no data for them, or because no test asks for any?
 - Does `fieldsWithTestsNotPassed` list fields whose tests should have passed?
 - Do the diagnostics list recorded fields that are not in the schema, or unparsable operations no negative test explains?
-- If a deliberate gap is introduced, is it tracked in PR notes and baseline strategy?
+- If a deliberate gap is introduced, is it in the PR notes, and is the baseline updated in the same PR?

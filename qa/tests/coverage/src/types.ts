@@ -145,6 +145,14 @@ export interface CoverageReport {
 export interface CriticalFieldRule extends RootField {
   requiredFacets: Facet[];
   minimumProjects: number;
+  /** Target envs that cannot provide the evidence. The check reports each one with its reason. */
+  exceptions?: Array<{ targetEnv: string; reason: string }>;
+}
+
+/** What a check found: a failure fails it, a notice does not. */
+export interface CheckFindings {
+  failures: string[];
+  notices: string[];
 }
 
 export interface VitestAssertionResult {
