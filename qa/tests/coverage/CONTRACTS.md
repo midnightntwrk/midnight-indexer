@@ -49,9 +49,7 @@ Top-level fields:
 - `supportingTests[]`:
   - `testId`, `testFile`, `fullName`, `status`, `project`, `facets[]`
   - optional: `externalId`
-  - `confidence`
-  - `evidenceReason`
-  - `evidenceSource` (`static|log|both|heuristic|override`)
+  - each of these tests sent an operation that queries the field
 
 ### `gaps[]`
 - `rootType`
@@ -66,9 +64,12 @@ Top-level fields:
   - `reason`
 
 ### `diagnostics`
-- `orphanOperationFields[]`: helper-backed root fields without detected test evidence
-- `testedUnknownSchemaFields[]`: evidence mapped to fields not present in schema
+- `orphanOperationFields[]`: helper-backed root fields that no test queried
+- `testedUnknownSchemaFields[]`: queried root fields that are not in the schema (`rootType`, `field`, `testIds[]`)
+- `unparsableOperations[]`: tests that sent a text that is not valid GraphQL (`testId`, `count` of distinct recorded operations)
 - `schemaFieldsWithoutHelper[]`: schema root fields without any helper operation
+
+Generation fails, and writes no report, when the results hold no recorded operation at all.
 
 ## `coverage.md`
 
@@ -77,6 +78,7 @@ Must include:
 - summary totals and by-root-type stats
 - missing field list
 - per-field status rows
+- the tests behind each non-empty `testedUnknownSchemaFields` and `unparsableOperations` diagnostic
 
 The markdown report is human-readable and intentionally denormalized from `coverage.json`.
 

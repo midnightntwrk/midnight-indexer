@@ -13,6 +13,36 @@ The goal is to measure GraphQL API feature coverage against the live schema surf
 - GraphQL operation helpers: `qa/tests/utils/indexer/graphql`
 - Vitest execution results: `qa/tests/reports/json/test-results.json`
 
+## How Evidence Is Recorded
+
+A field counts as exercised by a test only when that test sent an operation that queries it. Nothing
+is guessed from file contents, log files or test names.
+
+- `utils/indexer/operation-recorder.ts` records what the HTTP client, the WebSocket client and the
+  WebSocket protocol probe send, and what comes back.
+- `setup/record-graphql-operations.ts` turns it on. It is a setup file of the `smoke`, `integration`
+  and `e2e` projects. `sync` and `unit` send no GraphQL operation to an indexer, so they do not use it.
+- Each test's operations are stored in `task.meta.graphqlOperations`, which reaches the JSON report
+  and survives `bun run test:merge-reports`. The format is `RecordedOperation` in
+  `utils/indexer/recorded-operation.ts`.
+- Operations sent in a `beforeAll` have phase `setup`. They are credited to every test that starts in
+  the suite declaring that `beforeAll`, nested suites included. Each test stores the outcomes seen up
+  to its own end, so a subscription can show `none` for the first test and `data` for a later one.
+- The declaring suite is the one whose `beforeAll` vitest reports as running. When several suites run
+  theirs at once (`describe.concurrent`) they cannot be told apart, and the whole file is credited.
+  The same goes for operations sent at the top level of a test file.
+- Operations sent in an `afterAll` are not evidence for any test and are dropped.
+- Replies to a test's own operations are ignored once that test has ended.
+- When a test is retried, only its last attempt counts. Its setup operations are kept.
+- Introspection is not coverage and is not recorded.
+
+Variable values, inline literals and response bodies are never recorded, because they can hold
+viewing keys and seeds. Only variable names and input keys are kept, and literals are blanked. A text
+that is not valid GraphQL cannot be blanked, so it is recorded as `<unparsable>`.
+
+A test that calls `fetch` or a raw GraphQL client directly bypasses the recorder. Use the shared
+clients, or call `recordOperation` next to the request.
+
 ## Identity Model
 
 - `testId = <relativeTestFile>#<fullTestName>`
@@ -69,8 +99,6 @@ Run from `qa/tests`:
 - `config/facet-keywords.json`: keyword classification fallback for facet detection
 - `config/critical-operations.json`: critical API fields and required evidence
 - `config/check-thresholds.json`: soft-gate thresholds and baseline behavior
-- `config/mapping-overrides.json`: explicit test-to-field mapping overrides
-- `config/static-method-map.json`: static method-to-schema-field mappings for hybrid evidence
 - `config/field-areas.json`: schema field partitioning (e.g. `indexer-core` vs `spo-api`)
   - Query fields that are not explicitly assigned are reported under `unclassified` (to avoid accidental inflation of core coverage).
 
@@ -78,7 +106,7 @@ Run from `qa/tests`:
 
 - Project groups are discovered from test file paths and are not hardcoded to only smoke/integration/e2e.
 - If API schema path/version changes, update schema path in command flags or defaults.
-- Keep overrides minimal: prefer inferred mappings and use overrides for ambiguous tests only.
+- New client methods need no registration: they are recorded as long as they send through the shared clients.
 
 ## Coverage Health Checklist
 
@@ -86,5 +114,5 @@ For QA/API PR reviews:
 - Does `coverage.json` include current branch/SHA/timestamp metadata?
 - Are new schema root fields represented in operation helpers or explicitly documented as out-of-scope?
 - Did critical operations retain required facets and project coverage?
-- Are any low-confidence mappings newly introduced and should they move to overrides?
+- Do the diagnostics list recorded fields that are not in the schema, or unparsable operations no negative test explains?
 - If a deliberate gap is introduced, is it tracked in PR notes and baseline strategy?

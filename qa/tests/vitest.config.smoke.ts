@@ -22,7 +22,10 @@ export default defineConfig({
     name: 'smoke',
     globals: true,
     environment: 'node',
-    setupFiles: [path.resolve(__dirname, './utils/custom-matchers.ts')],
+    setupFiles: [
+      path.resolve(__dirname, './utils/custom-matchers.ts'),
+      path.resolve(__dirname, './setup/record-graphql-operations.ts'),
+    ],
     globalSetup: [
       // Smoke uses the same with-data env as integration so a smoke pass is a
       // meaningful precursor to integration (validates the actual stack shape

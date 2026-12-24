@@ -8,8 +8,6 @@ export const normalizeText = (value: string): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
-export const tokenize = (value: string): string[] => normalizeText(value).split(' ').filter(Boolean);
-
 export const unique = <T>(values: T[]): T[] => Array.from(new Set(values));
 
 export const toRelativeFromRepo = (repoRoot: string, filePath: string): string =>
@@ -17,14 +15,6 @@ export const toRelativeFromRepo = (repoRoot: string, filePath: string): string =
 
 export const sha256 = (value: string): string =>
   crypto.createHash('sha256').update(value, 'utf8').digest('hex');
-
-export const toKebabTokens = (value: string): string[] =>
-  value
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .replace(/_/g, ' ')
-    .split(/[^a-zA-Z0-9]+/)
-    .map((t) => t.toLowerCase())
-    .filter(Boolean);
 
 export const toUtcCompact = (date: Date = new Date()): string => {
   const y = date.getUTCFullYear();

@@ -1,7 +1,8 @@
 import path from 'path';
 import { parse, Kind } from 'graphql';
-import type { MappingOverridesFile, OperationFieldUsage, RootField, RootType } from './types.ts';
-import { listFiles, pathExists, readJson, readText } from './io.ts';
+import type { OperationFieldUsage, RootField, RootType } from './types.ts';
+import { collectRootFields } from '../../utils/indexer/recorded-operation.ts';
+import { listFiles, readText } from './io.ts';
 import { toRelativeFromRepo } from './utils.ts';
 
 const OP_RE = /export const\s+([A-Za-z0-9_]+)\s*=\s*`([\s\S]*?)`;/gm;
@@ -21,9 +22,6 @@ export const readSchemaRootFields = async (schemaPath: string): Promise<RootFiel
   }
   return fields;
 };
-
-const rootTypeFromOperationType = (operationType: 'query' | 'mutation' | 'subscription'): RootType =>
-  operationType === 'query' ? 'Query' : operationType === 'mutation' ? 'Mutation' : 'Subscription';
 
 export const readOperationFieldUsage = async (
   repoRoot: string,
@@ -45,32 +43,13 @@ export const readOperationFieldUsage = async (
       } catch {
         continue;
       }
-      for (const def of doc.definitions) {
-        if (def.kind !== Kind.OPERATION_DEFINITION) continue;
-        const opType = def.operation;
-        const rootType = rootTypeFromOperationType(opType);
-        const operationName = def.name?.value ?? exportName;
-        for (const selection of def.selectionSet.selections) {
-          if (selection.kind !== Kind.FIELD) continue;
-          usages.push({
-            rootType,
-            field: selection.name.value,
-            operationType: opType,
-            operationName,
-            sourceFile: rel,
-            exportName,
-          });
-        }
+      for (const { rootType, field } of collectRootFields(doc)) {
+        usages.push({ rootType, field, sourceFile: rel, exportName });
       }
     }
   }
 
   return usages;
-};
-
-export const readMappingOverrides = async (configPath: string): Promise<MappingOverridesFile> => {
-  if (!(await pathExists(configPath))) return { overrides: [] };
-  return readJson<MappingOverridesFile>(configPath);
 };
 
 export const inferProjectFromTestFile = (testFile: string): string => {

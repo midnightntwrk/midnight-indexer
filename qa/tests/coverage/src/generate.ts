@@ -2,9 +2,7 @@ import path from 'path';
 import { parse, Kind } from 'graphql';
 import type { TypeNode } from 'graphql';
 import type {
-  Confidence,
   CoverageReport,
-  EvidenceSource,
   FieldCoverage,
   RootField,
   TestEvidence,
@@ -13,15 +11,13 @@ import type {
 import { classifyFacets, type FacetKeywordConfig } from './classify.ts';
 import { getBranchName, getCommitSha } from './git.ts';
 import { readJson, readText, writeJson, writeText } from './io.ts';
-import { readLogEvidence } from './log-evidence.ts';
 import {
   inferProjectFromTestFile,
-  readMappingOverrides,
   readOperationFieldUsage,
   readSchemaRootFields,
 } from './parser.ts';
-import { readStaticEvidence } from './static-evidence.ts';
-import { normalizeText, sha256, toKebabTokens, toRelativeFromRepo, toUtcCompact, unique } from './utils.ts';
+import { readRecordedEvidence } from './recorded-evidence.ts';
+import { sha256, toRelativeFromRepo, toUtcCompact, unique } from './utils.ts';
 
 interface SchemaFieldVariant {
   rootType: RootField['rootType'];
@@ -41,10 +37,7 @@ export interface GenerateOptions {
   testResultsPath: string;
   outputDir: string;
   facetKeywordsPath: string;
-  mappingOverridesPath: string;
-  staticMethodMapPath: string;
   fieldAreasPath: string;
-  qaTestsRoot: string;
   targetEnv?: string;
   indexerApiVersion?: string;
 }
@@ -65,40 +58,6 @@ const parseExternalId = (meta?: Record<string, unknown>): string | undefined => 
   if (!meta) return undefined;
   const custom = (meta.custom ?? {}) as { testKey?: unknown };
   return typeof custom.testKey === 'string' ? custom.testKey : undefined;
-};
-
-const scoreFieldMatch = (haystack: string, fieldName: string): number => {
-  const hay = normalizeText(haystack);
-  const fieldTokens = toKebabTokens(fieldName);
-  if (fieldTokens.length === 0) return 0;
-  let score = 0;
-  for (const token of fieldTokens) if (hay.includes(token)) score += 1;
-  if (hay.includes(normalizeText(fieldName))) score += 2;
-  return score;
-};
-
-const inferFieldEvidence = (
-  test: TestEvidence,
-  candidateFields: RootField[],
-): Array<{ field: RootField; confidence: Confidence; reason: string; source: EvidenceSource }> => {
-  const haystack = `${test.testFile} ${test.fullName}`;
-  const scored = candidateFields
-    .map((field) => ({ field, score: scoreFieldMatch(haystack, field.field) }))
-    .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score);
-
-  if (scored.length === 0) return [];
-
-  const top = scored[0].score;
-  return scored
-    .filter((x) => x.score === top)
-    .slice(0, 3)
-    .map((x) => ({
-      field: x.field,
-      confidence: top >= 3 ? 'high' : top === 2 ? 'medium' : 'low',
-      reason: 'keyword-match',
-      source: 'heuristic',
-    }));
 };
 
 const toCoverageStatus = (
@@ -166,20 +125,35 @@ const toMarkdown = (report: CoverageReport): string => {
   lines.push('## Diagnostics');
   lines.push(`- orphan_operation_fields: ${report.diagnostics.orphanOperationFields.length}`);
   lines.push(`- tested_unknown_schema_fields: ${report.diagnostics.testedUnknownSchemaFields.length}`);
+  lines.push(`- unparsable_operations: ${report.diagnostics.unparsableOperations.length}`);
   lines.push(`- schema_fields_without_helper: ${report.diagnostics.schemaFieldsWithoutHelper.length}`);
+  if (report.diagnostics.testedUnknownSchemaFields.length > 0) {
+    lines.push('');
+    lines.push('### Recorded Fields Not in the Schema');
+    for (const { rootType, field, testIds } of report.diagnostics.testedUnknownSchemaFields) {
+      lines.push(`- ${rootType}.${field}`);
+      for (const testId of testIds) lines.push(`  - ${testId}`);
+    }
+  }
+  if (report.diagnostics.unparsableOperations.length > 0) {
+    lines.push('');
+    lines.push('### Tests With Unparsable Operations');
+    for (const { testId, count } of report.diagnostics.unparsableOperations) {
+      lines.push(`- ${testId} (${count})`);
+    }
+  }
   lines.push('');
   lines.push('## Field Details');
   lines.push(
-    '| Field | Status | Projects | Sources | positive | negative | schemaValidation | edgeCase | streaming | Tests |',
+    '| Field | Status | Projects | positive | negative | schemaValidation | edgeCase | streaming | Tests |',
   );
   lines.push(
-    '|---|---|---|---|---:|---:|---:|---:|---:|---:|',
+    '|---|---|---|---:|---:|---:|---:|---:|---:|',
   );
   for (const field of report.fields) {
-    const sources = unique(field.supportingTests.map((t) => t.evidenceSource)).join(', ') || '-';
     const projects = field.projects.join(', ') || '-';
     lines.push(
-      `| ${field.rootType}.${field.field} | ${field.status} | ${projects} | ${sources} | ${facetMark(field.facets, facetColumns[0])} | ${facetMark(field.facets, facetColumns[1])} | ${facetMark(field.facets, facetColumns[2])} | ${facetMark(field.facets, facetColumns[3])} | ${facetMark(field.facets, facetColumns[4])} | ${field.supportingTests.length} |`,
+      `| ${field.rootType}.${field.field} | ${field.status} | ${projects} | ${facetMark(field.facets, facetColumns[0])} | ${facetMark(field.facets, facetColumns[1])} | ${facetMark(field.facets, facetColumns[2])} | ${facetMark(field.facets, facetColumns[3])} | ${facetMark(field.facets, facetColumns[4])} | ${field.supportingTests.length} |`,
     );
   }
   lines.push('');
@@ -345,8 +319,7 @@ const toHtml = (report: CoverageReport): string => {
   const facetMark = (facets: string[], facet: string): string => (facets.includes(facet) ? '✓' : '');
   const rows = report.fields
     .map((field) => {
-      const sources = unique(field.supportingTests.map((t) => t.evidenceSource)).join(', ');
-      return `<tr><td>${field.rootType}.${field.field}</td><td>${field.status}</td><td>${sources || '-'}</td><td>${field.projects.join(', ') || '-'}</td><td>${facetMark(field.facets, facetColumns[0])}</td><td>${facetMark(field.facets, facetColumns[1])}</td><td>${facetMark(field.facets, facetColumns[2])}</td><td>${facetMark(field.facets, facetColumns[3])}</td><td>${facetMark(field.facets, facetColumns[4])}</td><td>${field.supportingTests.length}</td></tr>`;
+      return `<tr><td>${field.rootType}.${field.field}</td><td>${field.status}</td><td>${field.projects.join(', ') || '-'}</td><td>${facetMark(field.facets, facetColumns[0])}</td><td>${facetMark(field.facets, facetColumns[1])}</td><td>${facetMark(field.facets, facetColumns[2])}</td><td>${facetMark(field.facets, facetColumns[3])}</td><td>${facetMark(field.facets, facetColumns[4])}</td><td>${field.supportingTests.length}</td></tr>`;
     })
     .join('\n');
   const areaRows = Object.entries(report.summary.byArea)
@@ -443,7 +416,7 @@ const toHtml = (report: CoverageReport): string => {
   </div>
   <h2>Field Coverage</h2>
   <table>
-    <thead><tr><th>Field</th><th>Status</th><th>Evidence Source</th><th>Projects</th><th>positive</th><th>negative</th><th>schemaValidation</th><th>edgeCase</th><th>streaming</th><th>Tests</th></tr></thead>
+    <thead><tr><th>Field</th><th>Status</th><th>Projects</th><th>positive</th><th>negative</th><th>schemaValidation</th><th>edgeCase</th><th>streaming</th><th>Tests</th></tr></thead>
     <tbody>
       ${rows}
     </tbody>
@@ -461,7 +434,6 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
   const operationUsage = await readOperationFieldUsage(options.repoRoot, options.operationDirPath);
   const vitest = await readJson<VitestJsonResult>(options.testResultsPath);
   const facetConfig = await readJson<FacetKeywordConfig>(options.facetKeywordsPath);
-  const overrides = await readMappingOverrides(options.mappingOverridesPath);
   const fieldAreas = await readJson<Record<string, string[]>>(options.fieldAreasPath);
   const schemaText = await readText(options.schemaPath);
   const branch = getBranchName(options.repoRoot);
@@ -481,7 +453,10 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
   const operationFieldKeys = new Set(operationCandidateFields.map((f) => `${f.rootType}.${f.field}`));
 
   const tests: TestEvidence[] = [];
-  const knownTestsByFile: Record<string, string[]> = {};
+  const fieldSupport = new Map<string, TestEvidence[]>();
+  const unknownFields = new Map<string, RootField & { testIds: string[] }>();
+  const unparsableOperations: CoverageReport['diagnostics']['unparsableOperations'] = [];
+  let recordedOperationCount = 0;
   for (const suite of vitest.testResults) {
     const relativeSuite = toRelativeFromRepo(options.repoRoot, suite.name);
     const project = inferProjectFromTestFile(relativeSuite);
@@ -493,7 +468,7 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
         facetConfig,
       );
       const testId = `${relativeSuite}#${assertion.fullName}`;
-      tests.push({
+      const test: TestEvidence = {
         testId,
         testFile: relativeSuite,
         fullName: assertion.fullName,
@@ -507,79 +482,34 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
         project,
         facets,
         externalId: parseExternalId(assertion.meta),
-      });
-      knownTestsByFile[relativeSuite] = [...(knownTestsByFile[relativeSuite] ?? []), assertion.fullName];
+      };
+      tests.push(test);
+
+      const evidence = readRecordedEvidence(assertion.meta);
+      recordedOperationCount += evidence.operationCount;
+      if (evidence.unparsableCount > 0) {
+        unparsableOperations.push({ testId, count: evidence.unparsableCount });
+      }
+      for (const field of evidence.rootFields) {
+        const key = `${field.rootType}.${field.field}`;
+        if (knownFieldsMap.has(key)) {
+          fieldSupport.set(key, [...(fieldSupport.get(key) ?? []), test]);
+        } else {
+          const unknown = unknownFields.get(key) ?? { ...field, testIds: [] };
+          unknown.testIds.push(testId);
+          unknownFields.set(key, unknown);
+        }
+      }
     }
   }
 
-  const staticEvidence = await readStaticEvidence(
-    options.qaTestsRoot,
-    options.staticMethodMapPath,
-    options.testResultsPath,
-  );
-  const logEvidence = await readLogEvidence(options.qaTestsRoot, knownTestsByFile);
-  const overrideMap = new Map(overrides.overrides.map((o) => [o.testId, o]));
-  const fieldSupport = new Map<string, FieldCoverage['supportingTests']>();
-  const testedFieldKeys = new Set<string>();
-
-  const pushEvidence = (
-    test: TestEvidence,
-    field: RootField,
-    confidence: Confidence,
-    reason: string,
-    source: EvidenceSource,
-  ): void => {
-    const key = `${field.rootType}.${field.field}`;
-    testedFieldKeys.add(key);
-    const current = fieldSupport.get(key) ?? [];
-    current.push({
-      ...test,
-      confidence,
-      evidenceReason: reason,
-      evidenceSource: source,
-    });
-    fieldSupport.set(key, current);
-  };
-
-  for (const test of tests) {
-    const override = overrideMap.get(test.testId);
-    if (override) {
-      for (const field of override.fields) {
-        pushEvidence(
-          test,
-          field,
-          override.confidence ?? 'high',
-          override.reason ?? 'mapping-override',
-          'override',
-        );
-      }
-      continue;
-    }
-
-    const staticFields = staticEvidence[test.testId] ?? [];
-    const logFields = logEvidence[test.testId] ?? [];
-    const staticSet = new Set(staticFields.map((f) => `${f.rootType}.${f.field}`));
-    const logSet = new Set(logFields.map((f) => `${f.rootType}.${f.field}`));
-    const unionKeys = unique([...Array.from(staticSet), ...Array.from(logSet)]);
-
-    if (unionKeys.length > 0) {
-      for (const key of unionKeys) {
-        const [rootType, field] = key.split('.');
-        const rootField: RootField = { rootType: rootType as RootField['rootType'], field };
-        const inStatic = staticSet.has(key);
-        const inLog = logSet.has(key);
-        const source: EvidenceSource = inStatic && inLog ? 'both' : inLog ? 'log' : 'static';
-        const confidence: Confidence =
-          source === 'both' ? 'high' : source === 'log' ? 'medium-high' : 'medium';
-        pushEvidence(test, rootField, confidence, 'hybrid-evidence', source);
-      }
-      continue;
-    }
-
-    const heuristicEvidence = inferFieldEvidence(test, operationCandidateFields);
-    for (const item of heuristicEvidence) {
-      pushEvidence(test, item.field, item.confidence, item.reason, item.source);
-    }
+  // Without this, results from a run that recorded nothing would read as 0% coverage.
+  if (recordedOperationCount === 0) {
+    throw new Error(
+      `No recorded GraphQL operation in ${options.testResultsPath}. The coverage report is built ` +
+        'from the operations that tests record while they run: run the smoke, integration or e2e ' +
+        'project with setup/record-graphql-operations.ts in its setupFiles, then generate again.',
+    );
   }
 
   const fields: FieldCoverage[] = schemaFields
@@ -653,7 +583,7 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
   const expandedSchema = buildExpandedSchema(schemaText);
   const gaps = fields
     .filter((f) => f.status === 'missing')
-    .map((f) => ({ rootType: f.rootType, field: f.field, reason: 'no supporting tests detected' }));
+    .map((f) => ({ rootType: f.rootType, field: f.field, reason: 'no test queried it' }));
   const gapsByArea: CoverageReport['gapsByArea'] = {};
   for (const area of Object.keys(byArea)) gapsByArea[area] = [];
   for (const gap of gaps) {
@@ -690,14 +620,12 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
     gapsByArea,
     diagnostics: {
       orphanOperationFields: operationCandidateFields
-        .filter((f) => !testedFieldKeys.has(`${f.rootType}.${f.field}`))
+        .filter((f) => !fieldSupport.has(`${f.rootType}.${f.field}`))
         .sort((a, b) => `${a.rootType}.${a.field}`.localeCompare(`${b.rootType}.${b.field}`)),
-      testedUnknownSchemaFields: Array.from(testedFieldKeys)
-        .filter((key) => !knownFieldsMap.has(key))
-        .map((key) => {
-          const [rootType, field] = key.split('.');
-          return { rootType: rootType as RootField['rootType'], field };
-        }),
+      testedUnknownSchemaFields: Array.from(unknownFields.values()).sort((a, b) =>
+        `${a.rootType}.${a.field}`.localeCompare(`${b.rootType}.${b.field}`),
+      ),
+      unparsableOperations,
       schemaFieldsWithoutHelper: schemaFields
         .filter((f) => !operationFieldKeys.has(`${f.rootType}.${f.field}`))
         .sort((a, b) => `${a.rootType}.${a.field}`.localeCompare(`${b.rootType}.${b.field}`)),

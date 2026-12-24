@@ -1,8 +1,8 @@
-export type RootType = 'Query' | 'Mutation' | 'Subscription';
+import type { RootType } from '../../utils/indexer/recorded-operation.ts';
+
+export type { RootType };
 export type CoverageStatus = 'covered' | 'partial' | 'missing';
-export type Confidence = 'high' | 'medium-high' | 'medium' | 'low';
 export type Facet = 'positive' | 'negative' | 'schemaValidation' | 'edgeCase' | 'streaming';
-export type EvidenceSource = 'static' | 'log' | 'both' | 'heuristic' | 'override';
 
 export interface RootField {
   rootType: RootType;
@@ -10,8 +10,6 @@ export interface RootField {
 }
 
 export interface OperationFieldUsage extends RootField {
-  operationName: string;
-  operationType: 'query' | 'mutation' | 'subscription';
   sourceFile: string;
   exportName: string;
 }
@@ -23,7 +21,6 @@ export interface TestEvidence {
   status: 'passed' | 'failed' | 'skipped' | 'todo' | 'unknown';
   project: string;
   facets: Facet[];
-  evidenceSource?: EvidenceSource;
   externalId?: string;
 }
 
@@ -33,13 +30,7 @@ export interface FieldCoverage {
   status: CoverageStatus;
   projects: string[];
   facets: Facet[];
-  supportingTests: Array<
-    TestEvidence & {
-      confidence: Confidence;
-      evidenceReason: string;
-      evidenceSource: EvidenceSource;
-    }
-  >;
+  supportingTests: TestEvidence[];
 }
 
 export interface CoverageMetadata {
@@ -99,20 +90,10 @@ export interface CoverageReport {
   gapsByArea: Record<string, Array<RootField & { reason: string }>>;
   diagnostics: {
     orphanOperationFields: RootField[];
-    testedUnknownSchemaFields: RootField[];
+    testedUnknownSchemaFields: Array<RootField & { testIds: string[] }>;
+    unparsableOperations: Array<{ testId: string; count: number }>;
     schemaFieldsWithoutHelper: RootField[];
   };
-}
-
-export interface MappingOverride {
-  testId: string;
-  fields: RootField[];
-  confidence?: Confidence;
-  reason?: string;
-}
-
-export interface MappingOverridesFile {
-  overrides: MappingOverride[];
 }
 
 export interface CriticalFieldRule extends RootField {

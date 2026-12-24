@@ -33,8 +33,6 @@ const main = async (): Promise<void> => {
     ? path.resolve(qaTestsRoot, args['output-dir'])
     : path.resolve(qaTestsRoot, 'coverage/output');
   const facetKeywordsPath = path.resolve(qaTestsRoot, 'coverage/config/facet-keywords.json');
-  const mappingOverridesPath = path.resolve(qaTestsRoot, 'coverage/config/mapping-overrides.json');
-  const staticMethodMapPath = path.resolve(qaTestsRoot, 'coverage/config/static-method-map.json');
   const fieldAreasPath = path.resolve(qaTestsRoot, 'coverage/config/field-areas.json');
   const checkThresholdsPath = path.resolve(qaTestsRoot, 'coverage/config/check-thresholds.json');
   const criticalOperationsPath = path.resolve(qaTestsRoot, 'coverage/config/critical-operations.json');
@@ -47,10 +45,7 @@ const main = async (): Promise<void> => {
       testResultsPath,
       outputDir,
       facetKeywordsPath,
-      mappingOverridesPath,
-      staticMethodMapPath,
       fieldAreasPath,
-      qaTestsRoot,
       targetEnv: args['target-env'],
       indexerApiVersion: args['indexer-api-version'],
     });
