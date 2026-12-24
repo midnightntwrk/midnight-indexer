@@ -16,14 +16,21 @@
 import { parse } from 'graphql';
 import type { RecordedOperation } from '../../utils/indexer/recorded-operation.ts';
 import { collectRootFields } from '../../utils/indexer/recorded-operation.ts';
-import type { RootField } from './types.ts';
-import { fieldKey } from './utils.ts';
+import type { RootField, RootFieldOutcome } from './types.ts';
+import { fieldKey, unique } from './utils.ts';
+
+export interface RecordedRootField extends RootField {
+  /** The distinct outcomes, over every operation that queried the field. */
+  outcomes: RootFieldOutcome[];
+  /** False when only a `beforeAll` queried the field. */
+  sentByTest: boolean;
+}
 
 export interface RecordedEvidence {
   /** Number of operations the test sent, readable or not. */
   operationCount: number;
   /** The distinct root fields those operations queried. */
-  rootFields: RootField[];
+  rootFields: RecordedRootField[];
   /** Number of operations whose text is not valid GraphQL. */
   unparsableCount: number;
 }
@@ -33,7 +40,7 @@ export const readRecordedEvidence = (meta?: Record<string, unknown>): RecordedEv
   const operations = Array.isArray(meta?.graphqlOperations)
     ? (meta.graphqlOperations as RecordedOperation[])
     : [];
-  const rootFields = new Map<string, RootField>();
+  const rootFields = new Map<string, RecordedRootField>();
   let unparsableCount = 0;
   for (const operation of operations) {
     let document;
@@ -44,7 +51,14 @@ export const readRecordedEvidence = (meta?: Record<string, unknown>): RecordedEv
       continue;
     }
     for (const { rootType, field } of collectRootFields(document)) {
-      rootFields.set(fieldKey({ rootType, field }), { rootType, field });
+      const key = fieldKey({ rootType, field });
+      const known = rootFields.get(key);
+      rootFields.set(key, {
+        rootType,
+        field,
+        outcomes: unique([...(known?.outcomes ?? []), ...(operation.outcomes[field] ?? ['none'])]),
+        sentByTest: known?.sentByTest || operation.phase === 'test',
+      });
     }
   }
   return {

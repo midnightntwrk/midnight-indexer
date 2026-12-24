@@ -4,7 +4,7 @@ This folder contains an API feature coverage toolchain for `qa/tests`.
 
 The goal is to measure GraphQL API feature coverage against the live schema surface:
 - root fields in `Query`, `Mutation`, and `Subscription`
-- scenario facets (positive/negative/schema validation/edge case/streaming)
+- scenario facets (positive/negative/empty/streaming/schema validation/edge case)
 - project coverage (`smoke`, `integration`, `e2e`, and future additions)
 
 ## Canonical Inputs
@@ -46,11 +46,12 @@ clients, or call `recordOperation` next to the request.
 ## Which Tests Count
 
 Only a test with status `passed` supports coverage: field status, facets, projects and supporting tests
-all ignore the others. A field queried only by failed, skipped or unfinished tests stays `missing`, and
-the `fieldsWithoutPassedTest` diagnostic lists it with those tests and their status.
+all ignore the others. A field queried only by failed, skipped or unfinished tests stays `missing`. The
+`fieldsWithTestsNotPassed` diagnostic lists it with those tests and their status. It also lists a `partial`
+field when such a test received data: the field would be `covered` had that test passed.
 
 A test skipped before it starts, a todo test, or a test stopped by a failed `beforeAll` records nothing,
-so the report cannot tell which fields it targets. A field missing from `fieldsWithoutPassedTest` may
+so the report cannot tell which fields it targets. A field missing from `fieldsWithTestsNotPassed` may
 therefore still have a test. The `testsNotRun` diagnostic counts these tests per file: check those files
 before you conclude that a missing field has no test.
 
@@ -68,13 +69,37 @@ vitest run is the authority.
 ## Coverage Taxonomy
 
 - Root type: `Query | Mutation | Subscription`
-- Coverage status: `covered | partial | missing`
-- Facets:
-  - `positive`
-  - `negative`
-  - `schemaValidation`
-  - `edgeCase`
-  - `streaming`
+- Coverage status, from passed tests only:
+  - `covered`: a test received data. For a subscription, that is at least one event
+  - `partial`: tests queried the field, but got only errors, empty results, or no data or event. The reports say which
+  - `missing`: no passed test queried the field
+- Any delivered event counts for a subscription, progress events included. The status of a root field does
+  not show which event types were received: only the coverage of nested fields can.
+- Totals show two percentages: `exercised` (covered and partial, so a passed test queried the field) and
+  `covered` (a passed test received data)
+- Facets, computed for each test and each field it queried. The words of a test title play no part:
+
+| Facet | Added by |
+|---|---|
+| `positive` | the outcome `data` |
+| `negative` | the outcome `error` |
+| `empty` | the outcome `empty`: `null` or an empty list |
+| `streaming` | the outcome `data` on a subscription |
+| `schemaValidation` | the test label `SchemaValidation` |
+| `edgeCase` | the test label `EdgeCase` |
+
+One test can add several facets to a field, and different facets to two fields. A field has the facets
+of all its passed tests.
+
+A field that returns `Unit`, such as `Mutation.disconnect`, can only succeed with `null`. Its outcome
+`empty` therefore counts as `positive` and `covered`, and adds no `empty` facet.
+
+Labels come from `ctx.task.meta.custom.labels` and must match exactly:
+
+- Only the two labels above add a facet. Others, such as `Negative`, `Schema`, `Genesis`, `FullRange` and
+  `Idempotency`, name a topic or an intent and add none. The list is `LABEL_FACETS` in `src/facets.ts`.
+- A label applies to every field the test itself queried, but not to those queried only in a `beforeAll`.
+- A label never changes the status of a field.
 
 ## Required Metadata In Both Reports
 
@@ -113,7 +138,6 @@ Run from `qa/tests`:
 
 ## Configuration
 
-- `config/facet-keywords.json`: keyword classification fallback for facet detection
 - `config/critical-operations.json`: critical API fields and required evidence
 - `config/check-thresholds.json`: soft-gate thresholds and baseline behavior
 - `config/field-areas.json`: schema field partitioning (e.g. `indexer-core` vs `spo-api`)
@@ -131,6 +155,7 @@ For QA/API PR reviews:
 - Does `coverage.json` include current branch/SHA/timestamp metadata?
 - Are new schema root fields represented in operation helpers or explicitly documented as out-of-scope?
 - Did critical operations retain required facets and project coverage?
-- Does `fieldsWithoutPassedTest` list fields whose tests should have passed?
+- Are fields `partial` because the environment has no data for them, or because no test asks for any?
+- Does `fieldsWithTestsNotPassed` list fields whose tests should have passed?
 - Do the diagnostics list recorded fields that are not in the schema, or unparsable operations no negative test explains?
 - If a deliberate gap is introduced, is it tracked in PR notes and baseline strategy?

@@ -9,6 +9,7 @@ Top-level fields:
 - `summary`
 - `fields`
 - `gaps`
+- `partials`
 - `gapsByArea`
 - `diagnostics`
 
@@ -40,26 +41,40 @@ Top-level fields:
 - `coveredFields`
 - `partialFields`
 - `missingFields`
+- `exercisedFields`: covered and partial fields together
 - `percentCovered`
+- `percentExercised`
 - `byRootType`: per `Query`, `Mutation`, `Subscription`
 - `byArea`: partitioned stats (e.g. `indexer-core`, `spo-api`)
+
+Each entry of `byRootType` and `byArea` has `total`, `covered`, `partial`, `missing`, `exercised`,
+`percentCovered` and `percentExercised`.
 
 ### `fields[]`
 - `rootType`
 - `field`
-- `status` (`covered|partial|missing`)
+- `status` (`covered|partial|missing`), defined with the facets in [README.md](README.md#coverage-taxonomy)
 - `projects[]`
-- `facets[]`
+- `facets[]` (`positive|negative|empty|streaming|schemaValidation|edgeCase`)
 - `supportingTests[]`:
-  - `testId`, `testFile`, `fullName`, `status`, `project`, `facets[]`
+  - `testId`, `testFile`, `fullName`, `status`, `project`
+  - `outcomes[]` (`data|empty|error|none`) and `facets[]`: what this test showed about this field. The same
+    test can have other values under another field
   - optional: `externalId`
   - each of these tests passed and sent an operation that queries the field
   - `status`, `projects[]` and `facets[]` of the field come from these tests only
 
 ### `gaps[]`
+The `missing` fields:
 - `rootType`
 - `field`
 - `reason`
+
+### `partials[]`
+The `partial` fields:
+- `rootType`
+- `field`
+- `reason`: what the passed tests got instead of data
 
 ### `gapsByArea`
 - area-keyed missing coverage details (e.g. `indexer-core`, `spo-api`, `unclassified`)
@@ -70,7 +85,7 @@ Top-level fields:
 
 ### `diagnostics`
 - `orphanOperationFields[]`: helper-backed root fields that no test queried, whatever its status
-- `fieldsWithoutPassedTest[]`: `missing` root fields that were queried, but only by tests that did not pass (`rootType`, `field`, `tests[]` with `testId` and `status`)
+- `fieldsWithTestsNotPassed[]`: root fields held back by tests that did not pass (`rootType`, `field`, `fieldStatus`, `tests[]` with `testId` and `status`). For a `missing` field, `tests[]` holds every test that queried it. For a `partial` field, it holds only the tests that did not pass and received data
 - `testsNotRun[]`: per test file, the number of `skipped` and `todo` tests that recorded no operation (`testFile`, `skipped`, `todo`); files with none are left out
 - `testedUnknownSchemaFields[]`: queried root fields that are not in the schema (`rootType`, `field`, `testIds[]`)
 - `unparsableOperations[]`: tests that sent a text that is not valid GraphQL (`testId`, `count` of distinct recorded operations)
@@ -86,11 +101,12 @@ operations were recorded but no test passed, the report is written and shows 0 c
 Must include:
 - metadata block mirroring required metadata fields
 - number of tests per status, and whether the run succeeded
-- summary totals and by-root-type stats
+- summary totals, by-root-type and by-area stats, each with the exercised and the covered percentage
 - missing field list
+- partial field list, with the reasons
 - the `testsNotRun` diagnostic, next to the missing fields
 - per-field status rows
-- the tests behind each non-empty `fieldsWithoutPassedTest`, `testedUnknownSchemaFields` and `unparsableOperations` diagnostic
+- the tests behind each non-empty `fieldsWithTestsNotPassed`, `testedUnknownSchemaFields` and `unparsableOperations` diagnostic
 
 The markdown report is human-readable and intentionally denormalized from `coverage.json`.
 
@@ -98,8 +114,10 @@ The markdown report is human-readable and intentionally denormalized from `cover
 
 Must include:
 - number of tests per status, and whether the run succeeded
+- summary totals, by-root-type and by-area stats, each with the exercised and the covered percentage
 - the `testsNotRun` diagnostic, next to the missing fields
-- the `fieldsWithoutPassedTest` diagnostic with its tests
+- partial field list, with the reasons
+- the `fieldsWithTestsNotPassed` diagnostic with its tests
 
 ## Additional Schema Artifacts
 

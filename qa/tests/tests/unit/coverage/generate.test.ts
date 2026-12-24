@@ -21,8 +21,9 @@ import { generateCoverageReport } from '../../../coverage/src/generate';
 
 const SCHEMA = `
   type Query { block: String  spoCount: Int  spoList: [String!]! }
-  type Mutation { connect: String }
-  type Subscription { blocks: String }
+  type Mutation { connect: String  disconnect: Unit! }
+  type Subscription { blocks: String! }
+  scalar Unit
 `;
 const HELPERS = `
 export const GET_BLOCK = \`query { block }\`;
@@ -32,7 +33,8 @@ export const GET_SPO_COUNT = \`query { spoCount }\`;
 const operation = (
   document: string,
   outcomes: RecordedOperation['outcomes'] = {},
-): RecordedOperation => ({ transport: 'http', document, phase: 'test', outcomes });
+  phase: RecordedOperation['phase'] = 'test',
+): RecordedOperation => ({ transport: 'http', document, phase, outcomes });
 
 describe('API coverage generator', () => {
   let root: string;
@@ -43,8 +45,15 @@ describe('API coverage generator', () => {
    */
   async function generate(
     tests: Record<string, RecordedOperation[] | undefined>,
-    statuses: Record<string, string> = {},
-    success = !Object.values(statuses).includes('failed'),
+    {
+      statuses = {},
+      success = !Object.values(statuses).includes('failed'),
+      labels = {},
+    }: {
+      statuses?: Record<string, string>;
+      success?: boolean;
+      labels?: Record<string, string[]>;
+    } = {},
   ) {
     const file = (name: string) => path.join(root, name);
     await mkdir(file('helpers'), { recursive: true });
@@ -64,7 +73,7 @@ describe('API coverage generator', () => {
               title,
               fullName: title,
               status: statuses[title] ?? 'passed',
-              meta: { graphqlOperations },
+              meta: { graphqlOperations, custom: { labels: labels[title] } },
             })),
           },
         ],
@@ -76,7 +85,6 @@ describe('API coverage generator', () => {
       operationDirPath: file('helpers'),
       testResultsPath: file('results.json'),
       outputDir: file('output'),
-      facetKeywordsPath: path.resolve('coverage/config/facet-keywords.json'),
       fieldAreasPath: file('areas.json'),
     });
   }
@@ -111,6 +119,7 @@ describe('API coverage generator', () => {
       );
       expect(support).toEqual({
         'Mutation.connect': [],
+        'Mutation.disconnect': [],
         'Query.block': ['smoke: should return the latest one'],
         'Query.spoCount': [],
         'Query.spoList': [],
@@ -141,19 +150,209 @@ describe('API coverage generator', () => {
     });
   });
 
+  describe('a result file with different outcomes per field', () => {
+    /** The status and facets of each field that a passed test queried. */
+    const exercised = ({ report }: Awaited<ReturnType<typeof generate>>) =>
+      Object.fromEntries(
+        report.fields
+          .filter(({ status }) => status !== 'missing')
+          .map(({ rootType, field, status, facets }) => [
+            `${rootType}.${field}`,
+            { status, facets },
+          ]),
+      );
+
+    /**
+     * @given one test that got data for `block`, and an error for `spoCount`
+     * @when the report is generated
+     * @then each field has its own facet and status
+     */
+    test('should compute the facets of a test separately for each field', async () => {
+      const result = await generate({
+        'should return the block': [
+          operation('{ block spoCount }', { block: ['data'], spoCount: ['error'] }),
+        ],
+      });
+
+      expect(exercised(result)).toEqual({
+        'Query.block': { status: 'covered', facets: ['positive'] },
+        'Query.spoCount': { status: 'partial', facets: ['negative'] },
+      });
+    });
+
+    /**
+     * @given a test titled "invalid" that received data, and no error
+     * @when the report is generated
+     * @then the field is positive and covered, whatever the title says
+     */
+    test('should ignore the words of the test title', async () => {
+      const result = await generate({
+        'should reject an invalid schema on an empty stream': [
+          operation('{ block }', { block: ['data'] }),
+        ],
+      });
+
+      expect(exercised(result)).toEqual({
+        'Query.block': { status: 'covered', facets: ['positive'] },
+      });
+    });
+
+    /**
+     * @given a test that sent several operations for one field, with data, an error and an empty reply
+     * @when the report is generated
+     * @then the field has the facet of each outcome
+     */
+    test('should combine the outcomes of every operation of a test', async () => {
+      const result = await generate({
+        a: [
+          operation('{ block }', { block: ['data'] }),
+          operation('{ b: block }', { block: ['error'] }),
+          operation('{ c: block }', { block: ['empty'] }),
+        ],
+      });
+
+      expect(exercised(result)).toEqual({
+        'Query.block': { status: 'covered', facets: ['positive', 'negative', 'empty'] },
+      });
+    });
+
+    /**
+     * @given a subscription that delivered an event, or nothing
+     * @when the report is generated
+     * @then only the one that delivered an event is streaming and covered
+     */
+    test.each([
+      { outcome: 'data', status: 'covered', facets: ['positive', 'streaming'] },
+      { outcome: 'none', status: 'partial', facets: [] },
+    ] as const)(
+      'should report a subscription as $status when its outcome is $outcome',
+      async ({ outcome, status, facets }) => {
+        const result = await generate({
+          'should stream blocks': [operation('subscription { blocks }', { blocks: [outcome] })],
+        });
+
+        expect(exercised(result)).toEqual({ 'Subscription.blocks': { status, facets } });
+      },
+    );
+
+    /**
+     * @given a `disconnect` that succeeded, so its `Unit` reply is null, or that failed
+     * @when the report is generated
+     * @then the success covers the field, and the failure does not
+     */
+    test.each([
+      { outcome: 'empty', status: 'covered', facets: ['positive'] },
+      { outcome: 'error', status: 'partial', facets: ['negative'] },
+    ] as const)(
+      'should report disconnect as $status when its outcome is $outcome',
+      async ({ outcome, status, facets }) => {
+        const result = await generate({
+          a: [operation('mutation { disconnect }', { disconnect: [outcome] })],
+        });
+
+        expect(exercised(result)).toEqual({ 'Mutation.disconnect': { status, facets } });
+      },
+    );
+
+    /**
+     * @given a labelled test that queried `block`, whose suite queried `spoCount` in a beforeAll
+     * @when the report is generated
+     * @then the label adds its facet to `block` only
+     */
+    test('should apply a label to the fields the test itself queried', async () => {
+      const result = await generate(
+        {
+          a: [
+            operation('{ spoCount }', { spoCount: ['data'] }, 'setup'),
+            operation('{ block }', { block: ['data'] }),
+          ],
+        },
+        { labels: { a: ['Query', 'SchemaValidation'] } },
+      );
+
+      expect(exercised(result)).toEqual({
+        'Query.block': { status: 'covered', facets: ['positive', 'schemaValidation'] },
+        'Query.spoCount': { status: 'covered', facets: ['positive'] },
+      });
+    });
+
+    /**
+     * @given a field for which one passed test got an error, and another an empty reply
+     * @when the report is generated
+     * @then every report lists it as partial, with what the tests got instead of data
+     */
+    test('should say in every report why a field is partial', async () => {
+      const { report, outputDir } = await generate({
+        a: [operation('{ block }', { block: ['error'] })],
+        b: [operation('{ block }', { block: ['empty'] })],
+        c: [operation('{ spoCount }', { spoCount: ['data'] })],
+      });
+
+      const reason = 'no passed test received data, they got: errors, empty results';
+      expect(report.partials).toEqual([{ rootType: 'Query', field: 'block', reason }]);
+      expect(report.gaps).not.toContainEqual(expect.objectContaining({ field: 'block' }));
+      const read = (name: string) => readFile(path.join(outputDir, name), 'utf8');
+      expect(await read('coverage.md')).toContain(`- Query.block (${reason})`);
+      expect(await read('report.html')).toContain(`<tr><td>Query.block</td><td>${reason}</td></tr>`);
+    });
+  });
+
+  describe('the totals of a report', () => {
+    /**
+     * @given a schema with 6 root fields, of which one is covered and one is partial
+     * @when the report is generated
+     * @then every report shows 2 exercised and 1 covered, in total, per root type and per area
+     */
+    test('should show both the exercised and the covered fields', async () => {
+      const { report, outputDir } = await generate({
+        a: [operation('{ block spoCount }', { block: ['data'], spoCount: ['empty'] })],
+      });
+
+      expect(report.summary).toMatchObject({
+        totalFields: 6,
+        exercisedFields: 2,
+        coveredFields: 1,
+        percentExercised: (2 / 6) * 100,
+        percentCovered: (1 / 6) * 100,
+      });
+      const queries = { total: 3, covered: 1, partial: 1, missing: 1, exercised: 2 };
+      expect(report.summary.byRootType.Query).toMatchObject(queries);
+      expect(report.summary.byArea.unclassified).toMatchObject(queries);
+
+      const read = (name: string) => readFile(path.join(outputDir, name), 'utf8');
+      const markdown = await read('coverage.md');
+      const text =
+        'total=3, exercised=2, covered=1, partial=1, missing=1, exercised_percent=66.67, covered_percent=33.33';
+      expect(markdown).toContain(
+        '- fields: total=6, exercised=2, covered=1, partial=1, missing=4, exercised_percent=33.33, covered_percent=16.67',
+      );
+      expect(markdown).toContain(`- Query: ${text}`);
+      expect(markdown).toContain(`  - unclassified: ${text}`);
+      const html = await read('report.html');
+      const cells =
+        '<td>3</td><td>2</td><td>1</td><td>1</td><td>1</td><td>66.67</td><td>33.33</td></tr>';
+      expect(html).toContain('<strong>Exercised %</strong><div>33.33</div>');
+      expect(html).toContain(`<tr><td>Query</td>${cells}`);
+      expect(html).toContain(`<tr><td>unclassified</td>${cells}`);
+    });
+  });
+
   describe('a result file with tests that did not pass', () => {
     const query = [operation('{ block }', { block: ['data'] })];
     const idOf = (title: string) => `qa/tests/tests/smoke/block.test.ts#${title}`;
 
     /**
-     * @given a field queried by a passed and by a failed test, whose names imply different facets
+     * @given a field queried by a passed test that got data and by a failed test that got an error
      * @when the report is generated
      * @then the support and the facets of the field come from the passed test only
      */
     test('should ignore a failed test when another test of the field passed', async () => {
       const { report } = await generate(
-        { 'should return the block': query, 'should reject an invalid block': query },
-        { 'should reject an invalid block': 'failed' },
+        {
+          'should return the block': query,
+          'should reject an invalid block': [operation('{ block }', { block: ['error'] })],
+        },
+        { statuses: { 'should reject an invalid block': 'failed' } },
       );
 
       const block = report.fields.find(({ field }) => field === 'block');
@@ -162,7 +361,7 @@ describe('API coverage generator', () => {
       ]);
       expect(block?.facets).toEqual(['positive']);
       expect(block?.projects).toEqual(['smoke']);
-      expect(report.diagnostics.fieldsWithoutPassedTest).toEqual([]);
+      expect(report.diagnostics.fieldsWithTestsNotPassed).toEqual([]);
     });
 
     /**
@@ -173,10 +372,10 @@ describe('API coverage generator', () => {
     test('should report a field as missing when none of its tests passed', async () => {
       const { report, outputDir } = await generate(
         { 'a <b> & c': query, skipped: query, todo: query, unfinished: query },
-        { 'a <b> & c': 'failed', skipped: 'skipped', todo: 'todo', unfinished: 'pending' },
+        { statuses: { 'a <b> & c': 'failed', skipped: 'skipped', todo: 'todo', unfinished: 'pending' } },
       );
 
-      expect(report.summary).toMatchObject({ coveredFields: 0, partialFields: 0, missingFields: 5 });
+      expect(report.summary).toMatchObject({ coveredFields: 0, partialFields: 0, missingFields: 6 });
       expect(report.fields.find(({ field }) => field === 'block')).toMatchObject({
         status: 'missing',
         projects: [],
@@ -188,10 +387,11 @@ describe('API coverage generator', () => {
         field: 'block',
         reason: 'only tests that did not pass queried it',
       });
-      expect(report.diagnostics.fieldsWithoutPassedTest).toEqual([
+      expect(report.diagnostics.fieldsWithTestsNotPassed).toEqual([
         {
           rootType: 'Query',
           field: 'block',
+          fieldStatus: 'missing',
           tests: [
             { testId: idOf('a <b> & c'), status: 'failed' },
             { testId: idOf('skipped'), status: 'skipped' },
@@ -205,10 +405,56 @@ describe('API coverage generator', () => {
       ]);
 
       const markdown = await readFile(path.join(outputDir, 'coverage.md'), 'utf8');
-      expect(markdown).toContain(`- Query.block\n  - failed: ${idOf('a <b> & c')}`);
+      expect(markdown).toContain(`- Query.block (missing)\n  - failed: ${idOf('a <b> & c')}`);
       const html = await readFile(path.join(outputDir, 'report.html'), 'utf8');
       expect(html).toContain(
-        `<tr><td>Query.block</td><td>failed</td><td>${idOf('a &lt;b&gt; &amp; c')}</td></tr>`,
+        `<tr><td>Query.block</td><td>missing</td><td>failed</td><td>${idOf('a &lt;b&gt; &amp; c')}</td></tr>`,
+      );
+    });
+
+    /**
+     * @given fields whose passed test got no data, and failed tests that got data or did not
+     * @when the report is generated
+     * @then each partial field is listed with the failed test that would have covered it only
+     */
+    test('should name the failed tests that would have covered a partial field', async () => {
+      const { report, outputDir } = await generate(
+        {
+          passed: [
+            operation('{ block }', { block: ['error'] }),
+            operation('mutation { disconnect }', { disconnect: ['error'] }),
+          ],
+          'failed with data': query,
+          'failed with an error': [operation('{ block }', { block: ['error'] })],
+          'failed after disconnect': [
+            operation('mutation { disconnect }', { disconnect: ['empty'] }),
+          ],
+        },
+        {
+          statuses: {
+            'failed with data': 'failed',
+            'failed with an error': 'failed',
+            'failed after disconnect': 'failed',
+          },
+        },
+      );
+
+      expect(report.diagnostics.fieldsWithTestsNotPassed).toEqual([
+        {
+          rootType: 'Mutation',
+          field: 'disconnect',
+          fieldStatus: 'partial',
+          tests: [{ testId: idOf('failed after disconnect'), status: 'failed' }],
+        },
+        {
+          rootType: 'Query',
+          field: 'block',
+          fieldStatus: 'partial',
+          tests: [{ testId: idOf('failed with data'), status: 'failed' }],
+        },
+      ]);
+      expect(await readFile(path.join(outputDir, 'coverage.md'), 'utf8')).toContain(
+        `- Query.block (partial)\n  - failed: ${idOf('failed with data')}`,
       );
     });
 
@@ -222,7 +468,7 @@ describe('API coverage generator', () => {
       const titles = statuses.map((status, index) => `${status} ${index}`);
       const { outputDir } = await generate(
         { passed: query, ...Object.fromEntries(titles.map((title) => [title, undefined])) },
-        Object.fromEntries(titles.map((title, index) => [title, statuses[index]])),
+        { statuses: Object.fromEntries(titles.map((title, index) => [title, statuses[index]])) },
       );
 
       const read = (name: string) => readFile(path.join(outputDir, name), 'utf8');
@@ -250,8 +496,7 @@ describe('API coverage generator', () => {
     ])('should show run success as $success when no test failed', async ({ success, html }) => {
       const { outputDir } = await generate(
         { passed: query, stopped: undefined },
-        { stopped: 'skipped' },
-        success,
+        { statuses: { stopped: 'skipped' }, success },
       );
 
       const read = (name: string) => readFile(path.join(outputDir, name), 'utf8');
@@ -271,7 +516,7 @@ describe('API coverage generator', () => {
     test('should count the skipped and todo tests that recorded nothing', async () => {
       const { report, outputDir } = await generate(
         { passed: query, 'skipped late': query, 'spoCount a': undefined, 'spoCount b': [], c: undefined },
-        { 'skipped late': 'skipped', 'spoCount a': 'skipped', 'spoCount b': 'skipped', c: 'todo' },
+        { statuses: { 'skipped late': 'skipped', 'spoCount a': 'skipped', 'spoCount b': 'skipped', c: 'todo' } },
       );
 
       const testFile = 'qa/tests/tests/smoke/block.test.ts';
@@ -296,7 +541,7 @@ describe('API coverage generator', () => {
     test('should leave out files without a skipped or todo test', async () => {
       const { report } = await generate(
         { passed: query, failed: undefined },
-        { failed: 'failed' },
+        { statuses: { failed: 'failed' } },
       );
 
       expect(report.diagnostics.testsNotRun).toEqual([]);
@@ -325,7 +570,7 @@ describe('API coverage generator', () => {
       { run: 'no test passed', statuses: { a: 'skipped', b: 'skipped' }, success: true },
     ])('should mention failed hooks when $run', async ({ statuses, success }) => {
       await expect(
-        generate({ a: undefined, b: undefined }, statuses as Record<string, string>, success),
+        generate({ a: undefined, b: undefined }, { statuses: statuses as Record<string, string>, success }),
       ).rejects.toThrow(/failed hook/);
     });
   });

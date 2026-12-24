@@ -4,13 +4,6 @@ import type { RootField } from './types.ts';
 
 export const fieldKey = ({ rootType, field }: RootField): string => `${rootType}.${field}`;
 
-export const normalizeText = (value: string): string =>
-  value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
 export const unique = <T>(values: T[]): T[] => Array.from(new Set(values));
 
 export const toRelativeFromRepo = (repoRoot: string, filePath: string): string =>

@@ -32,7 +32,6 @@ const main = async (): Promise<void> => {
   const outputDir = args['output-dir']
     ? path.resolve(qaTestsRoot, args['output-dir'])
     : path.resolve(qaTestsRoot, 'coverage/output');
-  const facetKeywordsPath = path.resolve(qaTestsRoot, 'coverage/config/facet-keywords.json');
   const fieldAreasPath = path.resolve(qaTestsRoot, 'coverage/config/field-areas.json');
   const checkThresholdsPath = path.resolve(qaTestsRoot, 'coverage/config/check-thresholds.json');
   const criticalOperationsPath = path.resolve(qaTestsRoot, 'coverage/config/critical-operations.json');
@@ -44,7 +43,6 @@ const main = async (): Promise<void> => {
       operationDirPath,
       testResultsPath,
       outputDir,
-      facetKeywordsPath,
       fieldAreasPath,
       targetEnv: args['target-env'],
       indexerApiVersion: args['indexer-api-version'],

@@ -1,5 +1,6 @@
 import path from 'path';
 import { parse, Kind } from 'graphql';
+import type { TypeNode } from 'graphql';
 import type { OperationFieldUsage, RootField, RootType } from './types.ts';
 import { collectRootFields } from '../../utils/indexer/recorded-operation.ts';
 import { listFiles, readText } from './io.ts';
@@ -8,16 +9,30 @@ import { toRelativeFromRepo } from './utils.ts';
 const OP_RE = /export const\s+([A-Za-z0-9_]+)\s*=\s*`([\s\S]*?)`;/gm;
 const INTERPOLATION_RE = /\$\{[^}]+\}/g;
 
-export const readSchemaRootFields = async (schemaPath: string): Promise<RootField[]> => {
+/** A root field of the schema, with whether it returns the `Unit` scalar. */
+export interface SchemaRootField extends RootField {
+  returnsUnit: boolean;
+}
+
+const isUnit = (type: TypeNode): boolean =>
+  type.kind === Kind.NON_NULL_TYPE
+    ? isUnit(type.type)
+    : type.kind === Kind.NAMED_TYPE && type.name.value === 'Unit';
+
+export const readSchemaRootFields = async (schemaPath: string): Promise<SchemaRootField[]> => {
   const schemaText = await readText(schemaPath);
   const document = parse(schemaText);
-  const fields: RootField[] = [];
+  const fields: SchemaRootField[] = [];
   for (const definition of document.definitions) {
     if (definition.kind !== Kind.OBJECT_TYPE_DEFINITION) continue;
     const typeName = definition.name.value as RootType | string;
     if (!['Query', 'Mutation', 'Subscription'].includes(typeName)) continue;
     for (const field of definition.fields ?? []) {
-      fields.push({ rootType: typeName as RootType, field: field.name.value });
+      fields.push({
+        rootType: typeName as RootType,
+        field: field.name.value,
+        returnsUnit: isUnit(field.type),
+      });
     }
   }
   return fields;

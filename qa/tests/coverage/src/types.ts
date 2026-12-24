@@ -1,8 +1,18 @@
-import type { RootType } from '../../utils/indexer/recorded-operation.ts';
+import type { RootFieldOutcome, RootType } from '../../utils/indexer/recorded-operation.ts';
 
-export type { RootType };
+export type { RootFieldOutcome, RootType };
 export type CoverageStatus = 'covered' | 'partial' | 'missing';
-export type Facet = 'positive' | 'negative' | 'schemaValidation' | 'edgeCase' | 'streaming';
+
+/** What tests showed about a root field, in the column order of the reports. */
+export const FACETS = [
+  'positive',
+  'negative',
+  'empty',
+  'streaming',
+  'schemaValidation',
+  'edgeCase',
+] as const;
+export type Facet = (typeof FACETS)[number];
 
 /** `unknown` is defined in CONTRACTS.md, under `testsByStatus`. */
 export const TEST_STATUSES = ['passed', 'failed', 'skipped', 'todo', 'unknown'] as const;
@@ -24,8 +34,13 @@ export interface TestEvidence {
   fullName: string;
   status: TestStatus;
   project: string;
-  facets: Facet[];
   externalId?: string;
+}
+
+/** What one test showed about one root field. */
+export interface FieldSupport extends TestEvidence {
+  outcomes: RootFieldOutcome[];
+  facets: Facet[];
 }
 
 export interface FieldCoverage {
@@ -34,7 +49,7 @@ export interface FieldCoverage {
   status: CoverageStatus;
   projects: string[];
   facets: Facet[];
-  supportingTests: TestEvidence[];
+  supportingTests: FieldSupport[];
 }
 
 export interface CoverageMetadata {
@@ -61,6 +76,18 @@ export interface CoverageMetadata {
   };
 }
 
+/** How many fields of a group have each status. */
+export interface FieldStats {
+  total: number;
+  covered: number;
+  partial: number;
+  missing: number;
+  /** Fields that a passed test queried: covered and partial together. */
+  exercised: number;
+  percentCovered: number;
+  percentExercised: number;
+}
+
 export interface CoverageReport {
   metadata: CoverageMetadata;
   summary: {
@@ -68,35 +95,23 @@ export interface CoverageReport {
     coveredFields: number;
     partialFields: number;
     missingFields: number;
+    exercisedFields: number;
     percentCovered: number;
-    byRootType: Record<
-      RootType,
-      {
-        total: number;
-        covered: number;
-        partial: number;
-        missing: number;
-        percentCovered: number;
-      }
-    >;
-    byArea: Record<
-      string,
-      {
-        total: number;
-        covered: number;
-        partial: number;
-        missing: number;
-        percentCovered: number;
-      }
-    >;
+    percentExercised: number;
+    byRootType: Record<RootType, FieldStats>;
+    byArea: Record<string, FieldStats>;
   };
   fields: FieldCoverage[];
   gaps: Array<RootField & { reason: string }>;
+  partials: Array<RootField & { reason: string }>;
   gapsByArea: Record<string, Array<RootField & { reason: string }>>;
   diagnostics: {
     orphanOperationFields: RootField[];
-    fieldsWithoutPassedTest: Array<
-      RootField & { tests: Array<{ testId: string; status: TestStatus }> }
+    fieldsWithTestsNotPassed: Array<
+      RootField & {
+        fieldStatus: CoverageStatus;
+        tests: Array<{ testId: string; status: TestStatus }>;
+      }
     >;
     testsNotRun: Array<{ testFile: string; skipped: number; todo: number }>;
     testedUnknownSchemaFields: Array<RootField & { testIds: string[] }>;

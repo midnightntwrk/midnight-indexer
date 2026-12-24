@@ -3,14 +3,17 @@ import { parse, Kind } from 'graphql';
 import type { TypeNode } from 'graphql';
 import type {
   CoverageReport,
+  CoverageStatus,
   FieldCoverage,
+  FieldStats,
+  FieldSupport,
   RootField,
   TestEvidence,
   TestStatus,
   VitestJsonResult,
 } from './types.ts';
-import { TEST_STATUSES } from './types.ts';
-import { classifyFacets, type FacetKeywordConfig } from './classify.ts';
+import { FACETS, TEST_STATUSES } from './types.ts';
+import { toCoverageStatus, toFacets, toPartialReason } from './facets.ts';
 import { getBranchName, getCommitSha } from './git.ts';
 import { readJson, readText, writeJson, writeText } from './io.ts';
 import {
@@ -38,7 +41,6 @@ export interface GenerateOptions {
   operationDirPath: string;
   testResultsPath: string;
   outputDir: string;
-  facetKeywordsPath: string;
   fieldAreasPath: string;
   targetEnv?: string;
   indexerApiVersion?: string;
@@ -62,31 +64,53 @@ const parseExternalId = (meta?: Record<string, unknown>): string | undefined => 
   return typeof custom.testKey === 'string' ? custom.testKey : undefined;
 };
 
-const toCoverageStatus = (
-  supportCount: number,
-  facets: string[],
-  rootType: RootField['rootType'],
-): FieldCoverage['status'] => {
-  if (supportCount === 0) return 'missing';
-  if (rootType === 'Subscription' && !facets.includes('streaming')) return 'partial';
-  if (facets.length < 2) return 'partial';
-  return 'covered';
-};
-
 const compareFields = (a: RootField, b: RootField): number => fieldKey(a).localeCompare(fieldKey(b));
 
 const toTestStatus = (status: string): TestStatus =>
   TEST_STATUSES.find((known) => known === status) ?? 'unknown';
 
+const toFieldStats = (fields: FieldCoverage[]): FieldStats => {
+  const count = (status: CoverageStatus): number =>
+    fields.filter((field) => field.status === status).length;
+  const percent = (part: number): number => (fields.length === 0 ? 0 : (part / fields.length) * 100);
+  const covered = count('covered');
+  const partial = count('partial');
+  return {
+    total: fields.length,
+    covered,
+    partial,
+    missing: count('missing'),
+    exercised: covered + partial,
+    percentCovered: percent(covered),
+    percentExercised: percent(covered + partial),
+  };
+};
+
+const statsText = (stats: FieldStats): string =>
+  `total=${stats.total}, exercised=${stats.exercised}, covered=${stats.covered}, partial=${stats.partial}, missing=${stats.missing}, exercised_percent=${stats.percentExercised.toFixed(2)}, covered_percent=${stats.percentCovered.toFixed(2)}`;
+
+const statsRows = (groups: Record<string, FieldStats>): string =>
+  Object.entries(groups)
+    .map(
+      ([group, stats]) =>
+        `<tr><td>${group}</td><td>${stats.total}</td><td>${stats.exercised}</td><td>${stats.covered}</td><td>${stats.partial}</td><td>${stats.missing}</td><td>${stats.percentExercised.toFixed(2)}</td><td>${stats.percentCovered.toFixed(2)}</td></tr>`,
+    )
+    .join('\n');
+
+const STATS_HEADERS =
+  '<th>Total</th><th>Exercised</th><th>Covered</th><th>Partial</th><th>Missing</th><th>Exercised %</th><th>Covered %</th>';
+
 const TESTS_NOT_RUN_NOTE =
   'These tests never ran, or stopped before they sent an operation. They may target missing fields.';
+
+const TESTS_NOT_PASSED_TITLE = 'Missing or Partial Fields With Tests That Did Not Pass';
+const TESTS_NOT_PASSED_NOTE =
+  'For a missing field, every test that queried it. For a partial field, the tests that received data.';
 
 const escapeHtml = (text: string): string =>
   text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 const toMarkdown = (report: CoverageReport): string => {
-  const facetColumns = ['positive', 'negative', 'schemaValidation', 'edgeCase', 'streaming'] as const;
-  const facetMark = (facets: string[], facet: string): string => (facets.includes(facet) ? 'x' : '');
   const lines: string[] = [];
   lines.push('# API Feature Coverage Report');
   lines.push('');
@@ -108,18 +132,14 @@ const toMarkdown = (report: CoverageReport): string => {
     `- tests: total=${totalTests}, ${TEST_STATUSES.map((status) => `${status}=${testsByStatus[status]}`).join(', ')}, run_success=${runSuccess}`,
   );
   lines.push(
-    `- fields: total=${report.summary.totalFields}, covered=${report.summary.coveredFields}, partial=${report.summary.partialFields}, missing=${report.summary.missingFields}, covered_percent=${report.summary.percentCovered.toFixed(2)}`,
+    `- fields: total=${report.summary.totalFields}, exercised=${report.summary.exercisedFields}, covered=${report.summary.coveredFields}, partial=${report.summary.partialFields}, missing=${report.summary.missingFields}, exercised_percent=${report.summary.percentExercised.toFixed(2)}, covered_percent=${report.summary.percentCovered.toFixed(2)}`,
   );
   for (const [rootType, stats] of Object.entries(report.summary.byRootType)) {
-    lines.push(
-      `- ${rootType}: total=${stats.total}, covered=${stats.covered}, partial=${stats.partial}, missing=${stats.missing}, covered_percent=${stats.percentCovered.toFixed(2)}`,
-    );
+    lines.push(`- ${rootType}: ${statsText(stats)}`);
   }
   lines.push('- Area Breakdown:');
   for (const [area, stats] of Object.entries(report.summary.byArea)) {
-    lines.push(
-      `  - ${area}: total=${stats.total}, covered=${stats.covered}, partial=${stats.partial}, missing=${stats.missing}, covered_percent=${stats.percentCovered.toFixed(2)}`,
-    );
+    lines.push(`  - ${area}: ${statsText(stats)}`);
   }
   lines.push('');
   lines.push('## Missing Fields');
@@ -127,6 +147,12 @@ const toMarkdown = (report: CoverageReport): string => {
     lines.push(`- ${gap.rootType}.${gap.field} (${gap.reason})`);
   }
   if (report.gaps.length === 0) lines.push('- none');
+  lines.push('');
+  lines.push('## Partially Covered Fields');
+  for (const { rootType, field, reason } of report.partials) {
+    lines.push(`- ${rootType}.${field} (${reason})`);
+  }
+  if (report.partials.length === 0) lines.push('- none');
   lines.push('');
   lines.push('## Skipped and Todo Tests Without a Recording');
   if (report.diagnostics.testsNotRun.length > 0) lines.push(TESTS_NOT_RUN_NOTE, '');
@@ -148,16 +174,17 @@ const toMarkdown = (report: CoverageReport): string => {
   lines.push('');
   lines.push('## Diagnostics');
   lines.push(`- orphan_operation_fields: ${report.diagnostics.orphanOperationFields.length}`);
-  lines.push(`- fields_without_passed_test: ${report.diagnostics.fieldsWithoutPassedTest.length}`);
+  lines.push(`- fields_with_tests_not_passed: ${report.diagnostics.fieldsWithTestsNotPassed.length}`);
   lines.push(`- test_files_with_tests_not_run: ${report.diagnostics.testsNotRun.length}`);
   lines.push(`- tested_unknown_schema_fields: ${report.diagnostics.testedUnknownSchemaFields.length}`);
   lines.push(`- unparsable_operations: ${report.diagnostics.unparsableOperations.length}`);
   lines.push(`- schema_fields_without_helper: ${report.diagnostics.schemaFieldsWithoutHelper.length}`);
-  if (report.diagnostics.fieldsWithoutPassedTest.length > 0) {
+  if (report.diagnostics.fieldsWithTestsNotPassed.length > 0) {
     lines.push('');
-    lines.push('### Fields Queried Only by Tests That Did Not Pass');
-    for (const { rootType, field, tests } of report.diagnostics.fieldsWithoutPassedTest) {
-      lines.push(`- ${rootType}.${field}`);
+    lines.push(`### ${TESTS_NOT_PASSED_TITLE}`, TESTS_NOT_PASSED_NOTE, '');
+    for (const { rootType, field, fieldStatus, tests } of report.diagnostics
+      .fieldsWithTestsNotPassed) {
+      lines.push(`- ${rootType}.${field} (${fieldStatus})`);
       for (const { testId, status } of tests) lines.push(`  - ${status}: ${testId}`);
     }
   }
@@ -178,16 +205,13 @@ const toMarkdown = (report: CoverageReport): string => {
   }
   lines.push('');
   lines.push('## Field Details');
-  lines.push(
-    '| Field | Status | Projects | positive | negative | schemaValidation | edgeCase | streaming | Tests |',
-  );
-  lines.push(
-    '|---|---|---|---:|---:|---:|---:|---:|---:|',
-  );
+  lines.push(`| Field | Status | Projects | ${FACETS.join(' | ')} | Tests |`);
+  lines.push(`|---|---|---|${FACETS.map(() => '---:|').join('')}---:|`);
   for (const field of report.fields) {
     const projects = field.projects.join(', ') || '-';
+    const facetMarks = FACETS.map((facet) => (field.facets.includes(facet) ? 'x' : '')).join(' | ');
     lines.push(
-      `| ${field.rootType}.${field.field} | ${field.status} | ${projects} | ${facetMark(field.facets, facetColumns[0])} | ${facetMark(field.facets, facetColumns[1])} | ${facetMark(field.facets, facetColumns[2])} | ${facetMark(field.facets, facetColumns[3])} | ${facetMark(field.facets, facetColumns[4])} | ${field.supportingTests.length} |`,
+      `| ${field.rootType}.${field.field} | ${field.status} | ${projects} | ${facetMarks} | ${field.supportingTests.length} |`,
     );
   }
   lines.push('');
@@ -349,26 +373,15 @@ const toSchemaExpandedMarkdown = (
 };
 
 const toHtml = (report: CoverageReport): string => {
-  const facetColumns = ['positive', 'negative', 'schemaValidation', 'edgeCase', 'streaming'] as const;
-  const facetMark = (facets: string[], facet: string): string => (facets.includes(facet) ? '✓' : '');
   const rows = report.fields
     .map((field) => {
-      return `<tr><td>${field.rootType}.${field.field}</td><td>${field.status}</td><td>${field.projects.join(', ') || '-'}</td><td>${facetMark(field.facets, facetColumns[0])}</td><td>${facetMark(field.facets, facetColumns[1])}</td><td>${facetMark(field.facets, facetColumns[2])}</td><td>${facetMark(field.facets, facetColumns[3])}</td><td>${facetMark(field.facets, facetColumns[4])}</td><td>${field.supportingTests.length}</td></tr>`;
+      const facetCells = FACETS.map(
+        (facet) => `<td>${field.facets.includes(facet) ? '✓' : ''}</td>`,
+      ).join('');
+      return `<tr><td>${field.rootType}.${field.field}</td><td>${field.status}</td><td>${field.projects.join(', ') || '-'}</td>${facetCells}<td>${field.supportingTests.length}</td></tr>`;
     })
     .join('\n');
-  const areaRows = Object.entries(report.summary.byArea)
-    .map(
-      ([area, stats]) =>
-        `<tr><td>${area}</td><td>${stats.total}</td><td>${stats.covered}</td><td>${stats.partial}</td><td>${stats.missing}</td><td>${stats.percentCovered.toFixed(2)}</td></tr>`,
-    )
-    .join('\n');
-  const coreStats = report.summary.byArea['indexer-core'] ?? {
-    total: 0,
-    covered: 0,
-    partial: 0,
-    missing: 0,
-    percentCovered: 0,
-  };
+  const coreStats = report.summary.byArea['indexer-core'];
   const coreCovered = coreStats.covered;
   const corePartial = coreStats.partial;
   const coreMissing = coreStats.missing;
@@ -397,12 +410,16 @@ const toHtml = (report: CoverageReport): string => {
     .join('\n');
   const { totalTests, testsByStatus, runSuccess } = report.metadata.testRunContext;
   const testStatusCells = TEST_STATUSES.map((status) => `<td>${testsByStatus[status]}</td>`).join('');
-  const withoutPassedTestRows =
-    report.diagnostics.fieldsWithoutPassedTest
-      .flatMap(({ rootType, field, tests }) =>
+  const partialRows =
+    report.partials
+      .map(({ rootType, field, reason }) => `<tr><td>${rootType}.${field}</td><td>${reason}</td></tr>`)
+      .join('\n') || '<tr><td colspan="2">none</td></tr>';
+  const testsNotPassedRows =
+    report.diagnostics.fieldsWithTestsNotPassed
+      .flatMap(({ rootType, field, fieldStatus, tests }) =>
         tests.map(
           ({ testId, status }) =>
-            `<tr><td>${rootType}.${field}</td><td>${status}</td><td>${escapeHtml(testId)}</td></tr>`,
+            `<tr><td>${rootType}.${field}</td><td>${fieldStatus}</td><td>${status}</td><td>${escapeHtml(testId)}</td></tr>`,
         ),
       )
       .join('\n') || '<tr><td colspan="3">none</td></tr>';
@@ -438,9 +455,11 @@ const toHtml = (report: CoverageReport): string => {
   </div>
   <div class="cards">
     <div class="card"><strong>Total</strong><div>${report.summary.totalFields}</div></div>
+    <div class="card"><strong>Exercised</strong><div>${report.summary.exercisedFields}</div></div>
     <div class="card"><strong>Covered</strong><div>${report.summary.coveredFields}</div></div>
     <div class="card"><strong>Partial</strong><div>${report.summary.partialFields}</div></div>
     <div class="card"><strong>Missing</strong><div>${report.summary.missingFields}</div></div>
+    <div class="card"><strong>Exercised %</strong><div>${report.summary.percentExercised.toFixed(2)}</div></div>
     <div class="card"><strong>Covered %</strong><div>${report.summary.percentCovered.toFixed(2)}</div></div>
   </div>
   <h2>Test Results</h2>
@@ -450,11 +469,18 @@ const toHtml = (report: CoverageReport): string => {
       <tr><td>${totalTests}</td>${testStatusCells}<td>${runSuccess ? 'yes' : 'no'}</td></tr>
     </tbody>
   </table>
+  <h2>Root Type Coverage</h2>
+  <table>
+    <thead><tr><th>Root type</th>${STATS_HEADERS}</tr></thead>
+    <tbody>
+      ${statsRows(report.summary.byRootType)}
+    </tbody>
+  </table>
   <h2>Area Coverage</h2>
   <table>
-    <thead><tr><th>Area</th><th>Total</th><th>Covered</th><th>Partial</th><th>Missing</th><th>Covered %</th></tr></thead>
+    <thead><tr><th>Area</th>${STATS_HEADERS}</tr></thead>
     <tbody>
-      ${areaRows}
+      ${statsRows(report.summary.byArea)}
     </tbody>
   </table>
   <h2>Indexer-Core Pie Chart</h2>
@@ -462,6 +488,7 @@ const toHtml = (report: CoverageReport): string => {
     <div style="width:180px; height:180px; border-radius:50%; background:${pieBackground}; border:1px solid #ddd;"></div>
     <div>
       <div><strong>indexer-core coverage:</strong> ${coreStats.percentCovered.toFixed(2)}%</div>
+      <div><strong>indexer-core exercised:</strong> ${coreStats.percentExercised.toFixed(2)}%</div>
       <div>Covered: ${coreCovered}</div>
       <div>Partial: ${corePartial}</div>
       <div>Missing: ${coreMissing}</div>
@@ -475,13 +502,20 @@ const toHtml = (report: CoverageReport): string => {
   </div>
   <h2>Field Coverage</h2>
   <table>
-    <thead><tr><th>Field</th><th>Status</th><th>Projects</th><th>positive</th><th>negative</th><th>schemaValidation</th><th>edgeCase</th><th>streaming</th><th>Tests</th></tr></thead>
+    <thead><tr><th>Field</th><th>Status</th><th>Projects</th>${FACETS.map((facet) => `<th>${facet}</th>`).join('')}<th>Tests</th></tr></thead>
     <tbody>
       ${rows}
     </tbody>
   </table>
   <h2>Missing by Area</h2>
   ${missingAreaSections}
+  <h2>Partially Covered Fields</h2>
+  <table>
+    <thead><tr><th>Field</th><th>Reason</th></tr></thead>
+    <tbody>
+      ${partialRows}
+    </tbody>
+  </table>
   <h2>Skipped and Todo Tests Without a Recording</h2>
   <p>${TESTS_NOT_RUN_NOTE}</p>
   <table>
@@ -490,11 +524,12 @@ const toHtml = (report: CoverageReport): string => {
       ${testsNotRunRows}
     </tbody>
   </table>
-  <h2>Fields Queried Only by Tests That Did Not Pass</h2>
+  <h2>${TESTS_NOT_PASSED_TITLE}</h2>
+  <p>${TESTS_NOT_PASSED_NOTE}</p>
   <table>
-    <thead><tr><th>Field</th><th>Test status</th><th>Test</th></tr></thead>
+    <thead><tr><th>Field</th><th>Field status</th><th>Test status</th><th>Test</th></tr></thead>
     <tbody>
-      ${withoutPassedTestRows}
+      ${testsNotPassedRows}
     </tbody>
   </table>
 </body>
@@ -504,10 +539,11 @@ const toHtml = (report: CoverageReport): string => {
 const shortSha = (sha: string, n: number): string => (sha === 'unknown' ? 'unknown' : sha.slice(0, n));
 
 export const generateCoverageReport = async (options: GenerateOptions): Promise<GenerateResult> => {
-  const schemaFields = await readSchemaRootFields(options.schemaPath);
+  const schemaRootFields = await readSchemaRootFields(options.schemaPath);
+  const schemaFields: RootField[] = schemaRootFields.map(({ rootType, field }) => ({ rootType, field }));
+  const unitFieldKeys = new Set(schemaRootFields.filter((f) => f.returnsUnit).map(fieldKey));
   const operationUsage = await readOperationFieldUsage(options.repoRoot, options.operationDirPath);
   const vitest = await readJson<VitestJsonResult>(options.testResultsPath);
-  const facetConfig = await readJson<FacetKeywordConfig>(options.facetKeywordsPath);
   const fieldAreas = await readJson<Record<string, string[]>>(options.fieldAreasPath);
   const schemaText = await readText(options.schemaPath);
   const branch = getBranchName(options.repoRoot);
@@ -530,7 +566,7 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
   const testsByStatus = Object.fromEntries(
     TEST_STATUSES.map((status) => [status, 0]),
   ) as Record<TestStatus, number>;
-  const fieldTests = new Map<string, TestEvidence[]>();
+  const fieldTests = new Map<string, FieldSupport[]>();
   const unknownFields = new Map<string, RootField & { testIds: string[] }>();
   const unparsableOperations: CoverageReport['diagnostics']['unparsableOperations'] = [];
   const testsNotRun = new Map<string, { testFile: string; skipped: number; todo: number }>();
@@ -540,11 +576,6 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
     const project = inferProjectFromTestFile(relativeSuite);
     for (const assertion of suite.assertionResults) {
       const labels = parseLabelsFromMeta(assertion.meta);
-      const facets = classifyFacets(
-        `${assertion.fullName} ${assertion.title} ${(assertion.ancestorTitles ?? []).join(' ')}`,
-        labels,
-        facetConfig,
-      );
       const testId = `${relativeSuite}#${assertion.fullName}`;
       const test: TestEvidence = {
         testId,
@@ -552,7 +583,6 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
         fullName: assertion.fullName,
         status: toTestStatus(assertion.status),
         project,
-        facets,
         externalId: parseExternalId(assertion.meta),
       };
       tests.push(test);
@@ -568,12 +598,14 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
       if (evidence.unparsableCount > 0) {
         unparsableOperations.push({ testId, count: evidence.unparsableCount });
       }
-      for (const field of evidence.rootFields) {
-        const key = fieldKey(field);
+      for (const recorded of evidence.rootFields) {
+        const { rootType, field, outcomes } = recorded;
+        const key = fieldKey(recorded);
         if (knownFieldsMap.has(key)) {
-          fieldTests.set(key, [...(fieldTests.get(key) ?? []), test]);
+          const facets = toFacets(recorded, labels, unitFieldKeys.has(key));
+          fieldTests.set(key, [...(fieldTests.get(key) ?? []), { ...test, outcomes, facets }]);
         } else {
-          const unknown = unknownFields.get(key) ?? { ...field, testIds: [] };
+          const unknown = unknownFields.get(key) ?? { rootType, field, testIds: [] };
           unknown.testIds.push(testId);
           unknownFields.set(key, unknown);
         }
@@ -606,47 +638,23 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
       const supportingTests = (fieldTests.get(key) ?? []).filter((test) => test.status === 'passed');
       const facets = unique(supportingTests.flatMap((t) => t.facets));
       const projects = unique(supportingTests.map((t) => t.project));
-      const status = toCoverageStatus(supportingTests.length, facets, rootField.rootType);
+      const status = toCoverageStatus(supportingTests);
       return { ...rootField, status, projects, facets, supportingTests };
     })
     .sort(compareFields);
 
-  const byRootType = {
-    Query: { total: 0, covered: 0, partial: 0, missing: 0, percentCovered: 0 },
-    Mutation: { total: 0, covered: 0, partial: 0, missing: 0, percentCovered: 0 },
-    Subscription: { total: 0, covered: 0, partial: 0, missing: 0, percentCovered: 0 },
-  } as CoverageReport['summary']['byRootType'];
-
-  for (const field of fields) {
-    const stats = byRootType[field.rootType];
-    stats.total += 1;
-    if (field.status === 'covered') stats.covered += 1;
-    else if (field.status === 'partial') stats.partial += 1;
-    else stats.missing += 1;
-  }
-  for (const rootType of ['Query', 'Mutation', 'Subscription'] as const) {
-    const stats = byRootType[rootType];
-    stats.percentCovered = stats.total === 0 ? 0 : (stats.covered / stats.total) * 100;
-  }
-
-  const summary = {
-    totalFields: fields.length,
-    coveredFields: fields.filter((f) => f.status === 'covered').length,
-    partialFields: fields.filter((f) => f.status === 'partial').length,
-    missingFields: fields.filter((f) => f.status === 'missing').length,
-    percentCovered:
-      fields.length === 0 ? 0 : (fields.filter((f) => f.status === 'covered').length / fields.length) * 100,
-    byRootType,
-    byArea: {} as CoverageReport['summary']['byArea'],
-  };
+  const byRootType = Object.fromEntries(
+    (['Query', 'Mutation', 'Subscription'] as const).map((rootType) => [
+      rootType,
+      toFieldStats(fields.filter((field) => field.rootType === rootType)),
+    ]),
+  ) as CoverageReport['summary']['byRootType'];
 
   const areaByField = new Map<string, string>();
   for (const [areaName, fieldKeys] of Object.entries(fieldAreas)) {
     for (const key of fieldKeys) areaByField.set(key, areaName);
   }
   const allAreas = unique(['indexer-core', 'unclassified', ...Object.keys(fieldAreas)]);
-  const byArea: CoverageReport['summary']['byArea'] = {};
-  for (const area of allAreas) byArea[area] = { total: 0, covered: 0, partial: 0, missing: 0, percentCovered: 0 };
   const resolveArea = (field: RootField): string => {
     const key = fieldKey(field);
     const explicitArea = areaByField.get(key);
@@ -655,19 +663,21 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
     if (field.rootType !== 'Query') return 'indexer-core';
     return 'unclassified';
   };
-  for (const field of fields) {
-    const area = resolveArea(field);
-    const stats = byArea[area];
-    stats.total += 1;
-    if (field.status === 'covered') stats.covered += 1;
-    else if (field.status === 'partial') stats.partial += 1;
-    else stats.missing += 1;
-  }
-  for (const area of Object.keys(byArea)) {
-    const stats = byArea[area];
-    stats.percentCovered = stats.total === 0 ? 0 : (stats.covered / stats.total) * 100;
-  }
-  summary.byArea = byArea;
+  const byArea = Object.fromEntries(
+    allAreas.map((area) => [area, toFieldStats(fields.filter((f) => resolveArea(f) === area))]),
+  );
+  const totals = toFieldStats(fields);
+  const summary: CoverageReport['summary'] = {
+    totalFields: totals.total,
+    coveredFields: totals.covered,
+    partialFields: totals.partial,
+    missingFields: totals.missing,
+    exercisedFields: totals.exercised,
+    percentCovered: totals.percentCovered,
+    percentExercised: totals.percentExercised,
+    byRootType,
+    byArea,
+  };
   const expandedSchema = buildExpandedSchema(schemaText);
   const gaps = fields
     .filter((f) => f.status === 'missing')
@@ -678,14 +688,24 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
         ? 'only tests that did not pass queried it'
         : 'no test that ran queried it',
     }));
-  const fieldsWithoutPassedTest = gaps
-    .map(({ rootType, field }) => ({
+  const partials = fields
+    .filter((f) => f.status === 'partial')
+    .map(({ rootType, field, supportingTests }) => ({
       rootType,
       field,
-      tests: (fieldTests.get(fieldKey({ rootType, field })) ?? []).map(({ testId, status }) => ({
-        testId,
-        status,
-      })),
+      reason: toPartialReason(supportingTests),
+    }));
+  const fieldsWithTestsNotPassed = fields
+    .filter((f) => f.status !== 'covered')
+    .map(({ rootType, field, status: fieldStatus }) => ({
+      rootType,
+      field,
+      fieldStatus,
+      // For a partial field, only a test that got data would have changed the status.
+      tests: (fieldTests.get(fieldKey({ rootType, field })) ?? [])
+        .filter(({ status }) => status !== 'passed')
+        .filter(({ facets }) => fieldStatus === 'missing' || facets.includes('positive'))
+        .map(({ testId, status }) => ({ testId, status })),
     }))
     .filter(({ tests }) => tests.length > 0);
   const gapsByArea: CoverageReport['gapsByArea'] = {};
@@ -722,12 +742,13 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
     summary,
     fields,
     gaps,
+    partials,
     gapsByArea,
     diagnostics: {
       orphanOperationFields: operationCandidateFields
         .filter((f) => !fieldTests.has(fieldKey(f)))
         .sort(compareFields),
-      fieldsWithoutPassedTest,
+      fieldsWithTestsNotPassed,
       testsNotRun: Array.from(testsNotRun.values()).sort((a, b) =>
         a.testFile.localeCompare(b.testFile),
       ),
