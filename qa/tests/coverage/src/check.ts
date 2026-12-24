@@ -1,6 +1,7 @@
 import path from 'path';
 import type { CoverageReport, CriticalFieldRule } from './types.ts';
 import { pathExists, readJson } from './io.ts';
+import { fieldKey } from './utils.ts';
 
 interface CheckThresholdsConfig {
   enabled: boolean;
@@ -20,8 +21,6 @@ export interface CheckOptions {
   checkThresholdsPath: string;
   criticalOperationsPath: string;
 }
-
-const fieldKey = (rootType: string, field: string): string => `${rootType}.${field}`;
 
 export const runCoverageChecks = async (options: CheckOptions): Promise<void> => {
   const latestRunPath = path.join(options.outputDir, 'latest-run.json');
@@ -60,10 +59,10 @@ export const runCoverageChecks = async (options: CheckOptions): Promise<void> =>
 
     if (thresholds.failOnNewMissingCritical) {
       const baselineMap = new Map(
-        baseline.fields.map((f) => [fieldKey(f.rootType, f.field), f.status]),
+        baseline.fields.map((f) => [fieldKey(f), f.status]),
       );
       for (const rule of critical.criticalFields) {
-        const key = fieldKey(rule.rootType, rule.field);
+        const key = fieldKey(rule);
         const now = report.fields.find((f) => f.rootType === rule.rootType && f.field === rule.field);
         if (!now) continue;
         const before = baselineMap.get(key);
@@ -77,7 +76,7 @@ export const runCoverageChecks = async (options: CheckOptions): Promise<void> =>
   if (thresholds.failOnCriticalRequirements) {
     for (const rule of critical.criticalFields) {
       const match = report.fields.find((f) => f.rootType === rule.rootType && f.field === rule.field);
-      const key = fieldKey(rule.rootType, rule.field);
+      const key = fieldKey(rule);
       if (!match) {
         failures.push(`critical field missing from schema report: ${key}`);
         continue;

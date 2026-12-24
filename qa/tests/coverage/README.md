@@ -43,6 +43,23 @@ that is not valid GraphQL cannot be blanked, so it is recorded as `<unparsable>`
 A test that calls `fetch` or a raw GraphQL client directly bypasses the recorder. Use the shared
 clients, or call `recordOperation` next to the request.
 
+## Which Tests Count
+
+Only a test with status `passed` supports coverage: field status, facets, projects and supporting tests
+all ignore the others. A field queried only by failed, skipped or unfinished tests stays `missing`, and
+the `fieldsWithoutPassedTest` diagnostic lists it with those tests and their status.
+
+A test skipped before it starts, a todo test, or a test stopped by a failed `beforeAll` records nothing,
+so the report cannot tell which fields it targets. A field missing from `fieldsWithoutPassedTest` may
+therefore still have a test. The `testsNotRun` diagnostic counts these tests per file: check those files
+before you conclude that a missing field has no test.
+
+`coverage.json`, `coverage.md` and `report.html` show the number of tests per status (defined in
+[CONTRACTS.md](CONTRACTS.md#metadata)) and whether the run succeeded. Check both: a failed `beforeAll`
+marks its tests as skipped, and a test file that fails to load has no tests, so neither adds a failed
+test. Vitest's JSON `success` ignores unhandled errors, which do make the run fail. The exit code of the
+vitest run is the authority.
+
 ## Identity Model
 
 - `testId = <relativeTestFile>#<fullTestName>`
@@ -66,7 +83,7 @@ The generator writes these metadata fields to both `coverage.json` and `coverage
 - branch name
 - commit SHA
 - schema fingerprint (sha256 + schema path)
-- test run context (results source, detected projects, totals)
+- test run context (results source, detected projects, number of tests per status)
 
 ## Output Artifacts
 
@@ -114,5 +131,6 @@ For QA/API PR reviews:
 - Does `coverage.json` include current branch/SHA/timestamp metadata?
 - Are new schema root fields represented in operation helpers or explicitly documented as out-of-scope?
 - Did critical operations retain required facets and project coverage?
+- Does `fieldsWithoutPassedTest` list fields whose tests should have passed?
 - Do the diagnostics list recorded fields that are not in the schema, or unparsable operations no negative test explains?
 - If a deliberate gap is introduced, is it tracked in PR notes and baseline strategy?

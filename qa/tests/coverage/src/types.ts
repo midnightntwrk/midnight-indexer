@@ -4,6 +4,10 @@ export type { RootType };
 export type CoverageStatus = 'covered' | 'partial' | 'missing';
 export type Facet = 'positive' | 'negative' | 'schemaValidation' | 'edgeCase' | 'streaming';
 
+/** `unknown` is defined in CONTRACTS.md, under `testsByStatus`. */
+export const TEST_STATUSES = ['passed', 'failed', 'skipped', 'todo', 'unknown'] as const;
+export type TestStatus = (typeof TEST_STATUSES)[number];
+
 export interface RootField {
   rootType: RootType;
   field: string;
@@ -18,7 +22,7 @@ export interface TestEvidence {
   testId: string;
   testFile: string;
   fullName: string;
-  status: 'passed' | 'failed' | 'skipped' | 'todo' | 'unknown';
+  status: TestStatus;
   project: string;
   facets: Facet[];
   externalId?: string;
@@ -47,6 +51,7 @@ export interface CoverageMetadata {
     indexerApiVersion?: string;
     totalSuites: number;
     totalTests: number;
+    testsByStatus: Record<TestStatus, number>;
     detectedProjects: string[];
     runSuccess: boolean;
   };
@@ -90,6 +95,10 @@ export interface CoverageReport {
   gapsByArea: Record<string, Array<RootField & { reason: string }>>;
   diagnostics: {
     orphanOperationFields: RootField[];
+    fieldsWithoutPassedTest: Array<
+      RootField & { tests: Array<{ testId: string; status: TestStatus }> }
+    >;
+    testsNotRun: Array<{ testFile: string; skipped: number; todo: number }>;
     testedUnknownSchemaFields: Array<RootField & { testIds: string[] }>;
     unparsableOperations: Array<{ testId: string; count: number }>;
     schemaFieldsWithoutHelper: RootField[];

@@ -17,6 +17,7 @@ import { parse } from 'graphql';
 import type { RecordedOperation } from '../../utils/indexer/recorded-operation.ts';
 import { collectRootFields } from '../../utils/indexer/recorded-operation.ts';
 import type { RootField } from './types.ts';
+import { fieldKey } from './utils.ts';
 
 export interface RecordedEvidence {
   /** Number of operations the test sent, readable or not. */
@@ -43,7 +44,7 @@ export const readRecordedEvidence = (meta?: Record<string, unknown>): RecordedEv
       continue;
     }
     for (const { rootType, field } of collectRootFields(document)) {
-      rootFields.set(`${rootType}.${field}`, { rootType, field });
+      rootFields.set(fieldKey({ rootType, field }), { rootType, field });
     }
   }
   return {

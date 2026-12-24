@@ -1,5 +1,8 @@
 import crypto from 'crypto';
 import path from 'path';
+import type { RootField } from './types.ts';
+
+export const fieldKey = ({ rootType, field }: RootField): string => `${rootType}.${field}`;
 
 export const normalizeText = (value: string): string =>
   value

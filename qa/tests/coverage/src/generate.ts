@@ -6,8 +6,10 @@ import type {
   FieldCoverage,
   RootField,
   TestEvidence,
+  TestStatus,
   VitestJsonResult,
 } from './types.ts';
+import { TEST_STATUSES } from './types.ts';
 import { classifyFacets, type FacetKeywordConfig } from './classify.ts';
 import { getBranchName, getCommitSha } from './git.ts';
 import { readJson, readText, writeJson, writeText } from './io.ts';
@@ -17,7 +19,7 @@ import {
   readSchemaRootFields,
 } from './parser.ts';
 import { readRecordedEvidence } from './recorded-evidence.ts';
-import { sha256, toRelativeFromRepo, toUtcCompact, unique } from './utils.ts';
+import { fieldKey, sha256, toRelativeFromRepo, toUtcCompact, unique } from './utils.ts';
 
 interface SchemaFieldVariant {
   rootType: RootField['rootType'];
@@ -71,6 +73,17 @@ const toCoverageStatus = (
   return 'covered';
 };
 
+const compareFields = (a: RootField, b: RootField): number => fieldKey(a).localeCompare(fieldKey(b));
+
+const toTestStatus = (status: string): TestStatus =>
+  TEST_STATUSES.find((known) => known === status) ?? 'unknown';
+
+const TESTS_NOT_RUN_NOTE =
+  'These tests never ran, or stopped before they sent an operation. They may target missing fields.';
+
+const escapeHtml = (text: string): string =>
+  text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
 const toMarkdown = (report: CoverageReport): string => {
   const facetColumns = ['positive', 'negative', 'schemaValidation', 'edgeCase', 'streaming'] as const;
   const facetMark = (facets: string[], facet: string): string => (facets.includes(facet) ? 'x' : '');
@@ -90,6 +103,10 @@ const toMarkdown = (report: CoverageReport): string => {
   );
   lines.push('');
   lines.push('## Summary');
+  const { totalTests, testsByStatus, runSuccess } = report.metadata.testRunContext;
+  lines.push(
+    `- tests: total=${totalTests}, ${TEST_STATUSES.map((status) => `${status}=${testsByStatus[status]}`).join(', ')}, run_success=${runSuccess}`,
+  );
   lines.push(
     `- fields: total=${report.summary.totalFields}, covered=${report.summary.coveredFields}, partial=${report.summary.partialFields}, missing=${report.summary.missingFields}, covered_percent=${report.summary.percentCovered.toFixed(2)}`,
   );
@@ -111,6 +128,13 @@ const toMarkdown = (report: CoverageReport): string => {
   }
   if (report.gaps.length === 0) lines.push('- none');
   lines.push('');
+  lines.push('## Skipped and Todo Tests Without a Recording');
+  if (report.diagnostics.testsNotRun.length > 0) lines.push(TESTS_NOT_RUN_NOTE, '');
+  for (const { testFile, skipped, todo } of report.diagnostics.testsNotRun) {
+    lines.push(`- ${testFile}: skipped=${skipped}, todo=${todo}`);
+  }
+  if (report.diagnostics.testsNotRun.length === 0) lines.push('- none');
+  lines.push('');
   lines.push('## Missing by Area');
   for (const [area, gaps] of Object.entries(report.gapsByArea)) {
     lines.push(`### ${area} (${gaps.length})`);
@@ -124,9 +148,19 @@ const toMarkdown = (report: CoverageReport): string => {
   lines.push('');
   lines.push('## Diagnostics');
   lines.push(`- orphan_operation_fields: ${report.diagnostics.orphanOperationFields.length}`);
+  lines.push(`- fields_without_passed_test: ${report.diagnostics.fieldsWithoutPassedTest.length}`);
+  lines.push(`- test_files_with_tests_not_run: ${report.diagnostics.testsNotRun.length}`);
   lines.push(`- tested_unknown_schema_fields: ${report.diagnostics.testedUnknownSchemaFields.length}`);
   lines.push(`- unparsable_operations: ${report.diagnostics.unparsableOperations.length}`);
   lines.push(`- schema_fields_without_helper: ${report.diagnostics.schemaFieldsWithoutHelper.length}`);
+  if (report.diagnostics.fieldsWithoutPassedTest.length > 0) {
+    lines.push('');
+    lines.push('### Fields Queried Only by Tests That Did Not Pass');
+    for (const { rootType, field, tests } of report.diagnostics.fieldsWithoutPassedTest) {
+      lines.push(`- ${rootType}.${field}`);
+      for (const { testId, status } of tests) lines.push(`  - ${status}: ${testId}`);
+    }
+  }
   if (report.diagnostics.testedUnknownSchemaFields.length > 0) {
     lines.push('');
     lines.push('### Recorded Fields Not in the Schema');
@@ -277,7 +311,7 @@ const buildExpandedSchema = (schemaText: string): SchemaFieldVariant[] => {
       });
     }
   }
-  return variants.sort((a, b) => `${a.rootType}.${a.field}`.localeCompare(`${b.rootType}.${b.field}`));
+  return variants.sort(compareFields);
 };
 
 const toSchemaExpandedMarkdown = (
@@ -361,6 +395,24 @@ const toHtml = (report: CoverageReport): string => {
   </table>`;
     })
     .join('\n');
+  const { totalTests, testsByStatus, runSuccess } = report.metadata.testRunContext;
+  const testStatusCells = TEST_STATUSES.map((status) => `<td>${testsByStatus[status]}</td>`).join('');
+  const withoutPassedTestRows =
+    report.diagnostics.fieldsWithoutPassedTest
+      .flatMap(({ rootType, field, tests }) =>
+        tests.map(
+          ({ testId, status }) =>
+            `<tr><td>${rootType}.${field}</td><td>${status}</td><td>${escapeHtml(testId)}</td></tr>`,
+        ),
+      )
+      .join('\n') || '<tr><td colspan="3">none</td></tr>';
+  const testsNotRunRows =
+    report.diagnostics.testsNotRun
+      .map(
+        ({ testFile, skipped, todo }) =>
+          `<tr><td>${escapeHtml(testFile)}</td><td>${skipped}</td><td>${todo}</td></tr>`,
+      )
+      .join('\n') || '<tr><td colspan="3">none</td></tr>';
   return `<!doctype html>
 <html>
 <head>
@@ -391,6 +443,13 @@ const toHtml = (report: CoverageReport): string => {
     <div class="card"><strong>Missing</strong><div>${report.summary.missingFields}</div></div>
     <div class="card"><strong>Covered %</strong><div>${report.summary.percentCovered.toFixed(2)}</div></div>
   </div>
+  <h2>Test Results</h2>
+  <table>
+    <thead><tr><th>Total</th>${TEST_STATUSES.map((status) => `<th>${status}</th>`).join('')}<th>Run succeeded</th></tr></thead>
+    <tbody>
+      <tr><td>${totalTests}</td>${testStatusCells}<td>${runSuccess ? 'yes' : 'no'}</td></tr>
+    </tbody>
+  </table>
   <h2>Area Coverage</h2>
   <table>
     <thead><tr><th>Area</th><th>Total</th><th>Covered</th><th>Partial</th><th>Missing</th><th>Covered %</th></tr></thead>
@@ -423,6 +482,21 @@ const toHtml = (report: CoverageReport): string => {
   </table>
   <h2>Missing by Area</h2>
   ${missingAreaSections}
+  <h2>Skipped and Todo Tests Without a Recording</h2>
+  <p>${TESTS_NOT_RUN_NOTE}</p>
+  <table>
+    <thead><tr><th>Test file</th><th>skipped</th><th>todo</th></tr></thead>
+    <tbody>
+      ${testsNotRunRows}
+    </tbody>
+  </table>
+  <h2>Fields Queried Only by Tests That Did Not Pass</h2>
+  <table>
+    <thead><tr><th>Field</th><th>Test status</th><th>Test</th></tr></thead>
+    <tbody>
+      ${withoutPassedTestRows}
+    </tbody>
+  </table>
 </body>
 </html>`;
 };
@@ -444,18 +518,22 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
   const outputDirRel = toRelativeFromRepo(options.repoRoot, outputDir);
 
   const knownFieldsMap = new Map<string, RootField>();
-  for (const f of schemaFields) knownFieldsMap.set(`${f.rootType}.${f.field}`, f);
+  for (const f of schemaFields) knownFieldsMap.set(fieldKey(f), f);
   const operationCandidateFields = unique(
     operationUsage
-      .filter((u) => knownFieldsMap.has(`${u.rootType}.${u.field}`))
-      .map((u) => `${u.rootType}.${u.field}`),
+      .filter((u) => knownFieldsMap.has(fieldKey(u)))
+      .map((u) => fieldKey(u)),
   ).map((key) => knownFieldsMap.get(key)!);
-  const operationFieldKeys = new Set(operationCandidateFields.map((f) => `${f.rootType}.${f.field}`));
+  const operationFieldKeys = new Set(operationCandidateFields.map((f) => fieldKey(f)));
 
   const tests: TestEvidence[] = [];
-  const fieldSupport = new Map<string, TestEvidence[]>();
+  const testsByStatus = Object.fromEntries(
+    TEST_STATUSES.map((status) => [status, 0]),
+  ) as Record<TestStatus, number>;
+  const fieldTests = new Map<string, TestEvidence[]>();
   const unknownFields = new Map<string, RootField & { testIds: string[] }>();
   const unparsableOperations: CoverageReport['diagnostics']['unparsableOperations'] = [];
+  const testsNotRun = new Map<string, { testFile: string; skipped: number; todo: number }>();
   let recordedOperationCount = 0;
   for (const suite of vitest.testResults) {
     const relativeSuite = toRelativeFromRepo(options.repoRoot, suite.name);
@@ -472,28 +550,28 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
         testId,
         testFile: relativeSuite,
         fullName: assertion.fullName,
-        status:
-          assertion.status === 'passed' ||
-          assertion.status === 'failed' ||
-          assertion.status === 'skipped' ||
-          assertion.status === 'todo'
-            ? assertion.status
-            : 'unknown',
+        status: toTestStatus(assertion.status),
         project,
         facets,
         externalId: parseExternalId(assertion.meta),
       };
       tests.push(test);
+      testsByStatus[test.status] += 1;
 
       const evidence = readRecordedEvidence(assertion.meta);
       recordedOperationCount += evidence.operationCount;
+      if (evidence.operationCount === 0 && (test.status === 'skipped' || test.status === 'todo')) {
+        const notRun = testsNotRun.get(relativeSuite) ?? { testFile: relativeSuite, skipped: 0, todo: 0 };
+        notRun[test.status] += 1;
+        testsNotRun.set(relativeSuite, notRun);
+      }
       if (evidence.unparsableCount > 0) {
         unparsableOperations.push({ testId, count: evidence.unparsableCount });
       }
       for (const field of evidence.rootFields) {
-        const key = `${field.rootType}.${field.field}`;
+        const key = fieldKey(field);
         if (knownFieldsMap.has(key)) {
-          fieldSupport.set(key, [...(fieldSupport.get(key) ?? []), test]);
+          fieldTests.set(key, [...(fieldTests.get(key) ?? []), test]);
         } else {
           const unknown = unknownFields.get(key) ?? { ...field, testIds: [] };
           unknown.testIds.push(testId);
@@ -505,23 +583,33 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
 
   // Without this, results from a run that recorded nothing would read as 0% coverage.
   if (recordedOperationCount === 0) {
+    const failedHookHint =
+      !vitest.success || testsByStatus.passed === 0
+        ? ' The run did not succeed or no test passed, so also look for a failed hook, such as a ' +
+          'beforeAll: the tests it stops record nothing.'
+        : '';
     throw new Error(
       `No recorded GraphQL operation in ${options.testResultsPath}. The coverage report is built ` +
         'from the operations that tests record while they run: run the smoke, integration or e2e ' +
-        'project with setup/record-graphql-operations.ts in its setupFiles, then generate again.',
+        'project with setup/record-graphql-operations.ts in its setupFiles, then generate again.' +
+        failedHookHint,
     );
+  }
+
+  for (const queriedBy of fieldTests.values()) {
+    queriedBy.sort((a, b) => a.testId.localeCompare(b.testId));
   }
 
   const fields: FieldCoverage[] = schemaFields
     .map((rootField) => {
-      const key = `${rootField.rootType}.${rootField.field}`;
-      const supportingTests = (fieldSupport.get(key) ?? []).sort((a, b) => a.testId.localeCompare(b.testId));
+      const key = fieldKey(rootField);
+      const supportingTests = (fieldTests.get(key) ?? []).filter((test) => test.status === 'passed');
       const facets = unique(supportingTests.flatMap((t) => t.facets));
       const projects = unique(supportingTests.map((t) => t.project));
       const status = toCoverageStatus(supportingTests.length, facets, rootField.rootType);
       return { ...rootField, status, projects, facets, supportingTests };
     })
-    .sort((a, b) => `${a.rootType}.${a.field}`.localeCompare(`${b.rootType}.${b.field}`));
+    .sort(compareFields);
 
   const byRootType = {
     Query: { total: 0, covered: 0, partial: 0, missing: 0, percentCovered: 0 },
@@ -560,7 +648,7 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
   const byArea: CoverageReport['summary']['byArea'] = {};
   for (const area of allAreas) byArea[area] = { total: 0, covered: 0, partial: 0, missing: 0, percentCovered: 0 };
   const resolveArea = (field: RootField): string => {
-    const key = `${field.rootType}.${field.field}`;
+    const key = fieldKey(field);
     const explicitArea = areaByField.get(key);
     if (explicitArea) return explicitArea;
     // Keep non-query APIs under indexer-core by default; query fields require explicit classification.
@@ -583,7 +671,23 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
   const expandedSchema = buildExpandedSchema(schemaText);
   const gaps = fields
     .filter((f) => f.status === 'missing')
-    .map((f) => ({ rootType: f.rootType, field: f.field, reason: 'no test queried it' }));
+    .map((f) => ({
+      rootType: f.rootType,
+      field: f.field,
+      reason: fieldTests.has(fieldKey(f))
+        ? 'only tests that did not pass queried it'
+        : 'no test that ran queried it',
+    }));
+  const fieldsWithoutPassedTest = gaps
+    .map(({ rootType, field }) => ({
+      rootType,
+      field,
+      tests: (fieldTests.get(fieldKey({ rootType, field })) ?? []).map(({ testId, status }) => ({
+        testId,
+        status,
+      })),
+    }))
+    .filter(({ tests }) => tests.length > 0);
   const gapsByArea: CoverageReport['gapsByArea'] = {};
   for (const area of Object.keys(byArea)) gapsByArea[area] = [];
   for (const gap of gaps) {
@@ -606,6 +710,7 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
         indexerApiVersion: options.indexerApiVersion,
         totalSuites: vitest.numTotalTestSuites,
         totalTests: vitest.numTotalTests,
+        testsByStatus,
         detectedProjects: unique(tests.map((t) => t.project)).sort(),
         runSuccess: vitest.success,
       },
@@ -620,15 +725,17 @@ export const generateCoverageReport = async (options: GenerateOptions): Promise<
     gapsByArea,
     diagnostics: {
       orphanOperationFields: operationCandidateFields
-        .filter((f) => !fieldSupport.has(`${f.rootType}.${f.field}`))
-        .sort((a, b) => `${a.rootType}.${a.field}`.localeCompare(`${b.rootType}.${b.field}`)),
-      testedUnknownSchemaFields: Array.from(unknownFields.values()).sort((a, b) =>
-        `${a.rootType}.${a.field}`.localeCompare(`${b.rootType}.${b.field}`),
+        .filter((f) => !fieldTests.has(fieldKey(f)))
+        .sort(compareFields),
+      fieldsWithoutPassedTest,
+      testsNotRun: Array.from(testsNotRun.values()).sort((a, b) =>
+        a.testFile.localeCompare(b.testFile),
       ),
+      testedUnknownSchemaFields: Array.from(unknownFields.values()).sort(compareFields),
       unparsableOperations,
       schemaFieldsWithoutHelper: schemaFields
-        .filter((f) => !operationFieldKeys.has(`${f.rootType}.${f.field}`))
-        .sort((a, b) => `${a.rootType}.${a.field}`.localeCompare(`${b.rootType}.${b.field}`)),
+        .filter((f) => !operationFieldKeys.has(fieldKey(f)))
+        .sort(compareFields),
     },
   };
 
