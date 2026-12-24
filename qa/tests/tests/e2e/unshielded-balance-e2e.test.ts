@@ -22,23 +22,17 @@ import dataProvider from '@utils/testdata-provider';
 import { env } from 'environment/model';
 import { retry } from '@utils/retry-helper';
 import { IndexerHttpClient } from '@utils/indexer/http-client';
-import { ToolkitWrapper, type MinterContract } from '@utils/toolkit/toolkit-wrapper';
+import { ToolkitWrapper } from '@utils/toolkit/toolkit-wrapper';
 
 const TOOLKIT_WRAPPER_TIMEOUT = 120_000;
 const CONTRACT_ACTION_TIMEOUT = 180_000;
 const TEST_TIMEOUT = 30_000;
 
-// The toolkit image ships this contract already compiled, configured for the undeployed network.
-const MINTER_CONTRACT: MinterContract = {
-  compiledContractDir: '/toolkit-js/test/minter_contract/out',
-  configFile: '/toolkit-js/test/minter_contract/minter.config.ts',
-  toolkitJsPath: '/toolkit-js',
-};
-
 const DOMAIN_SEP = 'feeb000000000000000000000000000000000000000000000000000000000000';
 const MINT_AMOUNT = 1000;
-const SEND_AMOUNT = 400; // remainder the contract should still hold: 600
+const SEND_AMOUNT = 400;
 
+// The minter contract is configured for the undeployed network, and only the toolkit backend can run its flow.
 describe.skipIf(!env.isUndeployedEnv() || env.getTxBackend() === 'moth')(
   'a contract that mints unshielded tokens to itself and sends part of them out',
   () => {
@@ -69,9 +63,7 @@ describe.skipIf(!env.isUndeployedEnv() || env.getTxBackend() === 'moth')(
           labels: ['ContractAction', 'unshieldedBalances', 'Mint', 'E2E'],
         };
 
-        // Deploy → mint N to self → send M to user.
         const result = await toolkit.deployMintSendUnshielded({
-          contract: MINTER_CONTRACT,
           domainSep: DOMAIN_SEP,
           mintAmount: MINT_AMOUNT,
           sendAmount: SEND_AMOUNT,
@@ -95,7 +87,6 @@ describe.skipIf(!env.isUndeployedEnv() || env.getTxBackend() === 'moth')(
           { maxRetries: 10, delayMs: 3000, retryLabel: 'indexer catch-up for minted balance' },
         );
 
-        expect(held).toBeDefined();
         expect(held.amount).toBe(String(result.expectedRemainder));
       },
       CONTRACT_ACTION_TIMEOUT + TEST_TIMEOUT,

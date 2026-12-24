@@ -195,6 +195,9 @@ const DEFAULT_COIN_PUBLIC_SEED = '0000000000000000000000000000000000000000000000
 // Compiled sample contract shipped inside the toolkit image; `send-intent` resolves the
 // deploy's key files from it.
 const SAMPLE_CONTRACT_DIR = '/test-static/simple-merkle-tree';
+// The toolkit image ships the minter contract compiled, with its config fixed to the undeployed network.
+const MINTER_COMPILED_DIR = `${TOOLKIT_JS_PATH}/test/minter_contract/out`;
+const MINTER_CONFIG_FILE = `${TOOLKIT_JS_PATH}/test/minter_contract/minter.config.ts`;
 const DEFAULT_RNG_SEED = '0000000000000000000000000000000000000000000000000000000000000037';
 // Default coin/funding seed used by the toolkit minter e2e (matches the node-repo
 // scripts/tests/toolkit-tokens-minter-e2e.sh). Used by deployMintSendUnshielded.
@@ -1375,12 +1378,10 @@ class ToolkitWrapper {
     }
 
     const seed = opts.fundingSeed ?? DEFAULT_FUNDING_SEED;
-    const network = env.getNetworkId().toLowerCase();
-    const { compiledContractDir, configFile, toolkitJsPath } = opts.contract;
     const out = (file: string) => `/out/${file}`;
     const rpcUrl = this.getRpcUrl();
 
-    const { coinPublic } = await this.showAddress(seed);
+    const { coinPublic, unshielded: userAddress } = await this.showAddress(seed);
 
     // 1. Deploy the minter: generate deploy intent → send-intent → submit.
     await this.execToolkit(
@@ -1389,9 +1390,9 @@ class ToolkitWrapper {
         'generate-intent',
         'deploy',
         '-c',
-        configFile,
+        MINTER_CONFIG_FILE,
         '--toolkit-js-path',
-        toolkitJsPath,
+        TOOLKIT_JS_PATH,
         '--coin-public',
         coinPublic,
         '--output-intent',
@@ -1412,37 +1413,17 @@ class ToolkitWrapper {
         '--intent-file',
         out('deploy.bin'),
         '--compiled-contract-dir',
-        compiledContractDir,
+        MINTER_COMPILED_DIR,
         '--dest-file',
         out('deploy.mn'),
       ],
       'minter send-intent (deploy) failed',
     );
-    await this.execToolkit(
-      [TOOLKIT_BIN, 'generate-txs', '--src-file', out('deploy.mn'), 'send', '-d', rpcUrl],
-      'minter deploy submit failed',
-    );
+    await this.sendGeneratedTx('deploy.mn');
 
     // 2. Resolve the contract address, its on-chain state, and the unshielded token type.
-    const contractAddress = (
-      await this.execToolkit(
-        [TOOLKIT_BIN, 'contract-address', '--src-file', out('deploy.mn')],
-        'minter contract-address failed',
-      )
-    ).output.trim();
-    await this.execToolkit(
-      [
-        TOOLKIT_BIN,
-        'contract-state',
-        '--src-url',
-        rpcUrl,
-        '--contract-address',
-        contractAddress,
-        '--dest-file',
-        out('state.mn'),
-      ],
-      'minter contract-state failed',
-    );
+    const contractAddress = await this.getContractAddress('deploy.mn', 'untagged');
+    const stateFile = await this.snapshotContractState(contractAddress, 'state.mn');
     const tokenType = (
       await this.execToolkit(
         [
@@ -1457,12 +1438,6 @@ class ToolkitWrapper {
         'minter show-token-type failed',
       )
     ).output.trim();
-    const userAddress = (
-      await this.execToolkit(
-        [TOOLKIT_BIN, 'show-address', '--network', network, '--seed', seed, '--unshielded'],
-        'minter show-address (unshielded) failed',
-      )
-    ).output.trim();
 
     // 3. Mint to self, then send a portion out — threading on-chain/private state across
     //    the two intents exactly as the shell script does.
@@ -1474,13 +1449,13 @@ class ToolkitWrapper {
         '--src-url',
         rpcUrl,
         '-c',
-        configFile,
+        MINTER_CONFIG_FILE,
         '--toolkit-js-path',
-        toolkitJsPath,
+        TOOLKIT_JS_PATH,
         '--coin-public',
         coinPublic,
         '--input-onchain-state',
-        out('state.mn'),
+        stateFile,
         '--input-private-state',
         out('initial_state.json'),
         '--contract-address',
@@ -1507,9 +1482,9 @@ class ToolkitWrapper {
         '--src-url',
         rpcUrl,
         '-c',
-        configFile,
+        MINTER_CONFIG_FILE,
         '--toolkit-js-path',
-        toolkitJsPath,
+        TOOLKIT_JS_PATH,
         '--coin-public',
         coinPublic,
         '--input-onchain-state',
@@ -1546,7 +1521,7 @@ class ToolkitWrapper {
         '--intent-file',
         out('send_unshielded.bin'),
         '--compiled-contract-dir',
-        compiledContractDir,
+        MINTER_COMPILED_DIR,
         '--dest-url',
         rpcUrl,
       ],
@@ -1557,8 +1532,6 @@ class ToolkitWrapper {
     return {
       contractAddress,
       tokenType,
-      mintAmount: opts.mintAmount,
-      sendAmount: opts.sendAmount,
       expectedRemainder: opts.mintAmount - opts.sendAmount,
       mintSendTx,
     };
@@ -1984,15 +1957,7 @@ class ToolkitWrapper {
   }
 }
 
-/** Paths (as seen inside the toolkit container) to the compiled minter contract assets. */
-interface MinterContract {
-  compiledContractDir: string;
-  configFile: string;
-  toolkitJsPath: string;
-}
-
 interface MinterFlowOptions {
-  contract: MinterContract;
   domainSep: string;
   mintAmount: number;
   sendAmount: number;
@@ -2002,21 +1967,9 @@ interface MinterFlowOptions {
 interface MinterFlowResult {
   contractAddress: string;
   tokenType: string;
-  mintAmount: number;
-  sendAmount: number;
   expectedRemainder: number;
   mintSendTx: ToolkitTransactionResult;
 }
 
 export { ToolkitWrapper, ToolkitConfig };
-export type {
-  Coin,
-  DustBalance,
-  DustOutput,
-  PrivateWalletState,
-  PublicWalletState,
-  Utxo,
-  MinterContract,
-  MinterFlowOptions,
-  MinterFlowResult,
-};
+export type { Coin, DustBalance, DustOutput, PrivateWalletState, PublicWalletState, Utxo };
