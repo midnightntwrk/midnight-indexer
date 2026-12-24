@@ -197,7 +197,7 @@ const DEFAULT_COIN_PUBLIC_SEED = '0000000000000000000000000000000000000000000000
 const SAMPLE_CONTRACT_DIR = '/test-static/simple-merkle-tree';
 const DEFAULT_RNG_SEED = '0000000000000000000000000000000000000000000000000000000000000037';
 // Default coin/funding seed used by the toolkit minter e2e (matches the node-repo
-// scripts/tests/toolkit-tokens-minter-e2e.sh). Used by deployMintSendUnshielded (#1253).
+// scripts/tests/toolkit-tokens-minter-e2e.sh). Used by deployMintSendUnshielded.
 const DEFAULT_FUNDING_SEED = '0000000000000000000000000000000000000000000000000000000000000001';
 const DEFAULT_NEW_AUTHORITY_SEED =
   '1000000000000000000000000000000000000000000000000000000000000001';
@@ -1360,13 +1360,12 @@ class ToolkitWrapper {
     return result.output;
   }
 
-  // SCAFFOLD for #1253 (for @whankinsiv). Mirrors midnight-node toolkit-tokens-minter-e2e.sh
-  // + minter.compact (mintUnshieldedToSelfTest = the #1245 reporter's scenario).
-  // TODO(#1253): make the compiled minter contract reachable in the container (set the
-  // MinterContract paths) and validate on ledger-8 (ledger-9 needs a v9 compactc).
-
-  /** Deploy minter, mint `mintAmount` to self, send `sendAmount` (< mintAmount) out; the
-   * contract keeps `mintAmount - sendAmount`. */
+  /**
+   * Deploy the minter contract, mint `mintAmount` to the contract itself, then send
+   * `sendAmount` out, so the contract keeps `mintAmount - sendAmount`.
+   *
+   * Mirrors midnight-node's `scripts/tests/toolkit-tokens-minter-e2e.sh`.
+   */
   async deployMintSendUnshielded(opts: MinterFlowOptions): Promise<MinterFlowResult> {
     if (!this.startedContainer) {
       throw new Error('Container is not started. Call start() first.');
@@ -1376,7 +1375,7 @@ class ToolkitWrapper {
     }
 
     const seed = opts.fundingSeed ?? DEFAULT_FUNDING_SEED;
-    const network = opts.network ?? 'undeployed'; // TODO(#1253): use the env's network for deployed runs.
+    const network = env.getNetworkId().toLowerCase();
     const { compiledContractDir, configFile, toolkitJsPath } = opts.contract;
     const out = (file: string) => `/out/${file}`;
     const rpcUrl = this.getRpcUrl();
@@ -1408,6 +1407,8 @@ class ToolkitWrapper {
       [
         TOOLKIT_BIN,
         'send-intent',
+        '--src-url',
+        rpcUrl,
         '--intent-file',
         out('deploy.bin'),
         '--compiled-contract-dir',
@@ -1433,6 +1434,8 @@ class ToolkitWrapper {
       [
         TOOLKIT_BIN,
         'contract-state',
+        '--src-url',
+        rpcUrl,
         '--contract-address',
         contractAddress,
         '--dest-file',
@@ -1468,6 +1471,8 @@ class ToolkitWrapper {
         TOOLKIT_BIN,
         'generate-intent',
         'circuit',
+        '--src-url',
+        rpcUrl,
         '-c',
         configFile,
         '--toolkit-js-path',
@@ -1499,6 +1504,8 @@ class ToolkitWrapper {
         TOOLKIT_BIN,
         'generate-intent',
         'circuit',
+        '--src-url',
+        rpcUrl,
         '-c',
         configFile,
         '--toolkit-js-path',
@@ -1532,6 +1539,8 @@ class ToolkitWrapper {
       [
         TOOLKIT_BIN,
         'send-intent',
+        '--src-url',
+        rpcUrl,
         '--intent-file',
         out('mint_unshielded.bin'),
         '--intent-file',
@@ -1988,7 +1997,6 @@ interface MinterFlowOptions {
   mintAmount: number;
   sendAmount: number;
   fundingSeed?: string;
-  network?: string;
 }
 
 interface MinterFlowResult {
