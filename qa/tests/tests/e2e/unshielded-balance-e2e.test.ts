@@ -22,15 +22,18 @@ import dataProvider from '@utils/testdata-provider';
 import { env } from 'environment/model';
 import { retry } from '@utils/retry-helper';
 import { IndexerHttpClient } from '@utils/indexer/http-client';
+import type { RegularTransaction } from '@utils/indexer/indexer-types';
 import { ToolkitWrapper } from '@utils/toolkit/toolkit-wrapper';
 
 const TOOLKIT_WRAPPER_TIMEOUT = 120_000;
-const CONTRACT_ACTION_TIMEOUT = 180_000;
-const TEST_TIMEOUT = 30_000;
+// A first run also downloads the proving keys, and a timeout would not stop the running toolkit command.
+const TEST_TIMEOUT = 600_000; // 10 minutes
 
 const DOMAIN_SEP = 'feeb000000000000000000000000000000000000000000000000000000000000';
 const MINT_AMOUNT = 1000;
 const SEND_AMOUNT = 400;
+// Not the funding wallet: the custom token suite must keep finding no custom token there.
+const RECIPIENT_SEED = '0000000000000000000000000000000000000000000000000000000000e2e003';
 
 // The minter contract is configured for the undeployed network, and only the toolkit backend can run its flow.
 describe.skipIf(!env.isUndeployedEnv() || env.getTxBackend() === 'moth')(
@@ -53,11 +56,11 @@ describe.skipIf(!env.isUndeployedEnv() || env.getTxBackend() === 'moth')(
 
     /**
      * @given a contract that minted unshielded tokens to itself and sent part of them to a user
-     * @when its latest contract action is queried by address
-     * @then unshieldedBalances reports exactly the amount the contract still holds
+     * @when that transaction and the contract's latest action are queried
+     * @then the user is reported with the amount sent, and the contract with the amount it still holds
      */
     test(
-      'should report the remaining balance on the contract action',
+      'should report the amount the contract sent and the amount it still holds',
       async (context: TestContext) => {
         context.task!.meta.custom = {
           labels: ['ContractAction', 'unshieldedBalances', 'Mint', 'E2E'],
@@ -68,28 +71,42 @@ describe.skipIf(!env.isUndeployedEnv() || env.getTxBackend() === 'moth')(
           mintAmount: MINT_AMOUNT,
           sendAmount: SEND_AMOUNT,
           fundingSeed,
+          recipientSeed: RECIPIENT_SEED,
         });
 
-        // Poll until the indexer has caught up to the mint+send transaction: the
-        // contract action carries the minted token's remainder in unshieldedBalances.
-        const held = await retry(
+        const transaction = await retry(
           async () => {
-            const response = await indexerHttpClient.getContractAction(result.contractAddress);
-            const balances = response.data?.contractAction?.unshieldedBalances ?? [];
-            const entry = balances.find((balance) => balance.tokenType === result.tokenType);
-            if (!entry) {
+            const { data, errors } = await indexerHttpClient.getTransactionByOffset({
+              hash: result.mintSendTx.txHash,
+            });
+            if (!data?.transactions?.length) {
               throw new Error(
-                `indexer has not yet reported token ${result.tokenType} for ${result.contractAddress}`,
+                `transaction ${result.mintSendTx.txHash} not reported, GraphQL errors: ${JSON.stringify(errors ?? [])}`,
               );
             }
-            return entry;
+            return data.transactions[0] as RegularTransaction;
           },
-          { maxRetries: 10, delayMs: 3000, retryLabel: 'indexer catch-up for minted balance' },
+          { maxRetries: 10, delayMs: 3000, retryLabel: 'indexer catch-up for mint and send' },
         );
+        expect(transaction.transactionResult?.status).toBe('SUCCESS');
 
-        expect(held.amount).toBe(String(result.expectedRemainder));
+        const received = transaction.unshieldedCreatedOutputs?.filter(
+          (output) => output.tokenType === result.tokenType,
+        );
+        expect(received).toEqual([
+          expect.objectContaining({
+            owner: result.recipientAddress,
+            value: String(SEND_AMOUNT),
+          }),
+        ]);
+
+        const response = await indexerHttpClient.getContractAction(result.contractAddress);
+        expect(response).toBeSuccess();
+        expect(response.data?.contractAction?.unshieldedBalances).toEqual([
+          { tokenType: result.tokenType, amount: String(MINT_AMOUNT - SEND_AMOUNT) },
+        ]);
       },
-      CONTRACT_ACTION_TIMEOUT + TEST_TIMEOUT,
+      TEST_TIMEOUT,
     );
   },
 );

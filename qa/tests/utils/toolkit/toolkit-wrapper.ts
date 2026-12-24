@@ -199,8 +199,6 @@ const SAMPLE_CONTRACT_DIR = '/test-static/simple-merkle-tree';
 const MINTER_COMPILED_DIR = `${TOOLKIT_JS_PATH}/test/minter_contract/out`;
 const MINTER_CONFIG_FILE = `${TOOLKIT_JS_PATH}/test/minter_contract/minter.config.ts`;
 const DEFAULT_RNG_SEED = '0000000000000000000000000000000000000000000000000000000000000037';
-// Default coin/funding seed used by the toolkit minter e2e (matches the node-repo
-// scripts/tests/toolkit-tokens-minter-e2e.sh). Used by deployMintSendUnshielded.
 const DEFAULT_FUNDING_SEED = '0000000000000000000000000000000000000000000000000000000000000001';
 const DEFAULT_NEW_AUTHORITY_SEED =
   '1000000000000000000000000000000000000000000000000000000000000001';
@@ -1365,23 +1363,22 @@ class ToolkitWrapper {
 
   /**
    * Deploy the minter contract, mint `mintAmount` to the contract itself, then send
-   * `sendAmount` out, so the contract keeps `mintAmount - sendAmount`.
+   * `sendAmount` to the recipient, so the contract keeps `mintAmount - sendAmount`.
    *
    * Mirrors midnight-node's `scripts/tests/toolkit-tokens-minter-e2e.sh`.
    */
   async deployMintSendUnshielded(opts: MinterFlowOptions): Promise<MinterFlowResult> {
-    if (!this.startedContainer) {
-      throw new Error('Container is not started. Call start() first.');
-    }
     if (opts.sendAmount >= opts.mintAmount) {
       throw new Error('sendAmount must be < mintAmount to leave a non-zero contract remainder');
     }
 
-    const seed = opts.fundingSeed ?? DEFAULT_FUNDING_SEED;
     const out = (file: string) => `/out/${file}`;
     const rpcUrl = this.getRpcUrl();
+    const fundingArgs = ['--funding-seed', opts.fundingSeed];
 
-    const { coinPublic, unshielded: userAddress } = await this.showAddress(seed);
+    // Pinned, not derived from `fundingSeed`: the minter config hard-codes this seed's public key.
+    const { coinPublic } = await this.showAddress(DEFAULT_COIN_PUBLIC_SEED);
+    const { unshielded: recipientAddress } = await this.showAddress(opts.recipientSeed);
 
     // 1. Deploy the minter: generate deploy intent → send-intent → submit.
     await this.execToolkit(
@@ -1398,7 +1395,7 @@ class ToolkitWrapper {
         '--output-intent',
         out('deploy.bin'),
         '--output-private-state',
-        out('initial_state.json'),
+        out('deploy_private.json'),
         '--output-zswap-state',
         out('deploy_zswap.json'),
       ],
@@ -1410,6 +1407,7 @@ class ToolkitWrapper {
         'send-intent',
         '--src-url',
         rpcUrl,
+        ...fundingArgs,
         '--intent-file',
         out('deploy.bin'),
         '--compiled-contract-dir',
@@ -1423,7 +1421,7 @@ class ToolkitWrapper {
 
     // 2. Resolve the contract address, its on-chain state, and the unshielded token type.
     const contractAddress = await this.getContractAddress('deploy.mn', 'untagged');
-    const stateFile = await this.snapshotContractState(contractAddress, 'state.mn');
+    const deployedState = await this.snapshotContractState(contractAddress, 'deploy_state.mn');
     const tokenType = (
       await this.execToolkit(
         [
@@ -1439,87 +1437,35 @@ class ToolkitWrapper {
       )
     ).output.trim();
 
-    // 3. Mint to self, then send a portion out — threading on-chain/private state across
-    //    the two intents exactly as the shell script does.
-    await this.execToolkit(
-      [
-        TOOLKIT_BIN,
-        'generate-intent',
-        'circuit',
-        '--src-url',
-        rpcUrl,
-        '-c',
-        MINTER_CONFIG_FILE,
-        '--toolkit-js-path',
-        TOOLKIT_JS_PATH,
-        '--coin-public',
-        coinPublic,
-        '--input-onchain-state',
-        stateFile,
-        '--input-private-state',
-        out('initial_state.json'),
-        '--contract-address',
-        contractAddress,
-        '--output-intent',
-        out('mint_unshielded.bin'),
-        '--output-onchain-state',
-        out('state_after_mint.mn'),
-        '--output-private-state',
-        out('private_after_mint.json'),
-        '--output-zswap-state',
-        out('mint_zswap.json'),
-        'mintUnshieldedToSelfTest',
-        opts.domainSep,
-        String(opts.mintAmount),
-      ],
-      'minter mintUnshieldedToSelfTest failed',
-    );
-    await this.execToolkit(
-      [
-        TOOLKIT_BIN,
-        'generate-intent',
-        'circuit',
-        '--src-url',
-        rpcUrl,
-        '-c',
-        MINTER_CONFIG_FILE,
-        '--toolkit-js-path',
-        TOOLKIT_JS_PATH,
-        '--coin-public',
-        coinPublic,
-        '--input-onchain-state',
-        out('state_after_mint.mn'),
-        '--input-private-state',
-        out('private_after_mint.json'),
-        '--contract-address',
-        contractAddress,
-        '--output-intent',
-        out('send_unshielded.bin'),
-        '--output-onchain-state',
-        out('state_after_send.mn'),
-        '--output-private-state',
-        out('private_after_send.json'),
-        '--output-zswap-state',
-        out('send_zswap.json'),
-        'sendUnshieldedToUser',
-        tokenType,
-        userAddress,
-        String(opts.sendAmount),
-      ],
-      'minter sendUnshieldedToUser failed',
-    );
+    // 3. Mint to self, then send a portion out, feeding the state the mint leaves into the send.
+    const call = { contractAddress, coinPublic };
+    const mint = await this.generateMinterCall({
+      ...call,
+      label: 'mint',
+      onchainStateFile: deployedState,
+      privateStateFile: out('deploy_private.json'),
+      circuit: ['mintUnshieldedToSelfTest', opts.domainSep, String(opts.mintAmount)],
+    });
+    const send = await this.generateMinterCall({
+      ...call,
+      label: 'send',
+      onchainStateFile: mint.onchainStateFile,
+      privateStateFile: mint.privateStateFile,
+      circuit: ['sendUnshieldedToUser', tokenType, recipientAddress, String(opts.sendAmount)],
+    });
 
-    // 4. Submit the combined mint+send tx; reuse the existing parser for hash/block.
+    // 4. Submit both calls in one transaction.
     const submit = await this.execToolkit(
       [
         TOOLKIT_BIN,
         'send-intent',
         '--src-url',
         rpcUrl,
+        ...fundingArgs,
         '--intent-file',
-        out('mint_unshielded.bin'),
+        mint.intentFile,
         '--intent-file',
-        out('send_unshielded.bin'),
+        send.intentFile,
         '--compiled-contract-dir',
         MINTER_COMPILED_DIR,
         '--dest-url',
@@ -1527,14 +1473,64 @@ class ToolkitWrapper {
       ],
       'minter send-intent (mint+send) failed',
     );
-    const mintSendTx = this.parseTransactionOutput(submit.output.trim());
 
     return {
       contractAddress,
       tokenType,
-      expectedRemainder: opts.mintAmount - opts.sendAmount,
-      mintSendTx,
+      recipientAddress,
+      mintSendTx: this.parseTransactionOutput(submit.output.trim()),
     };
+  }
+
+  /** Build a minter circuit call, returning its intent and the states the next call starts from. */
+  private async generateMinterCall(options: {
+    label: string;
+    contractAddress: string;
+    coinPublic: string;
+    onchainStateFile: string;
+    privateStateFile: string;
+    circuit: [name: string, ...args: string[]];
+  }): Promise<{ intentFile: string; onchainStateFile: string; privateStateFile: string }> {
+    const { label, contractAddress, coinPublic, onchainStateFile, privateStateFile } = options;
+    const output = {
+      intentFile: `/out/${label}.bin`,
+      onchainStateFile: `/out/${label}_state.mn`,
+      privateStateFile: `/out/${label}_private.json`,
+    };
+
+    await this.execToolkit(
+      [
+        TOOLKIT_BIN,
+        'generate-intent',
+        'circuit',
+        '--src-url',
+        this.getRpcUrl(),
+        '-c',
+        MINTER_CONFIG_FILE,
+        '--toolkit-js-path',
+        TOOLKIT_JS_PATH,
+        '--coin-public',
+        coinPublic,
+        '--input-onchain-state',
+        onchainStateFile,
+        '--input-private-state',
+        privateStateFile,
+        '--contract-address',
+        contractAddress,
+        '--output-intent',
+        output.intentFile,
+        '--output-onchain-state',
+        output.onchainStateFile,
+        '--output-private-state',
+        output.privateStateFile,
+        '--output-zswap-state',
+        `/out/${label}_zswap.json`,
+        ...options.circuit,
+      ],
+      `minter ${options.circuit[0]} failed`,
+    );
+
+    return output;
   }
 
   /**
@@ -1961,13 +1957,16 @@ interface MinterFlowOptions {
   domainSep: string;
   mintAmount: number;
   sendAmount: number;
-  fundingSeed?: string;
+  /** Wallet that pays for the transactions. */
+  fundingSeed: string;
+  /** Wallet that receives `sendAmount`. */
+  recipientSeed: string;
 }
 
 interface MinterFlowResult {
   contractAddress: string;
   tokenType: string;
-  expectedRemainder: number;
+  recipientAddress: string;
   mintSendTx: ToolkitTransactionResult;
 }
 
