@@ -32,7 +32,7 @@ const TEST_TIMEOUT = 600_000; // 10 minutes
 const DOMAIN_SEP = 'feeb000000000000000000000000000000000000000000000000000000000000';
 const MINT_AMOUNT = 1000;
 const SEND_AMOUNT = 400;
-// Not the funding wallet: the custom token suite must keep finding no custom token there.
+// Not the funding wallet: the custom token suite must mint its own token, whichever suite runs first.
 const RECIPIENT_SEED = '0000000000000000000000000000000000000000000000000000000000e2e003';
 
 // The minter contract is configured for the undeployed network, and only the toolkit backend can run its flow.
