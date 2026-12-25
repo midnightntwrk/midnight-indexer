@@ -22,9 +22,10 @@
 // holding NIGHT, so a custom unshielded token produces no dust events at all.
 //
 // A custom token is not on the chain from genesis — it has to be minted by a
-// contract and put in the funding wallet. That provisioning is an environment
-// concern, not something this suite does, so the suite skips (never fails) when the
-// funding wallet holds no custom token it can spend.
+// contract and put in the funding wallet. On undeployed with the toolkit backend the
+// suite mints one when the wallet holds none, and fails if that does not work. On
+// every other combination provisioning is an environment concern, so the suite skips
+// when the funding wallet holds no custom token it can spend.
 //
 // WHERE THE TOKEN COMES FROM. The suite asks the funding wallet what it can spend,
 // at the moment it runs. It deliberately does NOT read
@@ -34,22 +35,62 @@
 // transfer has to spend the token, so existence is not enough — ownership is, and
 // only the live balance knows it. The fixture remains the right input for the
 // query and subscription suites, which only need a token type that exists.
-//
-// Minting the token from the test itself, through the toolkit minter flow the
-// wrapper already implements (deployMintSendUnshielded), is a known future option
-// and was deliberately deferred — it would make every run deploy a contract.
 
 import log from '@utils/logging/logger';
 import '@utils/logging/test-logging-hooks';
+import { env } from 'environment/model';
+import { retry } from '@utils/retry-helper';
 import dataProvider from '@utils/testdata-provider';
 import { listUnshieldedHoldings, pickSpendableCustomToken } from '@utils/moth/moth-holdings';
 import {
   defineUnshieldedTransferTests,
   setupUnshieldedTransferScenario,
+  type UnshieldedTransferScenario,
   UNSHIELDED_TRANSFER_TIMEOUT,
 } from './unshielded-transfer-scenario';
 
 const TRANSFER_AMOUNT = 1;
+
+const DOMAIN_SEP = 'feec000000000000000000000000000000000000000000000000000000000000';
+const MINT_AMOUNT = 1000;
+const FUNDING_WALLET_AMOUNT = 400;
+// A first run also downloads the proving keys.
+const MINT_TIMEOUT = 600_000; // 10 minutes
+
+// The minter contract is configured for the undeployed network, and only the toolkit backend can run its flow.
+const canMintToken = env.isUndeployedEnv() && env.getTxBackend() === 'toolkit';
+
+function fundingWalletHoldings(scenario: UnshieldedTransferScenario): Promise<Map<string, bigint>> {
+  return listUnshieldedHoldings(
+    dataProvider.getTransferFundingSeed(),
+    scenario.wallet.source.address,
+    scenario.toolkit,
+  );
+}
+
+/** Mint a custom token into the funding wallet and wait until the wallet can spend it. */
+async function mintTokenIntoFundingWallet(scenario: UnshieldedTransferScenario): Promise<string> {
+  const fundingSeed = dataProvider.getTransferFundingSeed();
+  const { tokenType } = await scenario.toolkit.deployMintSendUnshielded({
+    domainSep: DOMAIN_SEP,
+    mintAmount: MINT_AMOUNT,
+    sendAmount: FUNDING_WALLET_AMOUNT,
+    fundingSeed,
+    recipientSeed: fundingSeed,
+  });
+  await retry(
+    async () => {
+      const held = (await fundingWalletHoldings(scenario)).get(tokenType) ?? 0n;
+      if (held !== BigInt(FUNDING_WALLET_AMOUNT)) {
+        throw new Error(
+          `the funding wallet holds ${held} of the minted token ${tokenType}, expected ${FUNDING_WALLET_AMOUNT}`,
+        );
+      }
+    },
+    { maxRetries: 10, delayMs: 3000, retryLabel: 'minted token in the funding wallet' },
+  );
+  return tokenType;
+}
 
 describe('unshielded custom token transactions', { timeout: UNSHIELDED_TRANSFER_TIMEOUT }, () => {
   const scenario = setupUnshieldedTransferScenario({
@@ -63,18 +104,18 @@ describe('unshielded custom token transactions', { timeout: UNSHIELDED_TRANSFER_
     // Self-transfer: the minted supply is fixed, so sending to another wallet
     // would burn one unit per run until the suite silently starts skipping.
     selfTransfer: true,
+    prepareTimeout: canMintToken ? MINT_TIMEOUT : 0,
     prepare: async (scenario) => {
-      const holdings = await listUnshieldedHoldings(
-        dataProvider.getTransferFundingSeed(),
-        scenario.wallet.source.address,
-        scenario.toolkit,
-      );
+      const holdings = await fundingWalletHoldings(scenario);
       log.debug(
         `Funding wallet holds ${holdings.size} unshielded token type(s): ` +
           [...holdings.entries()].map(([type, value]) => `${type}=${value}`).join(', '),
       );
 
-      const tokenType = pickSpendableCustomToken(holdings, BigInt(TRANSFER_AMOUNT));
+      let tokenType = pickSpendableCustomToken(holdings, BigInt(TRANSFER_AMOUNT));
+      if (tokenType === undefined && canMintToken) {
+        tokenType = await mintTokenIntoFundingWallet(scenario);
+      }
       if (tokenType === undefined) {
         return (
           'environment not provisioned: the funding wallet holds no custom unshielded ' +

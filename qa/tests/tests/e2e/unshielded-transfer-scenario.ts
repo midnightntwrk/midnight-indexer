@@ -128,6 +128,8 @@ export interface UnshieldedTokenUnderTest {
    * @returns a reason to skip every test, or null when the scenario can run.
    */
   prepare?: (scenario: UnshieldedTransferScenario) => Promise<string | null>;
+  /** Setup time in milliseconds that `prepare` needs on top of the transfer's own. */
+  prepareTimeout?: number;
 }
 
 /** Shared state of one transfer, populated by the scenario's `beforeAll`. */
@@ -155,6 +157,7 @@ export function setupUnshieldedTransferScenario(
 ): UnshieldedTransferScenario {
   // Every other field is assigned by the beforeAll below, before any test body reads it.
   const scenario = { token, skipReason: null } as UnshieldedTransferScenario;
+  const setupTimeout = UNSHIELDED_TRANSFER_TIMEOUT + (token.prepareTimeout ?? 0);
 
   beforeAll(async () => {
     scenario.httpClient = new IndexerHttpClient();
@@ -205,7 +208,7 @@ export function setupUnshieldedTransferScenario(
       token.tokenType,
     );
     await resolveBlockHash(scenario.transactionResult);
-  }, UNSHIELDED_TRANSFER_TIMEOUT);
+  }, setupTimeout);
 
   afterAll(async () => {
     scenario.wallet?.source.unsubscribe();
