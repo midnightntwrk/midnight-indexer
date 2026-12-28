@@ -575,11 +575,19 @@ impl ContractActionStorage for Storage {
         // - No action from the height on, e.g. a stream starting at a tip without actions: one past
         //   the highest ID, so nothing is replayed and the next action indexed is still delivered.
         // - No actions at all: `0`.
+        // At the tip, seek by height instead of walking every action in ID order. If another
+        // block arrived since resolving the offset, the range lookup still includes it.
         // One statement, so `max(id)` comes from the same snapshot as the lookup; split in two, an
         // action indexed in between would fall below the cursor and be skipped.
         let query = indoc! {"
             SELECT COALESCE(
-                (
+                CASE WHEN $1 >= (SELECT max(height) FROM blocks) THEN (
+                    SELECT min(contract_actions.id)
+                    FROM blocks
+                    JOIN transactions ON transactions.block_id = blocks.id
+                    JOIN contract_actions ON contract_actions.transaction_id = transactions.id
+                    WHERE blocks.height = $1
+                ) ELSE (
                     SELECT contract_actions.id
                     FROM contract_actions
                     JOIN transactions ON transactions.id = transaction_id
@@ -587,7 +595,7 @@ impl ContractActionStorage for Storage {
                     WHERE blocks.height >= $1
                     ORDER BY contract_actions.id
                     LIMIT 1
-                ),
+                ) END,
                 (SELECT max(id) + 1 FROM contract_actions),
                 0
             )
@@ -830,6 +838,14 @@ mod tests {
             "the tip holds no action"
         );
         assert_eq!(start_id(&storage, 100).await, last + 1, "above the tip");
+
+        let tip = insert_block(&pool, 4, 1_000_000).await;
+        let tx = insert_transaction(&pool, tip).await;
+        let tip_first = insert_contract_action(&pool, tx, &[3; 32], None).await as u64;
+        insert_contract_action(&pool, tx, &[4; 32], None).await;
+        assert_eq!(start_id(&storage, 4).await, tip_first);
+        insert_block(&pool, 5, 1_000_000).await;
+        assert_eq!(start_id(&storage, 4).await, tip_first);
     }
 
     async fn start_id(storage: &Storage, height: u32) -> u64 {
