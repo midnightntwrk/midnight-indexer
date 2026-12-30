@@ -1,4 +1,4 @@
-FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS toolchain
+FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS toolchain
 ARG RUST_VERSION
 # cargo chef cook runs before rust-toolchain.toml is copied in, so the image's Rust must match it.
 RUN test "$(rustc --version | cut -d ' ' -f 2)" = "${RUST_VERSION:?build arg required}" || \
@@ -53,7 +53,7 @@ RUN : "${MIDNIGHT_INDEXER_GIT_SHA:?build arg required}" && \
     mkdir -p /runtime/opt/midnight-indexer && \
     mv /build/midnight-indexer/config.yaml /runtime/opt/midnight-indexer
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 # Debian publishes security fixes to trixie-security weeks before it republishes trixie-slim.
 # A new APT_UPGRADE_RUN_ID misses BuildKit's cache for the upgrade below, so CI passes its run ID.
 ARG APT_UPGRADE_RUN_ID
