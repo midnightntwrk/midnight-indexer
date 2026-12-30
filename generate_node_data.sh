@@ -245,32 +245,28 @@ while true; do
     fi
 done
 
-# Send unshielded tokens from wallets 01 and 02 to 10 and 11. Each transfer needs its own source
-# wallet: transfers from the same wallet could select the same UTXO.
-cat > /tmp/transfers.json <<'EOF'
-[
-    {
-        "source_seed": "0000000000000000000000000000000000000000000000000000000000000001",
-        "destination_address": "mn_addr_undeployed1kwzy57ky0sh0m5lzqhm7tacts6z8gddgegv9xv7htczkfxsz0lhsqmqnx2",
-        "unshielded_amount": 10000
-    },
-    {
-        "source_seed": "0000000000000000000000000000000000000000000000000000000000000002",
-        "destination_address": "mn_addr_undeployed1dcy6age5mjew0nmw5de5l2aqs72w7rkufftvr3ue7la7sp4k944qvadgx4",
-        "unshielded_amount": 10000
-    }
-]
-EOF
+# Send unshielded tokens from wallets 01 and 02 to 10 and 11.
+docker run \
+    --rm \
+    --network host \
+    -v toolkit_out:/out \
+    $toolkit_image \
+    generate-txs \
+    single-tx \
+    --unshielded-amount 10000 \
+    --source-seed "0000000000000000000000000000000000000000000000000000000000000001" \
+    --destination-address mn_addr_undeployed1kwzy57ky0sh0m5lzqhm7tacts6z8gddgegv9xv7htczkfxsz0lhsqmqnx2
 
 docker run \
     --rm \
     --network host \
     -v toolkit_out:/out \
-    -v /tmp/transfers.json:/transfers.json:ro \
     $toolkit_image \
     generate-txs \
-    batch-single-tx \
-    --transfers-file /transfers.json
+    single-tx \
+    --unshielded-amount 10000 \
+    --source-seed "0000000000000000000000000000000000000000000000000000000000000002" \
+    --destination-address mn_addr_undeployed1dcy6age5mjew0nmw5de5l2aqs72w7rkufftvr3ue7la7sp4k944qvadgx4
 
 # Send shielded and unshielded tokens from wallet 01 to ff.
 docker run \
