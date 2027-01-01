@@ -15,9 +15,8 @@
 
 // GraphQL documents for the c2m-bridge pool observability surface (#944):
 // bridgePoolSummary (optionally at a block), and the reserve/treasury inflow
-// event lists. Only the BridgeReserveTransfer inline fragment is expanded on
-// the inflow lists; the treasury variants are discriminated by __typename until
-// data exists to exercise their fields.
+// event lists. Every inflow variant selects the id, height and amount the pool
+// tests aggregate over.
 export const GET_BRIDGE_POOL_SUMMARY = `
 query BridgePoolSummary($AT_BLOCK: Int) {
   bridgePoolSummary(atBlock: $AT_BLOCK) {
@@ -49,5 +48,22 @@ export const GET_BRIDGE_TREASURY_INFLOWS = `
 query BridgeTreasuryInflows($REASON: BridgeTreasuryReason, $BLOCK_HEIGHT_FROM: Int, $BLOCK_HEIGHT_TO: Int, $OFFSET: Int, $LIMIT: Int) {
   bridgeTreasuryInflows(reason: $REASON, blockHeightFrom: $BLOCK_HEIGHT_FROM, blockHeightTo: $BLOCK_HEIGHT_TO, offset: $OFFSET, limit: $LIMIT) {
     __typename
+    ... on BridgeInvalidTransfer {
+      id
+      blockHeight
+      amount
+    }
+    ... on BridgeUnapprovedTransfer {
+      id
+      blockHeight
+      amount
+      recipient
+    }
+    ... on BridgeSubminimalFlushTransfer {
+      id
+      blockHeight
+      amount
+      count
+    }
   }
 }`;

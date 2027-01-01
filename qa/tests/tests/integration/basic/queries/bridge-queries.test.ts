@@ -16,10 +16,6 @@
 // Integration tests for c2m-bridge GraphQL queries: bridgeEvents, bridgeBalance,
 // bridgeDeposits, and claims surfaced as BridgeClaimTransaction (#941).
 //
-// Test-data reality (2026-07): the bridge is a cross-chain feature — events
-// originate from Cardano locks, so they cannot be produced by the indexer's own
-// toolkit-driven node-data generation. Of the five BridgeEvent variants only
-// BridgeUserTransfer has any on-chain data, and only on devnet. Cases that need
 // only the surface (empty results, zero balances) run wherever the surface is
 // deployed; cases that need a real UserTransfer run where such data exists and
 // ctx.skip otherwise; cases that need the other four variants or non-trivial
@@ -268,20 +264,6 @@ describe.skipIf(env.isUndeployedEnv())('bridge queries', () => {
         expect(response).toBeError();
       }
     });
-  });
-
-  describe('claims via unshieldedTransactions', () => {
-    // A claim is surfaced as a BridgeClaimTransaction (a ClaimRewards transaction
-    // with ClaimKind CardanoBridge) via the existing unshieldedTransactions query,
-    // not a bridge-specific query.
-    /**
-     * @given a chain containing a CardanoBridge claim for a known recipient
-     * @when unshieldedTransactions is queried for that recipient
-     * @then the matched transaction is a BridgeClaimTransaction with the bridged recipient and amount
-     */
-    test.todo(
-      'should surface a BridgeClaimTransaction (recipient, amount) via unshieldedTransactions for a claim recipient',
-    );
   });
 
   describe('bridgeBalance', () => {
