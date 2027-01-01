@@ -17,7 +17,7 @@
 # fixture needs nothing on the host but Docker. Built on first use by
 # `utils/compact/compact-compiler.ts` and cached as an image afterwards.
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # The compactc release to install, e.g. `0.30.0` or `0.33.0-rc.2`. Tags the image.
 ARG COMPACT_VERSION
