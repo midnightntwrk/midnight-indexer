@@ -20,7 +20,7 @@ on:
         default: latest
       indexer_tag:
         type: string
-        description: Indexer tag
+        description: Indexer tag (run_e2e needs a versioned one, such as 4.5.0)
         required: false
         default: latest
       node_toolkit_tag:
@@ -37,6 +37,13 @@ on:
           set this explicitly.
         required: false
         default: ""
+      run_e2e:
+        type: boolean
+        description: >-
+          Run the full e2e suite in place of the subscription polling run.
+          Needs a versioned indexer_tag, not "latest".
+        required: false
+        default: false
     secrets:
       MIDNIGHTCI_PACKAGES_READ:
         required: false
@@ -71,3 +78,4 @@ jobs:
           image_registry: ${{ inputs.image_registry }}
           packages_read_token: ${{ startsWith(vars.NODE_IMAGE, 'ghcr.io/') && github.token || secrets.MIDNIGHTCI_PACKAGES_READ }}
           app_infra_secret: ${{ secrets.APP__INFRA__SECRET }}
+          run_e2e: ${{ inputs.run_e2e }}

@@ -17,6 +17,7 @@ import { env } from 'environment/model';
 import { GraphQLError } from 'graphql';
 import log from '@utils/logging/logger';
 import { NonRetryableError, retry } from '@utils/retry-helper';
+import { recordOperation, type OperationHandle } from './operation-recorder';
 import type {
   Block,
   BlockOffset,
@@ -222,6 +223,9 @@ export class IndexerWsClient {
 
   /** Maps operation IDs to their registered event handlers */
   private handlersMap = new Map<string, SubscriptionHandlers<unknown>>();
+
+  /** Maps the IDs of the operations in progress to their API coverage records */
+  private recordedOperations = new Map<string, OperationHandle>();
 
   /**
    * Keepalive timer, and the flag that disables it.
@@ -546,6 +550,8 @@ export class IndexerWsClient {
       return;
     }
 
+    this.recordReply(id, type, payload);
+
     const handlers = this.handlersMap.get(id);
     if (!handlers) return;
 
@@ -581,12 +587,44 @@ export class IndexerWsClient {
   }
 
   /**
+   * The one place that sends operation messages, so that API coverage sees every
+   * operation, whichever method started it.
+   */
+  private sendMessage(message: unknown, ws: WebSocket = this.getWs()): void {
+    const { id, type, payload } = (message ?? {}) as Partial<GraphQLStartMessage>;
+    const messageType: string | undefined = type;
+    if (id !== undefined && (messageType === 'start' || messageType === 'subscribe')) {
+      const { query, variables } = payload ?? {};
+      // A closed socket drops the message silently, so the operation is never sent.
+      if (typeof query === 'string' && ws.readyState === WebSocket.OPEN) {
+        this.recordedOperations.set(id, recordOperation({ transport: 'ws', query, variables }));
+      }
+    } else if (id !== undefined && (messageType === 'stop' || messageType === 'complete')) {
+      this.recordedOperations.delete(id);
+    }
+    ws.send(JSON.stringify(message));
+  }
+
+  /** Records what the server answered to one of our operations. */
+  private recordReply(id: string, type: string, payload: unknown): void {
+    const operation = this.recordedOperations.get(id);
+    if (operation === undefined) return;
+    if (type === 'next') {
+      operation.receive((payload ?? {}) as { data?: unknown; errors?: unknown });
+    } else if (type === 'error') {
+      operation.receive({ errors: Array.isArray(payload) ? payload : [payload] });
+    } else if (type === 'complete') {
+      this.recordedOperations.delete(id);
+    }
+  }
+
+  /**
    * Sends a WebSocket message to the server as a JSON object
    *
    * @param payload The payload of the message
    */
   send<T = unknown>(payload: T): void {
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
   }
 
   /**
@@ -612,11 +650,11 @@ export class IndexerWsClient {
     };
 
     this.handlersMap.set(id, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return () => {
       const stopMessage: GraphQLStopMessage = { id, type: 'stop' };
-      this.getWs().send(JSON.stringify(stopMessage));
+      this.sendMessage(stopMessage);
       this.handlersMap.delete(id);
     };
   }
@@ -663,13 +701,13 @@ export class IndexerWsClient {
     };
 
     this.handlersMap.set(subscriptionId, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return {
       id: subscriptionId,
       unsubscribe: () => {
         const stopMessage: GraphQLStopMessage = { id: subscriptionId, type: 'stop' };
-        this.getWs().send(JSON.stringify(stopMessage));
+        this.sendMessage(stopMessage);
         this.handlersMap.delete(subscriptionId);
       },
     };
@@ -743,11 +781,11 @@ export class IndexerWsClient {
 
     // Fix type error by casting handlers to SubscriptionHandlers<unknown>
     this.handlersMap.set(id, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return () => {
       const stopMessage: GraphQLStopMessage = { id, type: 'stop' };
-      this.getWs().send(JSON.stringify(stopMessage));
+      this.sendMessage(stopMessage);
       this.handlersMap.delete(id);
     };
   }
@@ -812,11 +850,11 @@ export class IndexerWsClient {
 
     // Type assertion to satisfy SubscriptionHandlers<unknown> requirement
     this.handlersMap.set(id, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return () => {
       const stopMessage: GraphQLStopMessage = { id, type: 'stop' };
-      this.getWs().send(JSON.stringify(stopMessage));
+      this.sendMessage(stopMessage);
       this.handlersMap.delete(id);
     };
   }
@@ -874,11 +912,11 @@ export class IndexerWsClient {
 
     // Type assertion to fix type error
     this.handlersMap.set(id, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return () => {
       const stopMessage: GraphQLStopMessage = { id, type: 'stop' };
-      this.getWs().send(JSON.stringify(stopMessage));
+      this.sendMessage(stopMessage);
       this.handlersMap.delete(id);
     };
   }
@@ -922,7 +960,7 @@ export class IndexerWsClient {
 
     log.debug(connectMutation);
     log.debug(`${JSON.stringify(payload, null, 2)}`);
-    ws.send(JSON.stringify(payload));
+    this.sendMessage(payload, ws);
 
     return new Promise<string>((resolve, reject) => {
       const timeout = setTimeout(() => {
@@ -967,7 +1005,7 @@ export class IndexerWsClient {
         clearTimeout(timeout);
         ws.removeEventListener('message', handleMessage);
         try {
-          ws.send(JSON.stringify({ id, type: 'stop' }));
+          this.sendMessage({ id, type: 'stop' }, ws);
         } catch (error) {
           log.debug(
             `Ignoring send() error during session cleanup (socket likely CLOSED): ${String(error)}`,
@@ -1006,7 +1044,7 @@ export class IndexerWsClient {
 
     log.debug(disconnectMutation);
     log.debug(`${JSON.stringify(payload, null, 2)}`);
-    ws.send(JSON.stringify(payload));
+    this.sendMessage(payload, ws);
 
     return new Promise<GraphQLCloseSessionMessage>((resolve, reject) => {
       const timeout = setTimeout(() => {
@@ -1052,7 +1090,7 @@ export class IndexerWsClient {
         clearTimeout(timeout);
         ws.removeEventListener('message', handleMessage);
         try {
-          ws.send(JSON.stringify({ id, type: 'stop' }));
+          this.sendMessage({ id, type: 'stop' }, ws);
         } catch (error) {
           log.debug(
             `Ignoring send() error during session cleanup (socket likely CLOSED): ${String(error)}`,
@@ -1120,11 +1158,11 @@ export class IndexerWsClient {
     log.debug(`Contract action subscription full payload:\n${JSON.stringify(payload, null, 2)}`);
 
     this.handlersMap.set(id, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return () => {
       const stopMessage: GraphQLStopMessage = { id, type: 'stop' };
-      this.getWs().send(JSON.stringify(stopMessage));
+      this.sendMessage(stopMessage);
       this.handlersMap.delete(id);
     };
   }
@@ -1176,7 +1214,7 @@ export class IndexerWsClient {
     log.debug(`Dust Ledger Events payload:\n${JSON.stringify(payload, null, 2)}`);
 
     this.handlersMap.set(subscriptionId, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return {
       id: subscriptionId,
@@ -1185,7 +1223,7 @@ export class IndexerWsClient {
           id: subscriptionId,
           type: 'stop',
         };
-        this.getWs().send(JSON.stringify(stopMessage));
+        this.sendMessage(stopMessage);
         this.handlersMap.delete(subscriptionId);
       },
     };
@@ -1241,7 +1279,7 @@ export class IndexerWsClient {
     log.debug(`Zswap Ledger Events payload:\n${JSON.stringify(payload, null, 2)}`);
 
     this.handlersMap.set(subscriptionId, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return {
       id: subscriptionId,
@@ -1250,7 +1288,7 @@ export class IndexerWsClient {
           id: subscriptionId,
           type: 'stop',
         };
-        this.getWs().send(JSON.stringify(stopMessage));
+        this.sendMessage(stopMessage);
         this.handlersMap.delete(subscriptionId);
       },
     };
@@ -1296,7 +1334,7 @@ export class IndexerWsClient {
     log.debug(`Dust Generations payload:\n${JSON.stringify(payload, null, 2)}`);
 
     this.handlersMap.set(subscriptionId, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return {
       id: subscriptionId,
@@ -1305,7 +1343,7 @@ export class IndexerWsClient {
           id: subscriptionId,
           type: 'stop',
         };
-        this.getWs().send(JSON.stringify(stopMessage));
+        this.sendMessage(stopMessage);
         this.handlersMap.delete(subscriptionId);
       },
     };
@@ -1349,7 +1387,7 @@ export class IndexerWsClient {
     log.debug(`Dust Nullifier Transactions payload:\n${JSON.stringify(payload, null, 2)}`);
 
     this.handlersMap.set(subscriptionId, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return {
       id: subscriptionId,
@@ -1358,7 +1396,7 @@ export class IndexerWsClient {
           id: subscriptionId,
           type: 'stop',
         };
-        this.getWs().send(JSON.stringify(stopMessage));
+        this.sendMessage(stopMessage);
         this.handlersMap.delete(subscriptionId);
       },
     };
@@ -1407,7 +1445,7 @@ export class IndexerWsClient {
     log.debug(`Shielded Nullifier Transactions payload:\n${JSON.stringify(payload, null, 2)}`);
 
     this.handlersMap.set(subscriptionId, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return {
       id: subscriptionId,
@@ -1416,7 +1454,7 @@ export class IndexerWsClient {
           id: subscriptionId,
           type: 'stop',
         };
-        this.getWs().send(JSON.stringify(stopMessage));
+        this.sendMessage(stopMessage);
         this.handlersMap.delete(subscriptionId);
       },
     };
@@ -1461,13 +1499,13 @@ export class IndexerWsClient {
     log.debug(`Bridge Events payload:\n${JSON.stringify(payload, null, 2)}`);
 
     this.handlersMap.set(subscriptionId, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return {
       id: subscriptionId,
       unsubscribe: () => {
         const stopMessage: GraphQLStopMessage = { id: subscriptionId, type: 'stop' };
-        this.getWs().send(JSON.stringify(stopMessage));
+        this.sendMessage(stopMessage);
         this.handlersMap.delete(subscriptionId);
       },
     };
@@ -1501,13 +1539,13 @@ export class IndexerWsClient {
     log.debug(`Bridge Balance payload:\n${JSON.stringify(payload, null, 2)}`);
 
     this.handlersMap.set(subscriptionId, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return {
       id: subscriptionId,
       unsubscribe: () => {
         const stopMessage: GraphQLStopMessage = { id: subscriptionId, type: 'stop' };
-        this.getWs().send(JSON.stringify(stopMessage));
+        this.sendMessage(stopMessage);
         this.handlersMap.delete(subscriptionId);
       },
     };
@@ -1539,13 +1577,13 @@ export class IndexerWsClient {
     log.debug(`Bridge Pool Updates payload:\n${JSON.stringify(payload, null, 2)}`);
 
     this.handlersMap.set(subscriptionId, handlers as SubscriptionHandlers<unknown>);
-    this.getWs().send(JSON.stringify(payload));
+    this.sendMessage(payload);
 
     return {
       id: subscriptionId,
       unsubscribe: () => {
         const stopMessage: GraphQLStopMessage = { id: subscriptionId, type: 'stop' };
-        this.getWs().send(JSON.stringify(stopMessage));
+        this.sendMessage(stopMessage);
         this.handlersMap.delete(subscriptionId);
       },
     };

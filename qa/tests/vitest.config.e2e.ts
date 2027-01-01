@@ -22,7 +22,10 @@ export default defineConfig({
     name: 'e2e',
     globals: true,
     environment: 'node',
-    setupFiles: [path.resolve(__dirname, './utils/custom-matchers.ts')],
+    setupFiles: [
+      path.resolve(__dirname, './utils/custom-matchers.ts'),
+      path.resolve(__dirname, './setup/record-graphql-operations.ts'),
+    ],
     globalSetup: [
       path.resolve(__dirname, './setup/undeployed-genesis-setup.ts'),
       path.resolve(__dirname, './utils/logging/setup.ts'),

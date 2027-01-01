@@ -1,7 +1,8 @@
 name: QA integration tests
 description: >-
   Stand a local docker-compose stack up and run the QA smoke and integration
-  suites against it (`TARGET_ENV=undeployed`).
+  suites against it (`TARGET_ENV=undeployed`), then the subscription polling
+  tests, or the full e2e suite in their place when `run_e2e` is "true".
 
   build-indexer-images runs this composite in the job that derives the tags.
   Callers that want their own workflow run wrap it in
@@ -17,7 +18,7 @@ inputs:
     required: false
     default: latest
   indexer_tag:
-    description: Indexer image tag
+    description: Indexer image tag. With run_e2e, a versioned tag such as 4.5.0 is needed.
     required: false
     default: latest
   node_toolkit_tag:
@@ -47,10 +48,30 @@ inputs:
     description: APP__INFRA__SECRET for the local stack
     required: false
     default: ""
+  run_e2e:
+    description: >-
+      Set to "true" to run the full e2e suite after the integration tests. It
+      replaces the subscription polling run, which is one of its files. It
+      needs a versioned indexer_tag, not "latest".
+    required: false
+    default: "false"
 
 runs:
   using: composite
   steps:
+    # contract-deploy-failed-segment.test.ts picks its assertions by the
+    # indexer version, which it reads from the tag.
+    - name: Check the indexer tag for the e2e tests
+      if: inputs.run_e2e == 'true'
+      shell: bash
+      env:
+        INDEXER_TAG: ${{ inputs.indexer_tag }}
+      run: |
+        if ! [[ "$INDEXER_TAG" =~ ^v?[0-9]+\.[0-9]+ ]]; then
+          echo "::error title=Indexer tag without a version::run_e2e needs a versioned indexer_tag, such as 4.5.0, but got '$INDEXER_TAG'."
+          exit 1
+        fi
+
     # A composite has no job-level `env:`, so each step that reads these
     # variables sets them.
     - name: Setup Node.js v22.x
@@ -171,9 +192,26 @@ runs:
         REPORT_NAME: integration
       run: bun run test integration
 
+    # The e2e files spend from one funding wallet, so they run one at a time.
+    - name: Run e2e tests
+      if: inputs.run_e2e == 'true'
+      shell: bash
+      working-directory: qa/tests
+      env:
+        TARGET_ENV: undeployed
+        NODE_IMAGE: ${{ steps.images.outputs.repository }}
+        LOG_LEVEL: DEBUG
+        NODE_TAG: ${{ inputs.node_tag }}
+        NODE_TOOLKIT_TAG: ${{ inputs.node_toolkit_tag || inputs.node_tag }}
+        # contract-deploy-failed-segment.test.ts reads it.
+        INDEXER_TAG: ${{ inputs.indexer_tag }}
+        REPORT_NAME: e2e
+      run: bun run test:e2e --no-file-parallelism
+
     # The only test of the SQLite helper that reads the local indexer's database (`indexer-db.ts`);
-    # it needs the local stack this action started.
+    # it needs the local stack this action started. The full e2e suite above includes it.
     - name: Run subscription polling tests
+      if: inputs.run_e2e != 'true'
       shell: bash
       working-directory: qa/tests
       env:
@@ -198,8 +236,16 @@ runs:
       if: always() && hashFiles('qa/tests/reports/blob/*.json') != ''
       shell: bash
       working-directory: qa/tests
+      env:
+        RUN_E2E: ${{ inputs.run_e2e }}
       run: |
-        bun run test:merge-reports smoke integration subscription-polling || true
+        reports=(smoke integration)
+        if [ "$RUN_E2E" = "true" ]; then
+          reports+=(e2e)
+        else
+          reports+=(subscription-polling)
+        fi
+        bun run test:merge-reports "${reports[@]}" || true
         if [ ! -s reports/junit/test-results.xml ] || [ ! -s reports/json/test-results.json ]; then
           echo "::warning title=Test reports not merged::The merge wrote no report. The per-run reports are still uploaded; the coverage report has no results to read."
         fi
@@ -211,7 +257,32 @@ runs:
       env:
         TARGET_ENV: undeployed
       # `|| true` as above: a coverage-tooling failure never reds the suite.
-      run: bun run coverage:generate --target-env="$TARGET_ENV" --indexer-api-version=v4 || true
+      run: bun run coverage:generate --target-env="$TARGET_ENV" || true
+
+    # The output starts with the headline numbers and, when the check passes,
+    # ends with the verdict. The check also fails when the step above wrote no
+    # report, so that case gets a warning too.
+    - name: Check API coverage (non-blocking)
+      if: always()
+      shell: bash
+      working-directory: qa/tests
+      run: |
+        if output=$(bun run --silent coverage:check 2>&1); then
+          result="$(tail -n 1 <<< "$output")."
+        else
+          result="The check found a problem or could not run. It does not fail the job."
+          echo "::warning title=API coverage check failed::Coverage got worse, a critical field rule is not met, the run cannot be compared with the baseline, or there is no report to check. See the job summary."
+        fi
+        echo "$output"
+        {
+          echo "### API coverage"
+          echo
+          echo "$result"
+          echo
+          echo '```text'
+          echo "$output"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
 
     # Per-run junit and json, and the merged junit and json. No
     # report at all means the suites never ran or wrote nothing: a warning, so

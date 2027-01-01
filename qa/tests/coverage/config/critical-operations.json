@@ -16,7 +16,13 @@
       "rootType": "Query",
       "field": "dustGenerationStatus",
       "requiredFacets": ["positive", "negative"],
-      "minimumProjects": 1
+      "minimumProjects": 1,
+      "exceptions": [
+        {
+          "targetEnv": "undeployed",
+          "reason": "the local chain has no Cardano-side data, so its tests are skipped there (#1436)"
+        }
+      ]
     },
     {
       "rootType": "Subscription",

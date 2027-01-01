@@ -17,7 +17,7 @@ on:
         default: latest
       indexer_tag:
         type: string
-        description: Indexer tag
+        description: Indexer tag (run_e2e needs a versioned one, such as 4.5.0)
         required: false
         default: latest
       node_toolkit_tag:
@@ -32,6 +32,13 @@ on:
           per-commit main builds (<version>-<sha8>) are on ghcr.io/midnightntwrk.
         required: false
         default: ""
+      run_e2e:
+        type: boolean
+        description: >-
+          Run the full e2e suite in place of the subscription polling run.
+          Needs a versioned indexer_tag, not "latest".
+        required: false
+        default: false
 
 jobs:
   test:
@@ -43,6 +50,7 @@ jobs:
       indexer_tag: ${{ inputs.indexer_tag }}
       node_toolkit_tag: ${{ inputs.node_toolkit_tag }}
       image_registry: ${{ inputs.image_registry }}
+      run_e2e: ${{ inputs.run_e2e }}
     secrets:
       MIDNIGHTCI_PACKAGES_READ: ${{ secrets.MIDNIGHTCI_PACKAGES_READ }}
       APP__INFRA__SECRET: ${{ secrets.APP__INFRA__SECRET }}

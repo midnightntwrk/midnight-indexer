@@ -27,8 +27,10 @@
 // These tests drive both against a fake socket and a mocked clock, in
 // milliseconds, with no environment.
 
+import { startRecording, stopRecording } from '@utils/indexer/operation-recorder';
 import { DeadSocketError, IndexerWsClient } from '@utils/indexer/websocket-client';
 import { NonRetryableError } from '@utils/retry-helper';
+import { outcomesOf, recorded } from './recording-harness';
 
 // The client's constructor reads the target URL from the environment model,
 // whose own constructor demands TARGET_ENV and a NODE_VERSIONS file. Neither
@@ -280,6 +282,146 @@ describe('IndexerWsClient liveness', () => {
       socket.dropFromServer();
 
       expect(() => client.assertSocketAlive()).toThrow(DeadSocketError);
+    });
+  });
+});
+
+describe('IndexerWsClient API coverage recording', () => {
+  let client: IndexerWsClient;
+  let socket: FakeWebSocket;
+
+  const lastSentId = () => JSON.parse(socket.sent.at(-1)!).id as string;
+  const block = { data: { blocks: { hash: 's3cret' } } };
+
+  beforeEach(async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    client = new IndexerWsClient();
+    await client.connectionInit();
+    socket = FakeWebSocket.instances.at(-1)!;
+    startRecording();
+  });
+
+  afterEach(async () => {
+    stopRecording();
+    // Closing a dropped socket would wait out the client's 2s fallback timeout.
+    if (client.isSocketOpen()) await client.connectionClose();
+    FakeWebSocket.instances = [];
+    vi.unstubAllGlobals();
+  });
+
+  describe('an operation started by the client', () => {
+    /**
+     * @given a subscription to blocks from a hash
+     * @when an event arrives
+     * @then it is recorded with data and its variable shape, without the hash
+     */
+    test('should record a typed subscription with its variable shape and outcome', async () => {
+      const operations = await recorded(() => {
+        client.subscribeToBlockEvents({}, { hash: 's3cret' });
+        socket.receive({ id: lastSentId(), type: 'next', payload: block });
+      });
+
+      expect(operations).toMatchObject([
+        {
+          transport: 'ws',
+          phase: 'test',
+          variables: { OFFSET: { hash: true } },
+          outcomes: { blocks: ['data'] },
+        },
+      ]);
+      expect(JSON.stringify(operations)).not.toContain('s3cret');
+    });
+
+    /**
+     * @given a wallet session opened with a viewing key written into the mutation
+     * @when the session id arrives
+     * @then the mutation is recorded without the key or the session id
+     */
+    test('should record a wallet session without its viewing key', async () => {
+      const operations = await recorded(async () => {
+        const session = client.openWalletSession('s3cret-key');
+        const id = lastSentId();
+        socket.receive({ id, type: 'next', payload: { data: { connect: 's3cret-session' } } });
+        socket.receive({ id, type: 'complete' });
+        await session;
+      });
+
+      expect(outcomesOf(operations)).toEqual([{ connect: ['data'] }]);
+      expect(operations[0].document).toContain('connect(viewingKey: "")');
+      expect(JSON.stringify(operations)).not.toContain('s3cret');
+    });
+
+    /**
+     * @given operations sent as raw `start` and `subscribe` messages
+     * @when the first gets errors inside `next` and the second an `error` message
+     * @then both are recorded as errors
+     */
+    test('should record raw messages and both server error formats', async () => {
+      const operations = await recorded(() => {
+        const payload = { query: 'subscription { blocks { hash } }' };
+        client.send({ id: 'a', type: 'start', payload });
+        client.send({ id: 'b', type: 'subscribe', payload: { query: '{ spoCount }' } });
+        socket.receive({
+          id: 'a',
+          type: 'next',
+          payload: { data: null, errors: [{ message: 'x' }] },
+        });
+        socket.receive({ id: 'b', type: 'error', payload: 'x' });
+      });
+
+      expect(outcomesOf(operations)).toEqual([{ blocks: ['error'] }, { spoCount: ['error'] }]);
+    });
+  });
+
+  describe('an operation on a closed socket', () => {
+    /**
+     * @given a client whose socket the server has dropped
+     * @when a subscription is started, which such a socket ignores silently
+     * @then nothing is recorded, because nothing was sent
+     */
+    test('should not record an operation the closed socket never sent', async () => {
+      socket.dropFromServer();
+      const sending = vi.spyOn(socket, 'send').mockImplementation(() => {});
+
+      const operations = await recorded(() => client.subscribeToBlockEvents({}));
+
+      expect(sending).toHaveBeenCalledOnce();
+      expect(operations).toEqual([]);
+    });
+  });
+
+  describe('an event that arrives too late', () => {
+    /**
+     * @given a subscription the test has cancelled
+     * @when an event still arrives
+     * @then the subscription is recorded as having delivered nothing
+     */
+    test('should not credit an event that arrives after unsubscribing', async () => {
+      const operations = await recorded(() => {
+        const unsubscribe = client.subscribeToBlockEvents({});
+        const id = lastSentId();
+        unsubscribe();
+        socket.receive({ id, type: 'next', payload: block });
+      });
+
+      expect(outcomesOf(operations)).toEqual([{ blocks: ['none'] }]);
+    });
+
+    /**
+     * @given a subscription left open by a test that has ended
+     * @when an event arrives while the next test runs
+     * @then neither test is credited, and the handler is still called
+     */
+    test('should not credit any test with an event that arrives after its test ended', async () => {
+      const next = vi.fn();
+      const first = await recorded(() => client.subscribeToBlockEvents({ next }));
+      const id = lastSentId();
+
+      const second = await recorded(() => socket.receive({ id, type: 'next', payload: block }));
+
+      expect(outcomesOf(first)).toEqual([{ blocks: ['none'] }]);
+      expect(second).toEqual([]);
+      expect(next).toHaveBeenCalledOnce();
     });
   });
 });

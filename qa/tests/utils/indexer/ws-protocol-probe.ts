@@ -16,6 +16,7 @@
 import { deflateSync, inflateSync } from 'node:zlib';
 import WebSocket from 'ws';
 import { env } from 'environment/model';
+import { recordOperation, type GraphQLReply, type OperationHandle } from './operation-recorder';
 
 export const GRAPHQL_TRANSPORT_WS = 'graphql-transport-ws';
 export const GRAPHQL_WS = 'graphql-ws';
@@ -106,6 +107,7 @@ export async function probeGraphQLWs(
     const frames: WsProbeFrame[] = [];
     const socket = new WebSocket(url, offers);
     let results = 0;
+    let operation: OperationHandle | undefined;
 
     const timer = setTimeout(() => {
       socket.terminate();
@@ -165,18 +167,25 @@ export async function probeGraphQLWs(
       const legacy = socket.protocol === GRAPHQL_WS;
       switch (message.type) {
         case 'connection_ack':
+          operation = recordOperation({ transport: 'ws', query });
           send({ id: operationId, type: legacy ? 'start' : 'subscribe', payload: { query } });
           break;
         case 'next':
         case 'data':
           results += 1;
+          operation?.receive((message.payload ?? {}) as GraphQLReply);
           if (maxResults !== undefined && results >= maxResults) {
             send({ id: operationId, type: legacy ? 'stop' : 'complete' });
             socket.close(1000);
           }
           break;
-        case 'complete':
         case 'error':
+          operation?.receive({
+            errors: Array.isArray(message.payload) ? message.payload : [message.payload],
+          });
+          socket.close(1000);
+          break;
+        case 'complete':
         case 'connection_error':
           socket.close(1000);
           break;
