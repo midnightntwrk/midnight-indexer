@@ -73,7 +73,7 @@ opentelemetry-otlp           = { workspace = true, features = [ "grpc-tonic", "t
 parity-scale-codec           = { workspace = true, features = [ "std" ] }
 parking_lot                  = { workspace = true }
 # midnight-ledger's `Rng`/`CryptoRng` bounds require rand 0.8.
-rand                         = { version = "0.8", default-features = false, optional = true }
+rand                         = { version = "0.10", default-features = false, optional = true }
 secrecy                      = { workspace = true, features = [ "serde" ] }
 serde                        = { workspace = true, features = [ "derive" ] }
 serde_json                   = { workspace = true }
@@ -106,7 +106,7 @@ anyhow                 = { workspace = true }
 assert_matches         = { workspace = true }
 bip32                  = { workspace = true, features = [ "alloc", "secp256k1" ] }
 criterion              = { workspace = true }
-rand                   = { version = "0.8", default-features = false }
+rand                   = { version = "0.10", default-features = false }
 reqwest                = { workspace = true }
 tempfile               = { workspace = true }
 thiserror              = { workspace = true }
