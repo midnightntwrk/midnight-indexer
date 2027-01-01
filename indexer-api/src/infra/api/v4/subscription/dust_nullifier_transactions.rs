@@ -20,10 +20,10 @@ use crate::{
 };
 use async_graphql::{ComplexObject, Context, SimpleObject, Subscription};
 use async_stream::try_stream;
-use futures::{Stream, TryStreamExt};
+use futures::{Stream, StreamExt, TryStreamExt, stream};
 use indexer_common::domain::{BlockIndexed, Subscriber};
-use log::{debug, warn};
-use std::{marker::PhantomData, pin::pin};
+use log::warn;
+use std::{marker::PhantomData, ops::RangeInclusive, pin::pin};
 
 pub struct DustNullifierTransactionsSubscription<S, B> {
     _s: PhantomData<S>,
@@ -139,51 +139,24 @@ where
 
             validate_block_range(from, to)?;
 
-            debug!("streaming existing dust nullifier transactions");
-
-            let entries = storage
-                .get_dust_nullifier_transactions(&prefix_bytes, from, to, batch_size)
-                .await;
-            let mut entries = pin!(entries);
-            while let Some(entry) = entries
-                .try_next()
+            // Subscribe before reading the tip so blocks committed during the historical
+            // scan are buffered. The same height can then appear in both sources.
+            let tip = storage
+                .get_latest_block_height()
                 .await
-                .map_err_into_server_error(|| "get next dust nullifier transaction")?
-            {
-                yield DustNullifierTransaction {
-                    nullifier_le_bytes: entry.nullifier_le_bytes.hex_encode(),
-                    commitment_le_bytes: entry.commitment_le_bytes.hex_encode(),
-                    transaction_id: entry.transaction_id,
-                    transaction_hash: entry.transaction_hash.hex_encode(),
-                    block_height: entry.block_height,
-                    block_hash: entry.block_hash.hex_encode(),
-                    _s: PhantomData,
-                };
-            }
-
-            // If to_block is set, check if the current max block height already covers it.
-            if let Some(to_block) = to_block {
-                let latest_block = storage
-                    .get_latest_block()
-                    .await
-                    .map_err_into_server_error(|| "get latest block")?;
-                if let Some(block) = latest_block
-                    && block.height as u64 >= to_block
-                {
-                    return;
-                }
-            }
-
-            debug!("streaming live dust nullifier transactions");
-            let mut block_indexed_stream = pin!(block_indexed_stream);
-            while block_indexed_stream
+                .map_err_into_server_error(|| "get latest block height")?
+                .map(|height| Ok(u64::from(height)));
+            let heights = stream::iter(tip).chain(block_indexed_stream.map_ok(|block| block.height));
+            let mut ranges = pin!(unscanned_blocks(from, to, heights));
+            while let Some(range) = ranges
                 .try_next()
                 .await
                 .map_err_into_server_error(|| "get next BlockIndexed event")?
-                .is_some()
             {
                 let entries = storage
-                    .get_dust_nullifier_transactions(&prefix_bytes, from, to, batch_size)
+                    .get_dust_nullifier_transactions(
+                        &prefix_bytes, *range.start(), *range.end(), batch_size,
+                    )
                     .await;
                 let mut entries = pin!(entries);
                 while let Some(entry) = entries
@@ -201,23 +174,31 @@ where
                         _s: PhantomData,
                     };
                 }
-
-                // Check if we've reached to_block after processing each BlockIndexed event.
-                if let Some(to_block) = to_block {
-                    let latest_block = storage
-                        .get_latest_block()
-                        .await
-                        .map_err_into_server_error(|| "get latest block")?;
-                    if let Some(block) = latest_block
-                        && block.height as u64 >= to_block
-                    {
-                        return;
-                    }
-                }
             }
-
-            warn!("stream of BlockIndexed events completed unexpectedly");
         }
+    }
+}
+
+/// Scan each indexed height once, including heights without a matching nullifier.
+fn unscanned_blocks<E>(
+    mut from: u64,
+    to: u64,
+    heights: impl Stream<Item = Result<u64, E>>,
+) -> impl Stream<Item = Result<RangeInclusive<u64>, E>> {
+    try_stream! {
+        let mut heights = pin!(heights);
+        while let Some(height) = heights.try_next().await? {
+            let end = height.min(to);
+            if end < from {
+                continue;
+            }
+            yield from..=end;
+            if end == to {
+                return;
+            }
+            from = end + 1;
+        }
+        warn!("stream of BlockIndexed events completed unexpectedly");
     }
 }
 
@@ -232,7 +213,31 @@ fn validate_block_range(from: u64, to: u64) -> ApiResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_block_range;
+    use super::{unscanned_blocks, validate_block_range};
+    use futures::{StreamExt, TryStreamExt, stream};
+
+    #[tokio::test]
+    async fn scans_each_height_once_across_history_and_live_notifications() {
+        // The snapshot covers height 10. Events buffered during the scan may be stale,
+        // duplicated, or skip heights. The event past the upper bound must finish the stream.
+        let heights = stream::iter([10, 8, 10, 12, 12, 16].map(Ok::<_, ()>))
+            .chain(stream::once(async { panic!("polled beyond toBlock") }));
+        let ranges: Vec<_> = unscanned_blocks(5, 15, heights)
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(ranges, [5..=10, 11..=12, 13..=15]);
+    }
+
+    #[tokio::test]
+    async fn waits_for_a_future_start_and_finishes_at_the_maximum_height() {
+        let heights = stream::iter([0, 5, u64::MAX].map(Ok::<_, ()>));
+        let ranges: Vec<_> = unscanned_blocks(u64::MAX, u64::MAX, heights)
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(ranges, [u64::MAX..=u64::MAX]);
+    }
 
     #[test]
     fn test_validate_block_range_accepts_valid_ranges() {
